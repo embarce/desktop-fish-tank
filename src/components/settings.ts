@@ -33,6 +33,21 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const rowGroup = el('div', { class: 'set-card' });
   rowGroup.append(switchFor(copy.sound[0], 'sound', copy.sound[1]), switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]));
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['水声与动作']), el('span', { class: 'kicker-count' }, ['AQUARIUM'])]), rowGroup]));
+  // Size is a radio group rather than a switch: three real presets, applied at once.
+  const sizes: readonly (readonly [string, number])[] = [['桌宠', 0.5], ['小窗', 0.7], ['标准', 1]];
+  const sizeChoices = el('div', { class: 'size-choices', role: 'radiogroup', 'aria-label': '鱼缸大小' });
+  for (const [label, value] of sizes) {
+    const input = el('input', { type: 'radio', name: 'tank-scale', value: String(value), checked: Math.abs(settings.tankScale - value) < .01 });
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      commit(() => { Object.assign(settings, { tankScale: value }); });
+      void bridge.setTankScale(value).catch(e => { saveState.textContent = `没能调整窗口：${String(e)}`; });
+    });
+    sizeChoices.append(el('label', { class: 'size-choice' }, [input, el('span', {}, [label])]));
+  }
+  const sizeCard = el('div', { class: 'set-card' }, [el('div', { class: 'set-line' }, [
+    el('div', {}, [el('span', { class: 'set-label' }, ['放在桌角的大小']), el('small', {}, ['桌宠最省地方；标准是完整的一扇窗。'])]), sizeChoices])]);
+  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['鱼缸大小']), el('span', { class: 'kicker-count' }, ['SIZE'])]), sizeCard]));
   const future = el('div', { class: 'future-card' });
   for (const key of ['contextHint', 'keepAwake', 'autoStart'] as const) {
     const check = el('input', { type: 'checkbox', role: 'switch', checked: settings[key], disabled: true, 'aria-label': copy[key][0] + '（即将开放）' });
@@ -77,6 +92,14 @@ const css = `
 .switch input:checked { background: #17695e; }
 .switch input:checked::after { transform: translateX(15px); }
 .switch input:disabled { opacity: .47; }
+.size-choices { display: inline-flex; flex-shrink: 0; border: 1px solid #749b8a54; border-radius: 9px; overflow: hidden; background: #fcfff78a; }
+.size-choice { position: relative; display: inline-flex; }
+.size-choice + .size-choice { border-left: 1px solid #749b8a54; }
+.size-choice input { appearance: none; margin: 0; position: absolute; inset: 0; cursor: pointer; }
+.size-choice input:focus-visible { outline: none; }
+.size-choice span { padding: 7px 11px; font: 11px "Noto Serif SC Variable"; color: #2d514a; pointer-events: none; }
+.size-choice input:checked + span { background: #20554c; color: #edf4dd; }
+.size-choice input:focus-visible + span { outline: 2px solid #efba63; outline-offset: -2px; }
 .future-card { background: #eef3e960; border: 1px dashed #6a938039; border-radius: 14px; padding: 0 15px; }
 .future-line .set-label { color: #547067; }
 .future-line small { color: #779086; }

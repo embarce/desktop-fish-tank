@@ -21,6 +21,8 @@ export type Mode = 'float' | 'shelved';
 export interface Settings {
   sound: boolean; ambient: boolean; reducedMotion: boolean; autoWeather: boolean;
   weather: WeatherKind | null; forecastCity: string; contextHint: boolean; wear: boolean; keepAwake: boolean; autoStart: boolean;
+  /** Tank window size as a multiple of its full 646×553 layout. Clamped natively to 0.35–1. */
+  tankScale: number;
 }
 export type Layer = 'normal' | 'floating' | 'surfaces' | 'unknown';
 export interface LayerState { effective: Layer; requested: boolean; detail: 'app' | 'dock' | 'unsupported' | 'error'; }

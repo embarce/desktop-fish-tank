@@ -19,8 +19,6 @@ mod mac {
         static NSPasteboardTypeFileURL: *mut core::ffi::c_void;
         fn objc_autoreleasePoolPush() -> *mut core::ffi::c_void;
         fn objc_autoreleasePoolPop(pool: *mut core::ffi::c_void);
-        fn objc_getClass(name: *const std::ffi::c_char) -> *mut core::ffi::c_void;
-        fn sel_registerName(name: *const std::ffi::c_char) -> *mut core::ffi::c_void;
     }
     pub fn autopool<T>(f: impl FnOnce() -> T) -> T {
         unsafe { let pool = objc_autoreleasePoolPush(); let value = f(); objc_autoreleasePoolPop(pool); value }

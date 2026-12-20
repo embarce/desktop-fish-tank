@@ -58,6 +58,18 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let snapshot: Snapshot = { ...bridge.MOCK_SNAPSHOT }; let selectedFish: string | null = null;
   let settings: Settings = { ...bridge.defaultSettings }; let environment: Environment = { weather: null, hint: null, updatedAt: '' };
   let mode: Mode = 'float'; let shelf: ShelvedFile[] = []; let hintSmall: number | null = null, noticeTimer = 0;
+  // The native window is sized to match this number; the shell only carries it for
+  // CSS so the painted box and the window stay the same size.
+  let petScale = bridge.TANK_SCALE_DEFAULT;
+  const applyScale = (scale: number, resize: boolean): void => {
+    const next = bridge.clampTankScale(scale);
+    shell.style.setProperty('--tank-scale', String(next));
+    shell.dataset['size'] = next >= 1 ? 'full' : 'pet';
+    if (resize) void bridge.setTankScale(next).catch(e => bridge.reportUiIssue('settings', e));
+  };
+  // The shelf drawer is authored for the full 646×553 layout, so it always runs full size.
+  const syncScale = (resize: boolean): void => applyScale(mode === 'shelved' ? 1 : petScale, resize);
+  syncScale(false);
   let selected = new Set<number>();
   const pond = new Pond(); const audio = new PondAudio();
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
@@ -129,6 +141,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const setShelf = (next: ShelvedFile[]) => { shelf = next; selected = new Set(shelf.filter(file => !file.needsPermission).map(file => file.id)); refreshShelf(); };
   const setMode = (next: Mode) => {
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
+    syncScale(true);
     if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); lastFrame = 0; }
     else nextFrame();
     if (mode === 'shelved') void bridge.readShelf().then(setShelf).catch(e => notify(String(e)));
@@ -189,19 +202,21 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const tema = window.setInterval(() => { stateLine.textContent = `${tide(snapshot).notice.slice(0, 4)} · ${clock()}`; }, 20000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(setShelf));
+  unlisten.push(await bridge.onTankScale(scale => { petScale = bridge.clampTankScale(scale); syncScale(false); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1 }; updateHeader(); nextFrame(); });
   document.addEventListener('visibilitychange', nextFrame);
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample',e)); }
   window.addEventListener('beforeunload', () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); window.clearInterval(tema); window.clearTimeout(noticeTimer); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); for (const stop of unlisten) void stop(); }, { once: true });
   try { snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings(); bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`); } catch (e) { bridge.reportUiIssue('boot', e); notify(`暂时未读到系统数据：${String(e)}`); }
+  petScale = bridge.clampTankScale(settings.tankScale); syncScale(true);
   updateHeader(); nextFrame(); void bridge.sampleNow().catch(e => notify(String(e)));
   const currentLayerCheck = ++layerOperation;
   void bridge.currentLayer().then(state => { if (currentLayerCheck === layerOperation) showLayer(state); }).catch(() => { if (currentLayerCheck === layerOperation) showLayer({ effective: 'unknown', requested: true, detail: 'error' }); });
 }
 
 const tankCSS = `
-.tide-root { position: relative; width: 646px; height: 553px; color: #f5edcf; font-family: "Bricolage Grotesque Variable", "Noto Serif SC Variable", sans-serif; isolation: isolate; }
+.tide-root { position: relative; width: 646px; height: 553px; color: #f5edcf; font-family: "Bricolage Grotesque Variable", "Noto Serif SC Variable", sans-serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
 .tide-root button { appearance: none; border: 0; color: inherit; }
 .aquarium { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .aquarium canvas { position: absolute; width: 100%; height: 100%; left: 0; top: 0; pointer-events: auto;
@@ -274,5 +289,27 @@ const tankCSS = `
 .quiet-text-btn { background: none; border: none; color: #d8d4b48e; font-size: 10px; padding: 8px 1px; border-bottom: 1px solid #d8d4b42c; margin-left: auto; }
 .quiet-text-btn:hover { color: #f0dca6; }
 .ts-cover { background: #102c2b54; border: 0; width: 31px; height: 31px; }
+.tide-root[data-size='pet'] .state-plate,
+.tide-root[data-size='pet'] .plate,
+.tide-root[data-size='pet'] .aquarium-caption,
+.tide-root[data-size='pet'] .weather-tag { opacity: 0; transition: opacity .18s; }
+.tide-root[data-size='pet']:hover .state-plate,
+.tide-root[data-size='pet']:hover .plate,
+.tide-root[data-size='pet']:hover .aquarium-caption,
+.tide-root[data-size='pet']:hover .weather-tag { opacity: 1; }
+.tide-root[data-size='pet'] .state-plate { font-size: calc(11px / var(--tank-scale)); letter-spacing: 0; }
+.tide-root[data-size='pet'] .led { width: calc(5px / var(--tank-scale)); height: calc(5px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .monogram { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); font-size: calc(16px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .brand-kicker { font-size: calc(7.5px / var(--tank-scale)); letter-spacing: calc(1.9px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .brand-name { font-size: calc(16px / var(--tank-scale)); letter-spacing: calc(3px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .tide-line { font-size: calc(12.2px / var(--tank-scale)); letter-spacing: 0; }
+.tide-root[data-size='pet'] .aquarium-caption { right: 140px; }
+.tide-root[data-size='pet'] .weather-tag { font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .drag-grip { transform: scale(calc(1 / var(--tank-scale))); transform-origin: top right; }
+.tide-root[data-size='pet'] .tank-rail { top: auto; bottom: 70px; padding: calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); gap: calc(2px / var(--tank-scale)); border-radius: calc(25px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .ivory-btn { width: calc(24px / var(--tank-scale)); height: calc(24px / var(--tank-scale)); padding: calc(4px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .ivory-btn .icon { width: calc(15px / var(--tank-scale)); height: calc(15px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; }
+.tide-root[data-size='pet'] .tank-tip { font-size: calc(11px / var(--tank-scale)); max-width: calc(280px / var(--tank-scale)); padding: calc(7px / var(--tank-scale)) calc(14px / var(--tank-scale)); border-radius: calc(16px / var(--tank-scale)); }
 @media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip { transition: none; } }
 `;

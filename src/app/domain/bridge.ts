@@ -12,7 +12,12 @@ let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail:
 export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, memoryPercent: 46,
   diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
-  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false };
+  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5 };
+/** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`. */
+export const TANK_SCALE_DEFAULT = 0.5, TANK_SCALE_MIN = 0.45, TANK_SCALE_MAX = 1;
+export function clampTankScale(scale: number): number {
+  return Number.isFinite(scale) ? Math.min(TANK_SCALE_MAX, Math.max(TANK_SCALE_MIN, scale)) : TANK_SCALE_DEFAULT;
+}
 const mockFiles: ShelvedFile[] = [
   { id: 101, name: '周末茶会 · 灵感图.png', category: 'image', size: 3180000, origin: 'single', needsPermission: true },
   { id: 102, name: '阅读清单.md', category: 'document', size: 16400, origin: 'single', needsPermission: true },
@@ -97,6 +102,15 @@ export async function currentLayer(): Promise<LayerState> {
 export async function setLayer(layer: Layer): Promise<LayerState> {
   if (!isTauri()) { previewLayer = { effective: layer, requested: layer !== 'normal', detail: 'app' }; return { ...previewLayer }; }
   return invoke<LayerState>('set_tank_layer', { layer });
+}
+/** Resize and re-park the tank window. Returns the scale the native side actually applied. */
+export async function setTankScale(scale: number): Promise<number> {
+  if (!isTauri()) return clampTankScale(scale);
+  return invoke<number>('set_tank_scale', { scale });
+}
+/** The settings window can change the size; the tank window follows through this event. */
+export async function onTankScale(callback: (scale: number) => void): Promise<UnlistenFn> {
+  return isTauri() ? listen<number>('tank-scale', event => callback(event.payload)) : async () => {};
 }
 export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings'): Promise<void> {
   if (!isTauri()) return;

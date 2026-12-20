@@ -96,6 +96,18 @@ fn apply_tank_layer(app: &AppHandle, layer: Layer) -> Result<LayerState, String>
 #[tauri::command]
 fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { apply_tank_layer(&app, layer) }
 
+/// Resize the tank window to a scale of its full 646×553 layout and re-park it in
+/// the bottom-right corner. The tank window owns the matching CSS scale, so the
+/// clamped value is echoed back as an event instead of being applied twice.
+#[tauri::command]
+fn set_tank_scale(app: AppHandle, scale: f64) -> Result<f64, String> {
+    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
+    let clamped = window::clamp_scale(scale);
+    window::place(&tank, clamped).map_err(|_| "无法调整鱼缸窗口大小")?;
+    let _ = app.emit("tank-scale", clamped);
+    Ok(clamped)
+}
+
 
 #[tauri::command]
 
@@ -180,7 +192,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, web_diagnostics, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_remove, set_weather, pick_art])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, set_tank_scale, web_diagnostics, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_remove, set_weather, pick_art])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
