@@ -10,7 +10,6 @@ use contract::*;
 use std::sync::{Arc, Mutex};
 use std::fs;
 use contract::Layer;
-mod ponder;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 
@@ -18,7 +17,7 @@ const MAX_SHELF: usize = 24;
 pub struct AppState {
     snapshot: Mutex<Snapshot>, environment: Mutex<Environment>,
     worker: Arc<porter::Worker>, porter_dir: Arc<std::path::PathBuf>,
-    art_manifest: Mutex<ArtManifest>, layer_op: Mutex<()>, dock_op: Mutex<()>,
+    art_manifest: Mutex<ArtManifest>, layer_op: Mutex<()>,
     _settings: Arc<tauri_plugin_store::Store<tauri::Wry>>,
 }
 fn now() -> String { chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }
@@ -99,30 +98,6 @@ fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { 
 
 
 #[tauri::command]
-async fn tank_clear_dock(app: AppHandle) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    let _guard = state.dock_op.lock().unwrap_or_else(|p| p.into_inner());
-    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
-    #[cfg(target_os = "macos")]
-    {
-        if !window::native_is_above_dock(tank.ns_window().map_err(|_| "找不到窗口")? as *mut std::ffi::c_void) { return Ok(()); }
-        let monitor = tank.primary_monitor().map_err(|_| "无法查询显示器")?.ok_or("找不到显示器")?;
-        let scale = monitor.scale_factor();
-        let screen = monitor.size(); let screen_origin = monitor.position();
-        let pos = tank.outer_position().map_err(|_| "无法查询窗口位置")?;
-        let visible = ponder::WindowRectangle { x: (pos.x - screen_origin.x) as f64 / scale, y: (pos.y - screen_origin.y) as f64 / scale, width: 646.0, height: 553.0 };
-        let Some(dock) = window::native_dock_bounds() else { return Ok(()); };
-        let obstacle = ponder::WindowRectangle { x: dock[0] / scale, y: dock[1] / scale, width: dock[2] / scale, height: dock[3] / scale };
-        if let Some(next) = ponder::clear_dock_position(visible, obstacle, 8.0) {
-            let x = next.x.clamp(0.0, (screen.width as f64 / scale - 646.0).max(0.0));
-            let y = next.y.clamp(0.0, (screen.height as f64 / scale - 553.0).max(0.0));
-            tank.set_position(tauri::LogicalPosition::new(x, y)).map_err(|_| "无法避开 Dock")?;
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = tank;
-    Ok(())
-}
 
 fn build_store(app: &AppHandle) -> Result<Arc<tauri_plugin_store::Store<tauri::Wry>>, Box<dyn std::error::Error>> {
     Ok(app.store("aquarium.json")?)
@@ -205,7 +180,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, tank_clear_dock, web_diagnostics, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_remove, set_weather, pick_art])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, web_diagnostics, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_remove, set_weather, pick_art])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
@@ -215,7 +190,7 @@ pub fn run() {
                 snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "memory".into(), "disk".into(), "battery".into()] }),
                 environment: Mutex::new(Environment { weather: None, hint: None, updated_at: now() }),
                 worker: Arc::new(porter::Worker { inner: Mutex::new(porter::Ledger::default()) }), porter_dir: Arc::new(cache_dir), art_manifest: Mutex::new(manifest),
-                layer_op: Mutex::new(()), dock_op: Mutex::new(()), _settings: build_store(app.handle())?,
+                layer_op: Mutex::new(()), _settings: build_store(app.handle())?,
             });
             Ok(())
         }).on_window_event(window::on_window_event);

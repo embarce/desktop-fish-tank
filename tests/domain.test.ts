@@ -52,7 +52,7 @@ describe('Dock clearance and layers', () => {
     const tank = { x: 812, y: 416, width: 646, height: 553 };
     expect(clearDockPosition(tank, dock)).toEqual({ ...tank, y: 161 });
     expect(clearDockPosition({ ...tank, y: 114 }, dock)).toBeNull();
-    expect(clearDockPosition(tank, { ...dock, width: 60 })).toBeNull();
+    expect(clearDockPosition(tank, { x: 0, y: 0, width: 1512, height: 982 })).toEqual({ ...tank, x: 0 });
   });
   it('distinguishes the Dock layer and does not claim support for unknown state', () => {
     expect(layerControl(true, false)).toMatchObject({ pressed: true, action: 'normal' });

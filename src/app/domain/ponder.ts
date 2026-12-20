@@ -1,18 +1,19 @@
 /** Pure display decisions for the tank window; native measurement stays in Rust. */
 export interface WindowRectangle { x: number; y: number; width: number; height: number; }
 
-/** Shift only enough to leave the requested clearance at a vertical Dock edge. */
+/**
+ * A native full-height Dock surface uses horizontal clearance; a compact bottom
+ * Dock lifts the whole tank vertically. A non-overlapping Dock leaves it alone.
+ */
 export function clearDockPosition(tank: WindowRectangle, dock: WindowRectangle, clearance = 8): WindowRectangle | null {
-  const overlapsHorizontally = tank.x < dock.x + dock.width && tank.x + tank.width > dock.x;
-  if (!overlapsHorizontally) return null;
-  // Screen-contents Dock is below the tank. Several macOS configs reserve a
-  // non-overlapping Dock area instead; it does not require a shift then.
-  if (tank.y >= dock.y + dock.height || tank.y + tank.height <= dock.y) return null;
-  const nearest = dock.x + dock.width / 2 > tank.x + tank.width / 2 ? dock.x - clearance - tank.width : dock.x + dock.width + clearance;
-  return { ...tank, x: Math.round(nearest) };
+  const overlaps = tank.x + tank.width > dock.x && tank.x < dock.x + dock.width
+    && tank.y + tank.height > dock.y && tank.y < dock.y + dock.height;
+  if (!overlaps) return null;
+  return dock.height < 110
+    ? { ...tank, y: Math.max(0, dock.y - clearance - tank.height) }
+    : { ...tank, x: Math.max(0, dock.x - clearance - tank.width) };
 }
 
-/** An icon is a control only when it describes a layer this app can really provide. */
 export function layerControl(aboveDock: boolean, floatingOverApps: boolean): { pressed: boolean; action: 'float' | 'normal'; label: string } {
   return {
     pressed: aboveDock || floatingOverApps,

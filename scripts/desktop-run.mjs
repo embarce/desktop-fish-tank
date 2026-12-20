@@ -26,12 +26,6 @@ if (!candidates.some(dir => has(dir, 'cargo') && has(dir, 'rustc'))) {
   console.error('找不到 Cargo / Rust。请先安装 Rust：https://rustup.rs。安装完成后重新运行。');
   process.exit(1);
 }
-if (process.argv[2] === 'test') {
-  // This verification entry uses an explicit fresh binary, independent of
-  // Cargo incremental artifacts that share a hash when source mtimes don't change.
-  const result = spawnSync(process.execPath, [join(root, 'scripts', 'rust-host-test.cjs')], { cwd: root, env, stdio: 'inherit' });
-  process.exit(result.status ?? 1);
-}
 if (isWindows && !env.npm_execpath) env.npm_execpath = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
 const cli = join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 if (!existsSync(cli)) {

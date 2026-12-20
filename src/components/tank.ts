@@ -197,7 +197,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   try { snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings(); bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`); } catch (e) { bridge.reportUiIssue('boot', e); notify(`暂时未读到系统数据：${String(e)}`); }
   updateHeader(); nextFrame(); void bridge.sampleNow().catch(e => notify(String(e)));
   const currentLayerCheck = ++layerOperation;
-  void bridge.clearDockOverlap().catch(e => bridge.reportUiIssue('boot',e)).finally(() => void bridge.currentLayer().then(state => { if (currentLayerCheck === layerOperation) showLayer(state); }).catch(() => { if (currentLayerCheck === layerOperation) showLayer({ effective: 'unknown', requested: true, detail: 'error' }); }));
+  void bridge.currentLayer().then(state => { if (currentLayerCheck === layerOperation) showLayer(state); }).catch(() => { if (currentLayerCheck === layerOperation) showLayer({ effective: 'unknown', requested: true, detail: 'error' }); });
 }
 
 const tankCSS = `

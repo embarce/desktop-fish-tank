@@ -89,9 +89,6 @@ export async function getWeather(city: string | null): Promise<Environment> {
   if (isTauri()) return invoke<Environment>('set_weather', { city });
   return { weather: city ? 'rain' : null, hint: city ? `${city} · 22°C` : null, updatedAt: '' };
 }
-export async function clearDockOverlap(): Promise<void> {
-  if (isTauri()) await invoke('tank_clear_dock');
-}
 export async function currentLayer(): Promise<LayerState> {
   if ((window as unknown as { __forceLayerRejected?: boolean }).__forceLayerRejected) throw new Error('layer permission denied');
   if (!isTauri()) return { ...previewLayer };

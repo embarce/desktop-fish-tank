@@ -1749,9 +1749,6 @@ name = "lantern-tide"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "core-foundation",
- "core-graphics",
- "core-graphics-types",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
