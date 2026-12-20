@@ -1,0 +1,136 @@
+{
+  "pack": "studio.lanterntide.workbuddy-ai.v1",
+  "role": "vendor",
+  "version": "0.1.0",
+  "assets": [
+    {
+      "id": "shadow-silhouette",
+      "file": "assets/art/decoration/shadow-silhouette.webp",
+      "role": "decoration",
+      "frames": 1
+    },
+    {
+      "id": "glass-dome",
+      "file": "assets/art/decoration/glass-dome.webp",
+      "role": "decoration",
+      "frames": 1
+    },
+    {
+      "id": "tank-mask",
+      "file": "assets/art/ui/tank-mask.webp",
+      "role": "ui",
+      "frames": 1
+    },
+    {
+      "id": "weather-sky",
+      "file": "assets/art/weather/weather-sky.webp",
+      "role": "weather",
+      "frames": 1
+    },
+    {
+      "id": "horizon-back",
+      "file": "assets/art/scenery/horizon-back.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "horizon-mid",
+      "file": "assets/art/scenery/horizon-mid.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "moss-cave",
+      "file": "assets/art/scenery/moss-cave.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "reeds-left",
+      "file": "assets/art/scenery/reeds-left.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "reeds-right",
+      "file": "assets/art/scenery/reeds-right.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "moss-cave-blank",
+      "file": "assets/art/scenery/moss-cave-blank.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "sea-floor",
+      "file": "assets/art/scenery/sea-floor.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "stone-a",
+      "file": "assets/art/scenery/stone-a.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "frond-a",
+      "file": "assets/art/scenery/frond-a.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "seed-pellet",
+      "file": "assets/art/food/seed-pellet.webp",
+      "role": "food",
+      "frames": 1
+    },
+    {
+      "id": "cardinal-fish",
+      "file": "assets/art/fish/cardinal-fish.webp",
+      "role": "fish",
+      "frames": 6,
+      "loopStart": 2
+    },
+    {
+      "id": "ripple-fish",
+      "file": "assets/art/fish/ripple-fish.webp",
+      "role": "fish",
+      "frames": 6,
+      "loopStart": 2
+    },
+    {
+      "id": "moss-fish",
+      "file": "assets/art/fish/moss-fish.webp",
+      "role": "fish",
+      "frames": 6,
+      "loopStart": 2
+    },
+    {
+      "id": "mood-calm",
+      "file": "assets/art/life/mood-calm.webp",
+      "role": "life",
+      "frames": 6
+    },
+    {
+      "id": "mood-busy",
+      "file": "assets/art/life/mood-busy.webp",
+      "role": "life",
+      "frames": 6
+    },
+    {
+      "id": "mood-surge",
+      "file": "assets/art/life/mood-surge.webp",
+      "role": "life",
+      "frames": 6
+    },
+    {
+      "id": "app-icon",
+      "file": "assets/art/ui/app-icon.webp",
+      "role": "ui",
+      "frames": 1
+    }
+  ]
+}
