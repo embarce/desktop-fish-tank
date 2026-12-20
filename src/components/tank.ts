@@ -61,11 +61,17 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   // The native window is sized to match this number; the shell only carries it for
   // CSS so the painted box and the window stay the same size.
   let petScale = bridge.TANK_SCALE_DEFAULT;
+  // The drawer resize echoes back through `tank-scale`; remember what we asked
+  // for so that echo updates the window but not the persisted preference.
+  let expectedEcho: number | null = null;
   const applyScale = (scale: number, resize: boolean): void => {
     const next = bridge.clampTankScale(scale);
     shell.style.setProperty('--tank-scale', String(next));
     shell.dataset['size'] = next >= 1 ? 'full' : 'pet';
-    if (resize) void bridge.setTankScale(next).catch(e => bridge.reportUiIssue('settings', e));
+    if (resize) {
+      expectedEcho = next;
+      void bridge.setTankScale(next).catch(e => { if (expectedEcho === next) expectedEcho = null; bridge.reportUiIssue('settings', e); });
+    }
   };
   // The shelf drawer is authored for the full 646×553 layout, so it always runs full size.
   const syncScale = (resize: boolean): void => applyScale(mode === 'shelved' ? 1 : petScale, resize);
@@ -202,7 +208,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const tema = window.setInterval(() => { stateLine.textContent = `${tide(snapshot).notice.slice(0, 4)} · ${clock()}`; }, 20000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(setShelf));
-  unlisten.push(await bridge.onTankScale(scale => { petScale = bridge.clampTankScale(scale); syncScale(false); }));
+  unlisten.push(await bridge.onTankScale(scale => {
+    if (expectedEcho !== null && Math.abs(scale - expectedEcho) < 1e-6) { expectedEcho = null; return; }
+    petScale = bridge.clampTankScale(scale); syncScale(false);
+  }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1 }; updateHeader(); nextFrame(); });
   document.addEventListener('visibilitychange', nextFrame);
