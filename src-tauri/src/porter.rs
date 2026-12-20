@@ -1,0 +1,98 @@
+//! File shelf. Copying is explicit and atomic; nothing is removed from a user's disk.
+use crate::contract::{ShelvedFile, TransferProgress, TransferState};
+use std::{collections::VecDeque, fs, path::{Path, PathBuf}, sync::Mutex};
+
+pub const COPY_LIMIT: u64 = 1024 * 1024 * 1024;
+#[derive(Default, Debug)]
+pub struct Ledger {
+    /// This process's opaque ids, authoritative local paths, and the original presentation.
+    pub files: Vec<(ShelvedFile, PathBuf)>,
+    pub staged: std::collections::HashMap<u64, u64>,
+    pub next_id: u64,
+    pub reserved: u64,
+    pub pending: VecDeque<TransferProgress>,
+}
+impl Ledger {
+    pub fn public(&self) -> Vec<ShelvedFile> {
+        self.files.iter().map(|(file, _)| {
+            let mut view = file.clone();
+            view.needs_permission = self.staged.contains_key(&view.id);
+            view.size = std::fs::metadata(self.path_of(view.id).unwrap_or(&PathBuf::new())).ok().filter(|m| m.is_file()).map(|m| m.len());
+            view
+        }).collect()
+    }
+    pub fn path_of(&self, id: u64) -> Option<&Path> { self.files.iter().find(|(file, _)| file.id == id).map(|(_, path)| path.as_path()) }
+    pub fn commit(&mut self, staged: &Path, target: &Path, id: u64) -> Result<(), String> {
+        if target.exists() { return Err("目标文件已存在，未覆盖".into()); }
+        fs::rename(staged, target).map_err(|_| "暂存文件提交失败".to_string())?;
+        self.pending.push_back(TransferProgress { id, done: fs::metadata(target).map(|m| m.len()).unwrap_or(0), total: fs::metadata(target).map(|m| m.len()).unwrap_or(0), state: TransferState::Done });
+        Ok(())
+    }
+}
+
+pub struct Worker { pub inner: Mutex<Ledger> }
+pub fn copy_file(ledger: &mut Ledger, id: u64, destination: &Path) -> Result<(), String> {
+    let (source, total) = ledger.files.iter().find(|(file, _)| file.id == id)
+        .map(|(file, source)| (source, file.size.unwrap_or_default())).ok_or("文件不在托盘中")?;
+    if ledger.staged.contains_key(&id) { return Err("这份文件已经存入，无需重复复制".into()); }
+    if destination.exists() { return Err("目标位置已存在，未覆盖".into()); }
+    if total > COPY_LIMIT.saturating_sub(ledger.reserved) { return Err("本匣累计复制上限为 1 GiB".into()); }
+    let staged = destination.with_file_name(format!(".porter-{id}.pending"));
+    let mut input = fs::File::open(source).map_err(|_| "无法读取来源，未调用复制")?;
+    let metadata = input.metadata().map_err(|_| "无法读取文件信息")?;
+    if !metadata.is_file() || metadata.len() != total || metadata.len() > COPY_LIMIT - ledger.reserved { return Err("文件已变动、不是普通文件，或超过余量；未复制".into()); }
+    let mut output = fs::File::create_new(&staged).map_err(|_| "无法分配暂存位置")?;
+    if std::io::copy(&mut input, &mut output).map_err(|_| "复制中断").and_then(|n| if n == total { Ok(()) } else { Err("文件在读取时发生变动") }).and_then(|_| output.sync_all().map_err(|_| "暂存写入磁盘失败")).is_err() {
+        drop(output); let _ = fs::remove_file(&staged); return Err("复制没有完成，原文件和已有文件均未修改".into());
+    }
+    ledger.commit(&staged, destination, id)?;
+    ledger.staged.insert(id, id);
+    ledger.reserved += total;
+    ledger.pending.push_back(TransferProgress { id, done: total, total, state: TransferState::Ready });
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn renames_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!("lantern-porter-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("a.txt"); let pending = dir.join("pending"); let dest = dir.join("dest");
+        fs::write(&source, "safe").unwrap(); fs::write(&pending, "safe").unwrap(); fs::write(&dest, "original").unwrap();
+        let mut ledger = Ledger::default();
+        assert!(ledger.commit(&pending, &dest, 0).is_err());
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "original");
+        fs::remove_file(&dest).unwrap();
+        ledger.commit(&pending, &dest, 0).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "safe");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "safe");
+        assert!(!pending.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    fn ledger_for(source: &Path) -> Ledger {
+        let size = fs::metadata(source).unwrap().len();
+        Ledger { files: vec![(ShelvedFile { id: 11, name: "note.txt".into(), category: crate::contract::FileCategory::Document, size: Some(size), origin: crate::contract::ShelfOrigin::Bulk, needs_permission: false }, source.into())], ..Ledger::default() }
+    }
+    #[test]
+    fn explicit_copy_is_idempotent_and_keeps_reference() {
+        let dir = std::env::temp_dir().join(format!("lantern-dupe-{}", std::process::id())); fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("note.txt"); let dest = dir.join("stage.bin"); fs::write(&source, "read only copy").unwrap();
+        let mut ledger = ledger_for(&source); assert!(copy_file(&mut ledger, 11, &dest).is_ok());
+        assert!(copy_file(&mut ledger, 11, &dest).is_err()); assert_eq!(fs::read_to_string(&dest).unwrap(), "read only copy");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "read only copy"); assert_eq!(ledger.reserved, 14);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn refuses_copy_when_source_changed_and_does_not_leave_staging() {
+        let dir = std::env::temp_dir().join(format!("lantern-dirty-{}", std::process::id())); fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("note.txt"); let dest = dir.join("stage.bin"); fs::write(&source, "first").unwrap();
+        let mut ledger = ledger_for(&source); fs::write(&source, "changed size").unwrap(); assert!(copy_file(&mut ledger, 11, &dest).is_err());
+        assert!(!dest.exists()); assert!(!dir.join(".porter-11.pending").exists()); fs::remove_dir_all(dir).unwrap();
+    }
+}

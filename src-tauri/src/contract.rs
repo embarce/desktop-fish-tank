@@ -1,0 +1,182 @@
+//! The stable boundary between the UI, native host, and tests.
+//! Do not add an OS handle, path-bearing clipboard entry, or raw user text here.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub revision: u64,
+    pub sampled_at: String,
+    pub cpu_percent: Option<f32>,
+    pub memory_percent: Option<f32>,
+    /// Available capacity, not total disk usage. The UI explains this to the user.
+    pub disk_free_percent: Option<f32>,
+    pub battery_percent: Option<f32>,
+    pub charging: Option<bool>,
+    pub focus_minutes: u32,
+    pub platform: Platform,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Platform {
+    pub os: &'static str,
+    pub capabilities: Vec<&'static str>,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        Self {
+            os: std::env::consts::OS,
+            capabilities: if cfg!(target_os = "macos") {
+                vec!["idle-sampling", "foreground-monitor", "native-perch", "tray"]
+            } else if cfg!(target_os = "windows") {
+                vec!["idle-sampling", "native-perch", "tray"]
+            } else {
+                vec!["tray"]
+            },
+        }
+    }
+
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelvedFile {
+    pub id: u64,
+    pub name: String,
+    pub category: FileCategory,
+    pub size: Option<u64>,
+    pub origin: ShelfOrigin,
+    pub needs_permission: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileCategory { Image, Document, Folder, Archive, Audio, Video, Other }
+
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ShelfOrigin { Bulk, Single, Bookmark }
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfUpdate { pub shelf: Vec<ShelvedFile>, pub skipped: u32 }
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferProgress {
+    pub id: u64,
+    pub done: u64,
+    pub total: u64,
+    pub state: TransferState,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferState { Ready, Copying, Done, Error, Cancelled }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Layer { Normal, Floating, Surfaces, Unknown }
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerState { pub effective: Layer, pub requested: bool, pub detail: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtManifest {
+    pub pack: String,
+    pub version: String,
+    pub assets: Vec<ArtSlot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtSlot {
+    pub id: String,
+    pub file: String,
+    pub role: String,
+    pub frames: u32,
+    pub loop_start: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Environment {
+    pub weather: Option<Weather>,
+    pub hint: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Weather { Clear, Cloudy, Rain, Fog, Snow, Wind, Storm }
+
+impl ArtSlot {
+    pub fn parse(manifest: serde_json::Value) -> Result<ArtManifest, String> {
+        let object = manifest.as_object().ok_or("美术包清单必须是对象")?;
+        let pack = object.get("pack").and_then(|v| v.as_str()).ok_or("缺少 pack")?;
+        let version = object.get("version").and_then(|v| v.as_str()).ok_or("缺少 version")?;
+        let list = object.get("assets").and_then(|v| v.as_array()).ok_or("缺少 assets")?;
+        if list.len() > 120 { return Err("美术包资源数量超过上限".into()); }
+        let mut seen = std::collections::HashSet::new();
+        let mut assets = Vec::with_capacity(list.len());
+        for item in list {
+            let get = |key: &str| item.get(key).and_then(|v| v.as_str()).ok_or_else(|| format!("资源项缺少 {key}"));
+            let id = get("id")?;
+            let file = get("file")?;
+            let role = get("role")?;
+            if !valid_slot_id(id) || !valid_slot_file(id, file) || !seen.insert(id) {
+                return Err(format!("资源 id 或路径不合法：{id}"));
+            }
+            if !matches!(role, "fish" | "scenery" | "food" | "weather" | "decoration" | "life" | "ui") {
+                return Err(format!("未知资源角色：{role}"));
+            }
+            let frames = item.get("frames").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            if frames == 0 || frames > 16 { return Err(format!("帧数必须在 1–16：{id}")); }
+            let loop_start = item.get("loopStart").and_then(|v| v.as_u64()).map(|n| n as u32);
+            if loop_start.is_some_and(|n| n >= frames) { return Err(format!("循环帧不在帧范围内：{id}")); }
+            assets.push(ArtSlot { id: id.into(), file: file.into(), role: role.into(), frames, loop_start });
+        }
+        Ok(ArtManifest { pack: pack.into(), version: version.into(), assets })
+    }
+}
+
+fn valid_slot_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+}
+
+fn valid_slot_file(id: &str, file: &str) -> bool {
+    let path = file.strip_prefix("assets/art/").unwrap_or("");
+    let mut parts = path.split('/');
+    matches!((parts.next(), parts.next(), parts.next()), (Some(role), Some(name), None) if !role.is_empty()
+        && !role.starts_with('.') && name == format!("{id}.webp") && !id.starts_with("ui"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_untrusted_art_paths() {
+        let slot = |id: &str, file: &str| serde_json::json!({ "id": id, "file": file, "role": "fish" });
+        for bad in [
+            slot("card", "assets/art/fish/other.webp"),
+            slot("../shadow", "assets/art/fish/../shadow.webp"),
+            slot("UI-card", "assets/art/ui/UI-card.webp"),
+            slot("ui-card", "assets/art/ui/ui-card.webp"),
+            slot("card", "https://evil.invalid/card.webp"),
+            slot("card", "assets/art/fish/card.png"),
+        ] {
+            assert!(ArtSlot::parse(serde_json::json!({"pack": "a", "version": "1", "assets": [bad]})).is_err());
+        }
+    }
+    #[test]
+    fn validates_loop_ranges() {
+        let item = serde_json::json!({"pack": "a", "version": "1", "assets": [{"id": "card", "file": "assets/art/fish/card.webp", "role": "fish", "frames": 6, "loopStart": 6}]});
+        assert!(ArtSlot::parse(item).is_err());
+    }
+}

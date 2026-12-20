@@ -1,0 +1,36 @@
+{
+  "name": "lantern-tide",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "tauri": "node scripts/desktop-run.mjs",
+    "desktop:dev": "node scripts/desktop-run.mjs dev",
+    "desktop:build": "node scripts/desktop-run.mjs build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:browser": "npm run build && playwright test",
+    "test:rust": "node scripts/rust-host-test.cjs",
+    "check": "npm run build && npm run test && npm run test:rust",
+    "check:art": "node scripts/check-art.mjs",
+    "check:app-icon": "node scripts/check-app-icon.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "@fontsource-variable/noto-serif-sc": "^5.3.2",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
+    "@tauri-apps/plugin-store": "^2.5.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "@tauri-apps/cli": "^2.13.1",
+    "sharp": "^0.34.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

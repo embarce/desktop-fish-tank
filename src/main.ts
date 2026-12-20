@@ -1,0 +1,10 @@
+import '@fontsource-variable/noto-serif-sc';
+import '@fontsource-variable/bricolage-grotesque';
+import './styles/index.css';
+import { mountTank } from './components/tank';
+import { mountSettings } from './components/settings';
+
+const root = document.querySelector<HTMLDivElement>('#app');
+if (!root) throw new Error('找不到鱼缸根节点');
+if (new URLSearchParams(location.search).get('view') === 'settings') void mountSettings(root);
+else void mountTank(root);
