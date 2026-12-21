@@ -2,20 +2,22 @@
 use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_store::StoreExt;
 
-/// Unscaled tank size in logical points. Must stay equal to `tauri.conf.json`
-/// (`windows[0].width/height`) and to `.tide-root` in `src/components/tank.ts`.
-const TANK_WIDTH: f64 = 646.0;
-const TANK_HEIGHT: f64 = 553.0;
+/// Unscaled tank size in logical points (a 2× backing for the 320×280 pixel grid).
+/// Must stay equal to `tauri.conf.json` (`windows[0].width/height`) and to
+/// `.tide-root` in `src/components/tank.ts`.
+const TANK_WIDTH: f64 = 640.0;
+const TANK_HEIGHT: f64 = 560.0;
 /// Gap kept between the tank and the right/bottom edge of the work area.
 const TANK_MARGIN: f64 = 13.0;
 /// Scale used when nothing has been persisted yet: the desktop-pet size.
 pub const DEFAULT_TANK_SCALE: f64 = 0.5;
-pub const MIN_TANK_SCALE: f64 = 0.45;
+pub const MIN_TANK_SCALE: f64 = 0.5;
 pub const MAX_TANK_SCALE: f64 = 1.0;
 
-/// Anything non-finite or out of range falls back to a size the UI can still use.
+/// Pixel art only stays crisp at integer multiples; snap to the two real presets.
+/// Anything non-finite falls back to the desktop-pet size.
 pub fn clamp_scale(scale: f64) -> f64 {
-    if scale.is_finite() { scale.clamp(MIN_TANK_SCALE, MAX_TANK_SCALE) } else { DEFAULT_TANK_SCALE }
+    if scale.is_finite() { if scale >= 0.75 { MAX_TANK_SCALE } else { MIN_TANK_SCALE } } else { DEFAULT_TANK_SCALE }
 }
 
 #[cfg(target_os = "macos")]
@@ -94,7 +96,14 @@ pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
-    if window.label() == "tank" && matches!(event, WindowEvent::CloseRequested { .. }) {
-        let _ = window.app_handle().exit(0);
+    match (window.label(), event) {
+        ("tank", WindowEvent::CloseRequested { .. }) => { let _ = window.app_handle().exit(0); }
+        // Closing settings only hides it: the tank reopens the same webview, and a
+        // destroyed window would be missing from `getAllWindows()` on the next click.
+        ("settings", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        _ => {}
     }
 }

@@ -13,6 +13,43 @@ pub struct Ledger {
     pub pending: VecDeque<TransferProgress>,
 }
 impl Ledger {
+    /// Restore the shelf from SQLite. A recorded staged copy is only trusted while
+    /// its cache file still exists; otherwise the row falls back to a plain reference.
+    pub fn load(db: &crate::db::Database, dir: &Path) -> Self {
+        let mut ledger = Ledger::default();
+        let rows = db.with(|conn| crate::db::shelf_load(conn)).unwrap_or_default();
+        for row in rows {
+            let expected = format!("shelf-{}.bin", row.id);
+            let staged_path = dir.join(&expected);
+            let verified = row.staged_name.as_deref() == Some(expected.as_str())
+                && fs::metadata(&staged_path).map(|m| m.is_file()).unwrap_or(false);
+            if verified {
+                let size = fs::metadata(&staged_path).map(|m| m.len()).unwrap_or(0);
+                ledger.staged.insert(row.id, row.id);
+                ledger.reserved = ledger.reserved.saturating_add(size);
+            } else if row.staged_name.is_some() {
+                let _ = db.with(|conn| crate::db::shelf_clear_staged(conn, row.id));
+            }
+            ledger.next_id = ledger.next_id.max(row.id + 1);
+            ledger.files.push((ShelvedFile {
+                id: row.id, name: row.name, category: row.category, size: row.size,
+                origin: row.origin, needs_permission: false,
+            }, PathBuf::from(row.source_path)));
+        }
+        ledger.remove_orphans(dir);
+        ledger
+    }
+
+    /// Drop cache files whose database row is gone (e.g. removed before a crash).
+    fn remove_orphans(&self, dir: &Path) {
+        let Ok(entries) = fs::read_dir(dir) else { return; };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue; };
+            let Some(id) = name.strip_prefix("shelf-").and_then(|rest| rest.strip_suffix(".bin")).and_then(|n| n.parse::<u64>().ok()) else { continue; };
+            if !self.staged.contains_key(&id) { let _ = fs::remove_file(entry.path()); }
+        }
+    }
+
     pub fn public(&self) -> Vec<ShelvedFile> {
         self.files.iter().map(|(file, _)| {
             let mut view = file.clone();
@@ -88,6 +125,43 @@ mod transfer_tests {
         assert_eq!(fs::read_to_string(&source).unwrap(), "read only copy"); assert_eq!(ledger.reserved, 14);
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn restores_shelf_and_staged_copy_across_restart() {
+        let dir = std::env::temp_dir().join(format!("lantern-restore-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let source = dir.join("note.txt"); fs::write(&source, "tape").unwrap();
+        let staged_file = dir.join("shelf-7.bin"); fs::write(&staged_file, "tape").unwrap();
+        let file = ShelvedFile { id: 7, name: "note.txt".into(), category: crate::contract::FileCategory::Document, size: Some(4), origin: crate::contract::ShelfOrigin::Bulk, needs_permission: false };
+        db.with(|conn| crate::db::shelf_insert(conn, 7, &file, source.to_str().unwrap(), "2026-12-21T00:00:00Z")).unwrap();
+        db.with(|conn| crate::db::shelf_mark_staged(conn, 7, "shelf-7.bin", 4)).unwrap();
+        // An orphan cache file for a row that no longer exists is cleaned up.
+        let orphan = dir.join("shelf-99.bin"); fs::write(&orphan, "old").unwrap();
+        let ledger = Ledger::load(&db, &dir);
+        assert_eq!(ledger.files.len(), 1);
+        assert_eq!(ledger.next_id, 8);
+        assert!(ledger.public()[0].needs_permission);
+        assert_eq!(ledger.reserved, 4);
+        assert!(!orphan.exists());
+        assert!(staged_file.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_staged_cache_falls_back_to_reference() {
+        let dir = std::env::temp_dir().join(format!("lantern-missing-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let file = ShelvedFile { id: 3, name: "gone.txt".into(), category: crate::contract::FileCategory::Document, size: Some(9), origin: crate::contract::ShelfOrigin::Bulk, needs_permission: false };
+        db.with(|conn| crate::db::shelf_insert(conn, 3, &file, "/tmp/gone.txt", "2026-12-21T00:00:00Z")).unwrap();
+        db.with(|conn| crate::db::shelf_mark_staged(conn, 3, "shelf-3.bin", 9)).unwrap();
+        let ledger = Ledger::load(&db, &dir);
+        assert!(!ledger.public()[0].needs_permission);
+        assert_eq!(ledger.reserved, 0);
+        assert_eq!(db.with(|conn| crate::db::shelf_load(conn)).unwrap()[0].staged_name, None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn refuses_copy_when_source_changed_and_does_not_leave_staging() {
         let dir = std::env::temp_dir().join(format!("lantern-dirty-{}", std::process::id())); fs::create_dir_all(&dir).unwrap();

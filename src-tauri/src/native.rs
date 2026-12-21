@@ -50,6 +50,20 @@ mod mac {
             Ok(result)
         })
     }
+    /// True when the pasteboard carries at least one public.file-url item.
+    pub fn has_file_url() -> bool {
+        // This runs on the watcher thread, never on the main thread: AppKit's
+        // lazy pasteboard caches are not safe to populate off-main.
+        // `types` is a plain snapshot and does not create pasteboard items.
+        autopool(|| unsafe {
+            let pb: Retained<AnyObject> = msg_send![objc2::class!(NSPasteboard), generalPasteboard];
+            let types: Option<Retained<AnyObject>> = msg_send![&*pb, types];
+            let Some(types) = types else { return false; };
+            let Some(kind) = Retained::from_raw(NSPasteboardTypeFileURL.cast::<AnyObject>()) else { return false; };
+            let has_type: bool = msg_send![&*types, containsObject: &*kind];
+            has_type
+        })
+    }
     pub fn _set_bulk_unused(_paths: &[PathBuf]) -> Result<(), String> {
         Err("文件管理器写回适配器未完成，不更改当前剪贴板".into())
     }
@@ -89,6 +103,14 @@ pub fn pasted(origin: ShelfOrigin) -> Result<Vec<RawFile>, String> {
     { return Ok(mac::refs(origin)?.into_iter().map(|path| RawFile { path, origin }).collect()); }
     #[cfg(not(target_os = "macos"))]
     { let _ = origin; Err("此平台的文件引用读取尚未接入".into()) }
+}
+
+/// Cheap probe used by the watcher: does the system pasteboard currently hold a file URL?
+pub fn has_file_url() -> bool {
+    #[cfg(target_os = "macos")]
+    { mac::has_file_url() }
+    #[cfg(not(target_os = "macos"))]
+    { false }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]

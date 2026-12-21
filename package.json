@@ -16,11 +16,14 @@
     "test:rust": "node scripts/rust-host-test.cjs",
     "check": "npm run build && npm run test && npm run test:rust",
     "check:art": "node scripts/check-art.mjs",
-    "check:app-icon": "node scripts/check-app-icon.mjs"
+    "art:pack": "node scripts/gen-pixel-pack.mjs",
+    "art:logo": "node scripts/gen-logo.mjs",
+    "check:logo": "node scripts/check-logo.mjs"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.2",
     "@fontsource-variable/noto-serif-sc": "^5.3.2",
+    "@fontsource/silkscreen": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-store": "^2.5.1"

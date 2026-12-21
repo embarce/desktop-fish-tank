@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Art vendor QA. NEVER modifies source files. `--root DIR` checks a candidate delivery.
+// Pixel-art pack QA (manifest v2). NEVER modifies source files.
+// `--root DIR` checks a candidate delivery directory that holds manifest.json and assets/art/...
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -7,45 +8,84 @@ import sharp from 'sharp';
 const root = path.resolve(process.argv.includes('--root') ? process.argv[process.argv.indexOf('--root') + 1] : 'src/assets/art');
 const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
 if (manifest.role === 'preview') { console.log('✓ preview manifest parses. Preview is not a production-ready vendor pass.'); process.exit(0); }
-const signed = (base, file) => { const full = path.resolve(base, file); if (!full.startsWith(base + path.sep)) throw new Error(`path outside pack: ${file}`); return full; };
-const required = ['shadow-silhouette', 'glass-dome', 'tank-mask', 'weather-sky', 'horizon-back', 'horizon-mid', 'moss-cave', 'reeds-left', 'reeds-right', 'moss-cave-blank', 'sea-floor', 'stone-a', 'frond-a', 'seed-pellet', 'cardinal-fish', 'ripple-fish', 'moss-fish', 'mood-calm', 'mood-busy', 'mood-surge', 'app-icon'];
-const dimensions = {
-  'shadow-silhouette': 646, 'glass-dome': 646, 'tank-mask': 646, 'weather-sky': 646, 'horizon-back': 646,
-  'horizon-mid': 646, 'moss-cave': 646, 'reeds-left': 646, 'reeds-right': 646, 'moss-cave-blank': 646,
-  'sea-floor': 646, 'stone-a': 180, 'frond-a': 130, 'seed-pellet': 32, 'cardinal-fish': 128,
-  'ripple-fish': 100, 'moss-fish': 132, 'mood-calm': 132, 'mood-busy': 132, 'mood-surge': 132, 'app-icon': 1024,
+
+/** Pixel contract v2: logical pixel cells, horizontal frame strips, binary alpha, small palettes. */
+const SPEC = {
+  'reef-base': { role: 'scenery', w: 320, h: 280, frames: 1, maxColors: 48 },
+  'clam': { role: 'scenery', w: 64, h: 48, frames: 2, maxColors: 32 },
+  'seahorse': { role: 'life', w: 16, h: 26, frames: 2, maxColors: 16 },
+  'fish-clown': { role: 'fish', w: 32, h: 20, frames: 3, maxColors: 16 },
+  'fish-tangblue': { role: 'fish', w: 32, h: 20, frames: 3, maxColors: 16 },
+  'fish-tangyellow': { role: 'fish', w: 30, h: 22, frames: 3, maxColors: 16 },
+  'fish-puffer': { role: 'fish', w: 28, h: 24, frames: 3, maxColors: 16 },
+  'fish-angel': { role: 'fish', w: 30, h: 24, frames: 3, maxColors: 16 },
+  'dragon': { role: 'life', w: 52, h: 28, frames: 3, maxColors: 16 },
+  'turtle-green': { role: 'life', w: 34, h: 24, frames: 3, maxColors: 16 },
+  'turtle-amber': { role: 'life', w: 34, h: 24, frames: 3, maxColors: 16 },
+  'octo-coral': { role: 'life', w: 28, h: 24, frames: 3, maxColors: 16 },
+  'octo-violet': { role: 'life', w: 28, h: 24, frames: 3, maxColors: 16 },
+  'octo-jade': { role: 'life', w: 28, h: 24, frames: 3, maxColors: 16 },
+  'swimmer-blue': { role: 'life', w: 30, h: 22, frames: 3, maxColors: 20 },
+  'swimmer-sun': { role: 'life', w: 30, h: 22, frames: 3, maxColors: 20 },
+  'swimmer-rose': { role: 'life', w: 30, h: 22, frames: 3, maxColors: 20 },
+  'food-pellet': { role: 'food', w: 5, h: 4, frames: 1, maxColors: 8 },
 };
-const expected = manifest.role === 'vendor' ? Object.keys(dimensions) : manifest.assets.map(slot => slot.id);
+const EXPECTED = Object.entries(SPEC).map(([id, spec]) => ({ id, ...spec }));
+const ROLES = ['fish', 'scenery', 'food', 'weather', 'decoration', 'life', 'ui'];
+const errors = [];
+
+if (!manifest.pack || !manifest.version || !Array.isArray(manifest.assets) || !manifest.assets.length) errors.push('pack/version/assets must be present');
 const ids = manifest.assets?.map(slot => slot.id) ?? [];
-const errors = []; const warned = [];
-if (!manifest.pack || !manifest.version || !ids.length || new Set(ids).size !== ids.length) errors.push('pack/version/assets ids must be present and unique');
-for (const id of expected) if (!ids.includes(id)) errors.push(`missing slot ${id}`);
-for (const id of ids) if (!(id in dimensions)) errors.push(`unexpected slot ${id}`);
+if (new Set(ids).size !== ids.length) errors.push('asset ids must be unique');
+for (const spec of EXPECTED) if (!ids.includes(spec.id)) errors.push(`missing slot ${spec.id}`);
+for (const id of ids) if (!(id in SPEC)) errors.push(`unexpected slot ${id}`);
+
+let checked = 0;
 for (const slot of manifest.assets ?? []) {
+  const spec = SPEC[slot.id];
+  if (!spec) continue;
   try {
-    if (!['fish', 'scenery', 'food', 'weather', 'decoration', 'life', 'ui'].includes(slot.role)) throw new Error('unknown role');
-    if (slot.id.startsWith('ui') && slot.role !== 'ui') throw new Error('controls must use role ui');
+    if (slot.role !== spec.role) throw new Error(`role must be ${spec.role}`);
     if (!/^[a-z0-9_-]+$/.test(slot.id)) throw new Error('invalid id');
-    if (slot.file !== `assets/art/${slot.role}/${slot.id}.webp` && !(slot.id.startsWith('ui-') && slot.file === `assets/art/ui/${slot.id.slice(3)}.webp`)) throw new Error('file path does not follow the contract');
-    if (!Number.isInteger(slot.frames) || slot.frames < 1 || slot.frames > 16) throw new Error('frames must be 1..16');
+    // ui-* menu icons may drop the prefix in the file name; core slots keep their exact path.
+    const okFile = slot.id.startsWith('ui-')
+      ? slot.file === `assets/art/ui/${slot.id.slice(3)}.webp`
+      : slot.file === `assets/art/${slot.role}/${slot.id}.webp`;
+    if (!okFile) throw new Error(`file must follow assets/art/${slot.role}/${slot.id}.webp`);
+    if (!ROLES.includes(slot.role)) throw new Error('unknown role');
+    if (slot.frames !== spec.frames) throw new Error(`frames must be ${spec.frames}`);
     if (slot.loopStart !== undefined && (!Number.isInteger(slot.loopStart) || slot.loopStart >= slot.frames)) throw new Error('loopStart out of range');
-    const p = signed(root, slot.file); const meta = await sharp(p, { animated: true }).metadata();
-    if (meta.format !== 'webp' || !meta.hasAlpha) errors.push(`${slot.id}: must be lossy or lossless RGBA WebP with alpha`);
-    if (slot.id in dimensions && meta.width !== dimensions[slot.id]) errors.push(`${slot.id}: expected ${dimensions[slot.id]}px logical cell, got ${meta.width}px`);
-    if (meta.height !== meta.width * slot.frames) errors.push(`${slot.id}: height must equal width × ${slot.frames}`);
-    if (slot.frames > 1 && meta.pageHeight !== meta.height) errors.push(`${slot.id}: animated slots must use encoded frames, not a static sheet`);
-    const stat = await fs.stat(p); if (stat.size > 1024 * 350) errors.push(`${slot.id}: asset exceeds 350 KiB budget`);
-    if (slot.id === 'tank-mask') {
-      const { data, info } = await sharp(p).raw().toBuffer({ resolveWithObject: true });
-      let opaque = 0, clear = 0;
-      for (let i = 0; i < data.length; i += info.channels) { const alpha = data[i + 3]; if (alpha < 4) clear++; if (alpha > 251) opaque++; }
-      if (opaque / (info.width * info.height) < .24 || clear / (info.width * info.height) < .12) errors.push('tank-mask: clear outside/opaque bowl alpha test failed');
-      if (info.width !== 646 || info.height !== 553) errors.push('tank-mask must be the entire 646x553 viewport');
+    const full = path.resolve(root, slot.file);
+    if (!full.startsWith(root + path.sep)) throw new Error(`path outside pack: ${slot.file}`);
+    const meta = await sharp(full).metadata();
+    if (meta.format !== 'webp' || !meta.hasAlpha) throw new Error('must be RGBA WebP with alpha');
+    if ((meta.pages ?? 1) !== 1) throw new Error('must be one static horizontal strip, not an animated WebP');
+    const expectW = spec.w * spec.frames;
+    if (meta.width !== expectW || meta.height !== spec.h) throw new Error(`expected ${expectW}×${spec.h}px strip (${spec.frames} frames of ${spec.w}×${spec.h}), got ${meta.width}×${meta.height}`);
+    const stat = await fs.stat(full); if (stat.size > 350 * 1024) throw new Error('asset exceeds 350 KiB budget');
+    const { data, info } = await sharp(full).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const colors = new Set();
+    let semi = 0, opaque = 0, emptyFrames = 0;
+    const frameOpaque = new Array(spec.frames).fill(0);
+    for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
+      const i = (y * info.width + x) * 4; const a = data[i + 3];
+      if (a !== 0 && a !== 255) semi++;
+      if (a === 0) continue;
+      opaque++; frameOpaque[Math.floor(x / spec.w)]++;
+      colors.add(`${data[i]},${data[i + 1]},${data[i + 2]}`);
     }
-    if (slot.id === 'tank-mask' && slot.frames !== 1) errors.push('tank-mask cannot be animated');
+    if (semi > 0) throw new Error(`${semi} semi-transparent pixels; pixel art alpha must be 0 or 255`);
+    if (opaque === 0) throw new Error('empty sprite');
+    for (let f = 0; f < spec.frames; f++) if (!frameOpaque[f]) emptyFrames++;
+    if (emptyFrames) throw new Error(`${emptyFrames} empty frame(s) in strip`);
+    if (colors.size > spec.maxColors) throw new Error(`${colors.size} opaque colors exceeds palette budget ${spec.maxColors}`);
+    if (slot.id === 'reef-base') {
+      const ratio = opaque / (spec.w * spec.h);
+      if (ratio < 0.12 || ratio > 0.7) throw new Error(`reef-base opaque ratio ${ratio.toFixed(2)} outside 0.12–0.70`);
+    }
+    checked++;
   } catch (error) { errors.push(`${slot.id}: ${error.message}`); }
 }
 for (const error of errors) console.error(`✗ ${error}`);
-for (const warn of warned) console.warn(`! ${warn}`);
-if (!errors.length) console.log(`✓ ${manifest.pack} ${manifest.version}: ${ids.length} slots passed file/alpha/geometry checks (not visual approval).`);
+if (!errors.length) console.log(`✓ ${manifest.pack} ${manifest.version}: ${checked} pixel slots passed strip/grid/binary-alpha/palette checks (not visual approval).`);
 process.exitCode = errors.length ? 1 : 0;

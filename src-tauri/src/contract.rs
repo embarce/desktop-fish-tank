@@ -76,6 +76,9 @@ pub struct TransferProgress {
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+// Companion protocol states for the UI and tests. The current synchronous copy
+// only emits Ready and Done; Copying, Error and Cancelled are kept on the wire.
+#[allow(dead_code)]
 pub enum TransferState { Ready, Copying, Done, Error, Cancelled }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,6 +113,66 @@ pub struct Environment {
     pub weather: Option<Weather>,
     pub hint: Option<String>,
     pub updated_at: String,
+}
+
+/// One persisted system sample. History carries only numeric readings, never paths.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricPoint {
+    pub sampled_at: String,
+    pub cpu_percent: Option<f32>,
+    pub memory_percent: Option<f32>,
+    pub disk_free_percent: Option<f32>,
+}
+
+impl From<&Snapshot> for MetricPoint {
+    fn from(snapshot: &Snapshot) -> Self {
+        Self { sampled_at: snapshot.sampled_at.clone(), cpu_percent: snapshot.cpu_percent,
+            memory_percent: snapshot.memory_percent, disk_free_percent: snapshot.disk_free_percent }
+    }
+}
+
+/// Clipboard list rows carry only a preview; full text stays in the local database
+/// and is written back to the pasteboard by id.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardEntry {
+    pub id: u64,
+    pub preview: String,
+    pub byte_len: u64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardState {
+    pub paused: bool,
+    pub count: u64,
+    pub watching: bool,
+}
+
+/// What a best-effort memory tidy actually did. `released_bytes` is measured, not estimated.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRelief {
+    pub before_available_bytes: Option<u64>,
+    pub after_available_bytes: Option<u64>,
+    pub released_bytes: Option<u64>,
+    pub process_released_bytes: u64,
+    pub purge: PurgeOutcome,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PurgeOutcome { Completed, PermissionDenied, Unavailable, Failed, TimedOut }
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DbStats {
+    pub db_bytes: u64,
+    pub metrics_rows: u64,
+    pub clipboard_rows: u64,
+    pub shelf_rows: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]

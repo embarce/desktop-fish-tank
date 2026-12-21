@@ -27,6 +27,14 @@ test('keyboard feeding, sound, and all control buttons have accessible names', a
   for (const [i, a] of rects.entries()) for (const [j, b] of rects.entries()) if (i !== j) expect(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y).toBe(false);
   await page.screenshot({ path: '.qa/tank.png' }); // Generated QA only, ignored in git.
 });
+test('feeding has a cooldown so the feeding animation can finish', async ({ page }) => {
+  const feed = page.locator('.feed-btn');
+  await feed.click();
+  await expect(feed).toBeDisabled();
+  await page.keyboard.press('f');
+  await expect(feed).toBeDisabled();
+  await expect(feed).toBeEnabled({ timeout: 4500 });
+});
 test('drawer controls stay within the native bounds and its rows scroll instead of moving actions', async ({ page }) => {
   await page.locator('.scoop-btn').click(); await page.locator('.shelf-actions .ink-btn').first().click(); await expect(page.locator('.shelf-row')).toHaveCount(3);
   const drawer = await page.locator('.shelf-drawer').boundingBox(); const foot = await page.locator('.drawer-foot').boundingBox();
@@ -50,6 +58,121 @@ test('settings persist only explicit local preferences, with unsupported feature
   await page.screenshot({ path: '.qa/settings.png' }); await context.close();
 });
 
+test('settings window scrolls with the wheel inside its 520×640 body', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 520, height: 640 }, deviceScaleFactor: 2 });
+  const page = await context.newPage(); await page.goto('/?view=settings'); await page.evaluate(() => document.fonts.ready);
+  const body = page.locator('.set-body');
+  const dims = await body.evaluate(node => ({ client: node.clientHeight, scroll: node.scrollHeight, overflow: getComputedStyle(node).overflowY }));
+  expect(dims.overflow).toBe('auto');
+  expect(dims.scroll).toBeGreaterThan(dims.client + 600);
+  const box = await body.boundingBox(); expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, 900);
+  await expect.poll(() => body.evaluate(node => node.scrollTop)).toBeGreaterThan(200);
+  await context.close();
+});
+
+test('uses the pixel fish emblem as the brand mark in the tank and settings title bars', async ({ context }) => {
+  const tank = await context.newPage();
+  await tank.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
+  await tank.goto('/'); await tank.evaluate(() => document.fonts.ready);
+  const tankMark = tank.locator('.plate .monogram .brand-mark');
+  await expect(tankMark).toBeVisible();
+  await expect(tankMark).toHaveAttribute('shape-rendering', 'crispEdges');
+  await expect(tankMark).toHaveAttribute('viewBox', '0 0 16 16');
+  expect(await tankMark.boundingBox()).toMatchObject({ width: 32, height: 32 });
+  // the brand text stays readable next to the emblem and the state/caption badges do not overlap it
+  await expect(tank.locator('.plate .brand-name')).toHaveText('潮汐窗');
+  const plate = await tank.locator('.plate').boundingBox(); const state = await tank.locator('.state-plate').boundingBox();
+  expect(plate && state && state.y).toBeGreaterThan(plate ? plate.y + plate.height - 1 : 0);
+  const settings = await context.newPage(); await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
+  const setMark = settings.locator('.set-titlebar .set-mark .brand-mark');
+  await expect(setMark).toBeVisible();
+  await expect(setMark).toHaveAttribute('shape-rendering', 'crispEdges');
+  expect(await setMark.boundingBox()).toMatchObject({ width: 48, height: 48 });
+  const favicon = await context.request.get('/icon.svg'); expect(favicon.ok()).toBe(true);
+  expect(await favicon.text()).toContain('shape-rendering="crispEdges"');
+});
+
+test('picks single fish or a school (single species or mixed) live, with the guardian dragon as a selectable species', async ({ context }) => {
+  const tank = await context.newPage(); await tank.goto('/');
+  const settings = await context.newPage(); await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,dragon');
+  await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
+  await expect(settings.getByRole('switch', { name: '养一条龙' })).toHaveCount(0);
+  await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
+  await expect(settings.locator('.resident-preview')).toContainText('守护龙 ×1');
+  await expect(settings.locator('.resident-preview')).toContainText('混合鱼种');
+  // The dragon is just a species: unchecking it leaves the nine-fish school, checking it brings 阿曜 back.
+  const dragonBox = settings.getByRole('checkbox', { name: /守护龙/ });
+  await expect(dragonBox).toBeChecked();
+  await dragonBox.uncheck();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
+  await expect(settings.locator('.resident-preview')).not.toContainText('守护龙 ×');
+  await dragonBox.check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,dragon');
+  // Single fish: keeps the first species, then switches to the blue tang alone.
+  await settings.getByRole('radio', { name: '单条' }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'single');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown');
+  await expect(tank.locator('.tank-tip')).toContainText('单条');
+  await expect(settings.locator('.resident-preview')).toContainText('单条「栗子」小丑鱼');
+  // Single dragon: 阿曜 lives alone.
+  await settings.getByRole('radio', { name: /守护龙/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'dragon');
+  await expect(tank.locator('.tank-tip')).toContainText('单条「阿曜」守护龙');
+  await expect(settings.locator('.resident-preview')).toContainText('单条「阿曜」守护龙');
+  await expect(settings.locator('.resident-preview')).toContainText('只养守护龙「阿曜」一位');
+  await settings.getByRole('radio', { name: /蓝吊/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
+  await expect(tank.locator('.tank-tip')).toContainText('蓝吊');
+  await expect(settings.locator('.resident-preview')).toContainText('单条「涟漪」蓝吊');
+  // School of a single species: six blue tangs and no dragon.
+  await settings.getByRole('radio', { name: '多条' }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
+  await expect(settings.locator('.resident-preview')).toContainText('6 条蓝吊');
+  await expect(settings.locator('.resident-preview')).toContainText('单鱼种');
+  // Mixed species: adding the puffer yields nine fish, then adding the dragon makes ten with 阿曜.
+  await settings.getByRole('checkbox', { name: /河豚/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
+  await expect(settings.locator('.resident-preview')).toContainText('河豚 ×4');
+  await settings.getByRole('checkbox', { name: /守护龙/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,dragon');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
+  await expect(settings.locator('.resident-preview')).toContainText('守护龙 ×1');
+  // Persisted through reload of both windows.
+  await tank.reload();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,dragon');
+  await settings.reload(); await settings.evaluate(() => document.fonts.ready);
+  await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
+  await expect(settings.getByRole('checkbox', { name: /蓝吊/ })).toBeChecked();
+  await expect(settings.getByRole('checkbox', { name: /河豚/ })).toBeChecked();
+  await expect(settings.getByRole('checkbox', { name: /守护龙/ })).toBeChecked();
+  await expect(settings.getByRole('checkbox', { name: /小丑鱼/ })).not.toBeChecked();
+  const overflow = await settings.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
+  expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
+  const unlabeled = await settings.locator('button').evaluateAll(nodes => nodes.filter(node => !(node.getAttribute('aria-label') ?? node.textContent ?? '').trim()).length);
+  expect(unlabeled).toBe(0);
+  await settings.locator('.species-section').evaluate(node => node.scrollIntoView({ block: 'start' }));
+  await settings.screenshot({ path: '.qa/settings-residents.png' });
+  await tank.screenshot({ path: '.qa/tank-mixed.png' });
+});
+test('migrates legacy theme and dragon settings into the new resident selection', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankTheme: 'turtle', dragon: false })));
+  await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-species', 'turtle-green,turtle-amber');
+  // Old stores without dragon:false keep the dragon as the default species.
+  await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankTheme: 'turtle' })));
+  await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-species', 'turtle-green,turtle-amber,dragon');
+});
+
 test('pin switches both ways and a failed toggle does not leave a fake on state', async ({ page }) => {
   const pin = page.locator('.pin-btn');
   await expect(pin).toHaveAttribute('aria-pressed', 'true');
@@ -62,4 +185,42 @@ test('pin switches both ways and a failed toggle does not leave a fake on state'
   await expect(page.locator('body')).toHaveAttribute('data-layer', 'normal');
   await expect(pin).toBeEnabled();
 
+});
+
+test('settings show SQLite-backed system status, memory tidy, clipboard history, and storage stats', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 520, height: 640 }, deviceScaleFactor: 2 });
+  const page = await context.newPage(); await page.goto('/?view=settings'); await page.evaluate(() => document.fonts.ready);
+  // Live readings and sparkline come from the browser preview data, never a fake zero.
+  for (const key of ['cpu', 'memory', 'disk']) await expect(page.locator(`.metric-value[data-metric="${key}"]`)).toHaveText(/%$/);
+  await expect(page.locator('.spark-cpu')).toHaveAttribute('d', /M/);
+  await page.locator('.system-section').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: '.qa/settings-system-top.png' });
+  await page.getByRole('button', { name: '整理内存' }).click();
+  await expect(page.locator('.system-section .result-line').first()).toContainText('系统级整理需要管理员权限');
+  await expect(page.locator('.system-section .result-line').first()).toContainText('实测可用内存增加约');
+  await expect(page.getByRole('button', { name: '整理内存' })).toBeEnabled();
+  // Clipboard preview: copy, pause, delete, clear history, clear system clipboard.
+  await expect(page.getByRole('switch', { name: '暂停记录剪贴板' })).not.toBeChecked();
+  await expect(page.locator('.clip-row')).toHaveCount(3);
+  await page.locator('.clip-row').first().getByRole('button', { name: /复制到剪贴板/ }).click();
+  await expect(page.locator('.clip-line')).toContainText('已写回系统剪贴板');
+  await page.getByRole('switch', { name: '暂停记录剪贴板' }).check();
+  await expect(page.locator('.clip-state')).toContainText('已暂停记录');
+  await expect(page.getByRole('switch', { name: '暂停记录剪贴板' })).toBeChecked();
+  await page.locator('.clip-row').first().getByRole('button', { name: /删除剪贴板记录/ }).click();
+  await expect(page.locator('.clip-row')).toHaveCount(2);
+  await page.getByRole('button', { name: '清空系统剪贴板' }).click();
+  await expect(page.locator('.clip-line')).toContainText('已清空系统剪贴板');
+  await page.getByRole('button', { name: '清空历史' }).click();
+  await expect(page.locator('.clip-row')).toHaveCount(0);
+  await expect(page.locator('.clip-empty')).toContainText('还没有记录');
+  await expect(page.locator('.storage-line')).toContainText('SQLite 占用');
+  // No horizontal overflow and every button has an accessible name.
+  const overflow = await page.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
+  expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
+  const unlabeled = await page.locator('button').evaluateAll(nodes => nodes.filter(node => !(node.getAttribute('aria-label') ?? node.textContent ?? '').trim()).length);
+  expect(unlabeled).toBe(0);
+  await page.locator('.clip-card').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: '.qa/settings-system.png' });
+  await context.close();
 });

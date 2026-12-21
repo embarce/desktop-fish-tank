@@ -1,0 +1,354 @@
+//! Local SQLite store. Holds system metric history, clipboard text history,
+//! and the file-transfer shelf; preferences stay in `aquarium.json`.
+//! No filesystem path or raw clipboard content is ever returned to the UI.
+use crate::contract::*;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Bounds for clipboard history. Text is stored verbatim, so both are kept small.
+pub const CLIP_LIMIT: usize = 200;
+pub const CLIP_PREVIEW_CHARS: usize = 280;
+/// History retention for system samples.
+const METRICS_MAX_ROWS: i64 = 20_000;
+const METRICS_KEEP_HOURS: i64 = 24;
+
+pub struct Database { conn: Mutex<Connection> }
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open(path).map_err(|e| format!("无法打开本地数据库：{e}"))?;
+        conn.busy_timeout(Duration::from_millis(3000)).map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
+            .map_err(|e| format!("无法配置本地数据库：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // The clipboard table holds plain text, so keep the file private to this user.
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        let database = Self { conn: Mutex::new(conn) };
+        database.migrate()?;
+        Ok(database)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let database = Self { conn: Mutex::new(conn) };
+        database.migrate()?;
+        Ok(database)
+    }
+
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Run a closure against the connection, mapping SQLite failures to a UI-safe error.
+    pub fn with<T>(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+        let mut conn = self.lock();
+        f(&mut conn).map_err(|e| format!("本地数据库操作失败：{e}"))
+    }
+
+    fn migrate(&self) -> Result<(), String> {
+        let mut conn = self.lock();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(|e| e.to_string())?;
+        if version < 1 {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute_batch(SCHEMA_V1).map_err(|e| format!("无法建立本地数据表：{e}"))?;
+            tx.pragma_update(None, "user_version", 1).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+const SCHEMA_V1: &str = "
+CREATE TABLE IF NOT EXISTS metrics_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sampled_at TEXT NOT NULL,
+  cpu_percent REAL,
+  memory_percent REAL,
+  disk_free_percent REAL
+);
+CREATE INDEX IF NOT EXISTS idx_metrics_sampled_at ON metrics_history(sampled_at);
+
+CREATE TABLE IF NOT EXISTS clipboard_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  content TEXT NOT NULL,
+  byte_len INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS shelf_files (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  category TEXT NOT NULL,
+  size INTEGER,
+  origin TEXT NOT NULL,
+  staged_name TEXT,
+  staged_size INTEGER,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+";
+
+// --- meta -------------------------------------------------------------------
+
+pub fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0)).optional()
+}
+
+pub fn meta_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
+    Ok(())
+}
+
+// --- system metrics ---------------------------------------------------------
+
+pub fn insert_metric(conn: &Connection, point: &MetricPoint) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO metrics_history(sampled_at, cpu_percent, memory_percent, disk_free_percent) VALUES (?1, ?2, ?3, ?4)",
+        params![point.sampled_at, point.cpu_percent.map(f64::from), point.memory_percent.map(f64::from), point.disk_free_percent.map(f64::from)],
+    )?;
+    // Retention: keep at most one day and a hard row cap. Both deletes are cheap with the index.
+    let cutoff: String = conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1)", [format!("-{METRICS_KEEP_HOURS} hours")], |row| row.get(0))?;
+    conn.execute("DELETE FROM metrics_history WHERE sampled_at < ?1", [cutoff])?;
+    conn.execute("DELETE FROM metrics_history WHERE id <= (SELECT COALESCE(MAX(id), 0) - ?1 FROM metrics_history)", [METRICS_MAX_ROWS])?;
+    Ok(())
+}
+
+/// Oldest-to-newest slice of the most recent `limit` samples.
+pub fn recent_metrics(conn: &Connection, limit: u32) -> rusqlite::Result<Vec<MetricPoint>> {
+    let mut statement = conn.prepare(
+        "SELECT sampled_at, cpu_percent, memory_percent, disk_free_percent FROM (
+           SELECT id, sampled_at, cpu_percent, memory_percent, disk_free_percent FROM metrics_history ORDER BY id DESC LIMIT ?1
+         ) ORDER BY id ASC",
+    )?;
+    let rows = statement.query_map([limit.clamp(1, 600) as i64], |row| {
+        Ok(MetricPoint {
+            sampled_at: row.get(0)?,
+            cpu_percent: row.get::<_, Option<f64>>(1)?.map(|v| v as f32),
+            memory_percent: row.get::<_, Option<f64>>(2)?.map(|v| v as f32),
+            disk_free_percent: row.get::<_, Option<f64>>(3)?.map(|v| v as f32),
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn clear_metrics(conn: &Connection) -> rusqlite::Result<u32> {
+    Ok(conn.execute("DELETE FROM metrics_history", [])? as u32)
+}
+
+// --- clipboard history ------------------------------------------------------
+
+/// A single-line, bounded preview for list rows. Never used for copying.
+pub fn clip_preview(content: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut last_space = false;
+    let mut truncated = false;
+    for ch in content.chars() {
+        let flat = if ch.is_whitespace() { ' ' } else { ch };
+        if flat == ' ' && (out.is_empty() || last_space) { continue; }
+        if count >= max_chars { truncated = true; break; }
+        out.push(flat);
+        last_space = flat == ' ';
+        count += 1;
+    }
+    if truncated { out.push('…'); }
+    out
+}
+
+/// Store text, deduping by exact content and moving repeats to the top.
+pub fn clipboard_record(conn: &mut Connection, content: &str, now: &str, limit: usize) -> rusqlite::Result<u64> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM clipboard_history WHERE content = ?1", [content])?;
+    tx.execute("INSERT INTO clipboard_history(content, byte_len, created_at) VALUES (?1, ?2, ?3)",
+        params![content, content.len() as i64, now])?;
+    let id = tx.last_insert_rowid() as u64;
+    tx.execute("DELETE FROM clipboard_history WHERE id NOT IN (SELECT id FROM clipboard_history ORDER BY id DESC LIMIT ?1)", [limit.max(1) as i64])?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub fn clipboard_list(conn: &Connection, limit: u32) -> rusqlite::Result<Vec<ClipboardEntry>> {
+    let mut statement = conn.prepare(
+        "SELECT id, content, byte_len, created_at FROM clipboard_history ORDER BY id DESC LIMIT ?1",
+    )?;
+    let rows = statement.query_map([limit.clamp(1, CLIP_LIMIT as u32) as i64], |row| {
+        let content: String = row.get(1)?;
+        Ok(ClipboardEntry {
+            id: row.get::<_, i64>(0)? as u64,
+            preview: clip_preview(&content, CLIP_PREVIEW_CHARS),
+            byte_len: row.get::<_, i64>(2)? as u64,
+            created_at: row.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Full text for a single entry; only used to write back to the system pasteboard.
+pub fn clipboard_get(conn: &Connection, id: u64) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT content FROM clipboard_history WHERE id = ?1", [id as i64], |row| row.get(0)).optional()
+}
+
+pub fn clipboard_delete(conn: &Connection, id: u64) -> rusqlite::Result<bool> {
+    Ok(conn.execute("DELETE FROM clipboard_history WHERE id = ?1", [id as i64])? > 0)
+}
+
+pub fn clipboard_clear(conn: &Connection) -> rusqlite::Result<u32> {
+    Ok(conn.execute("DELETE FROM clipboard_history", [])? as u32)
+}
+
+pub fn clipboard_count(conn: &Connection) -> rusqlite::Result<u64> {
+    conn.query_row("SELECT COUNT(*) FROM clipboard_history", [], |row| row.get::<_, i64>(0)).map(|n| n as u64)
+}
+
+// --- file-transfer shelf ----------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShelfRow {
+    pub id: u64,
+    pub name: String,
+    pub source_path: String,
+    pub category: FileCategory,
+    pub size: Option<u64>,
+    pub origin: ShelfOrigin,
+    pub staged_name: Option<String>,
+    pub staged_size: Option<u64>,
+    pub created_at: String,
+}
+
+fn enum_to_text<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+fn enum_from_text<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(text.to_owned())).ok()
+}
+
+pub fn shelf_insert(conn: &Connection, id: u64, file: &ShelvedFile, source_path: &str, now: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO shelf_files(id, name, source_path, category, size, origin, staged_name, staged_size, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, ?7)",
+        params![id as i64, file.name, source_path, enum_to_text(&file.category), file.size.map(|s| s as i64), enum_to_text(&file.origin), now],
+    )?;
+    Ok(())
+}
+
+pub fn shelf_load(conn: &Connection) -> rusqlite::Result<Vec<ShelfRow>> {
+    let mut statement = conn.prepare(
+        "SELECT id, name, source_path, category, size, origin, staged_name, staged_size, created_at FROM shelf_files ORDER BY id ASC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let category: String = row.get(3)?;
+        let origin: String = row.get(5)?;
+        Ok(ShelfRow {
+            id: row.get::<_, i64>(0)? as u64,
+            name: row.get(1)?,
+            source_path: row.get(2)?,
+            category: enum_from_text(&category).unwrap_or(FileCategory::Other),
+            size: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+            origin: enum_from_text(&origin).unwrap_or(ShelfOrigin::Bulk),
+            staged_name: row.get(6)?,
+            staged_size: row.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+            created_at: row.get(8)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn shelf_mark_staged(conn: &Connection, id: u64, staged_name: &str, staged_size: u64) -> rusqlite::Result<()> {
+    conn.execute("UPDATE shelf_files SET staged_name = ?2, staged_size = ?3 WHERE id = ?1", params![id as i64, staged_name, staged_size as i64])?;
+    Ok(())
+}
+
+pub fn shelf_clear_staged(conn: &Connection, id: u64) -> rusqlite::Result<()> {
+    conn.execute("UPDATE shelf_files SET staged_name = NULL, staged_size = NULL WHERE id = ?1", [id as i64])?;
+    Ok(())
+}
+
+pub fn shelf_remove(conn: &Connection, id: u64) -> rusqlite::Result<bool> {
+    Ok(conn.execute("DELETE FROM shelf_files WHERE id = ?1", [id as i64])? > 0)
+}
+
+// --- stats ------------------------------------------------------------------
+
+pub fn stats(conn: &Connection, db_bytes: u64) -> rusqlite::Result<DbStats> {
+    let count = |table: &str| -> rusqlite::Result<u64> {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get::<_, i64>(0)).map(|n| n as u64)
+    };
+    Ok(DbStats { db_bytes, metrics_rows: count("metrics_history")?, clipboard_rows: count("clipboard_history")?, shelf_rows: count("shelf_files")? })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_dedupes_trims_and_bounds_preview() {
+        let db = Database::open_in_memory().unwrap();
+        let mut conn = db.lock();
+        for i in 0..5u32 {
+            let text = format!("note {i}");
+            clipboard_record(&mut conn, &text, "2026-12-21T00:00:00Z", 3).unwrap();
+        }
+        // Repeating an older entry moves it to the top instead of duplicating it.
+        clipboard_record(&mut conn, "note 1", "2026-12-21T00:00:05Z", 3).unwrap();
+        let rows = clipboard_list(&conn, 10).unwrap();
+        assert_eq!(rows.iter().map(|r| r.preview.as_str()).collect::<Vec<_>>(), vec!["note 1", "note 4", "note 3"]);
+        assert_eq!(rows[0].created_at, "2026-12-21T00:00:05Z");
+        assert_eq!(clipboard_get(&conn, rows[0].id).unwrap().as_deref(), Some("note 1"));
+        assert!(clipboard_delete(&conn, rows[0].id).unwrap());
+        assert_eq!(clipboard_count(&conn).unwrap(), 2);
+        let long = format!("  hello\n\tworld  {}", "x".repeat(600));
+        let preview = clip_preview(&long, CLIP_PREVIEW_CHARS);
+        assert!(preview.starts_with("hello world "));
+        assert!(preview.ends_with('…'));
+        assert_eq!(preview.chars().count(), CLIP_PREVIEW_CHARS + 1);
+    }
+
+    #[test]
+    fn metric_history_roundtrips_oldest_first() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.lock();
+        for i in 0..4u32 {
+            // Far-future timestamps keep this independent of the wall clock and retention window.
+            insert_metric(&conn, &MetricPoint { sampled_at: format!("2099-12-21T00:00:0{}Z", i), cpu_percent: Some(i as f32), memory_percent: None, disk_free_percent: Some(30.0) }).unwrap();
+        }
+        let rows = recent_metrics(&conn, 3).unwrap();
+        assert_eq!(rows.iter().map(|p| p.cpu_percent.unwrap() as u32).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(rows[0].memory_percent, None);
+        assert_eq!(clear_metrics(&conn).unwrap(), 4);
+        assert!(recent_metrics(&conn, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn shelf_rows_roundtrip_with_enums_and_staging() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.lock();
+        let file = ShelvedFile { id: 7, name: "笔记.md".into(), category: FileCategory::Document, size: Some(42), origin: ShelfOrigin::Single, needs_permission: false };
+        shelf_insert(&conn, 7, &file, "/tmp/笔记.md", "2026-12-21T00:00:00Z").unwrap();
+        shelf_mark_staged(&conn, 7, "shelf-7.bin", 42).unwrap();
+        let rows = shelf_load(&conn).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category, FileCategory::Document);
+        assert_eq!(rows[0].origin, ShelfOrigin::Single);
+        assert_eq!(rows[0].staged_name.as_deref(), Some("shelf-7.bin"));
+        assert_eq!(rows[0].staged_size, Some(42));
+        shelf_clear_staged(&conn, 7).unwrap();
+        assert_eq!(shelf_load(&conn).unwrap()[0].staged_name, None);
+        assert!(shelf_remove(&conn, 7).unwrap());
+        assert!(shelf_load(&conn).unwrap().is_empty());
+        meta_set(&conn, "clipboard_paused", "1").unwrap();
+        assert_eq!(meta_get(&conn, "clipboard_paused").unwrap().as_deref(), Some("1"));
+        assert_eq!(stats(&conn, 10).unwrap(), DbStats { db_bytes: 10, metrics_rows: 0, clipboard_rows: 0, shelf_rows: 0 });
+    }
+}

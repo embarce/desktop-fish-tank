@@ -18,11 +18,121 @@ export interface TransferProgress { id: number; done: number; total: number; sta
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'fog' | 'snow' | 'wind' | 'storm';
 export interface Environment { weather: WeatherKind | null; hint: string | null; updatedAt: string; }
 export type Mode = 'float' | 'shelved';
+/** Resident species available for the tank, grouped for the settings picker. The guardian dragon is one of the selectable species (at most one per tank). */
+export const RESIDENT_CATEGORIES = ['fish', 'turtle', 'octopus', 'swimmer', 'dragon'] as const;
+export type ResidentCategory = typeof RESIDENT_CATEGORIES[number];
+export const RESIDENT_SPECIES = [
+  'clown', 'tangblue', 'tangyellow', 'puffer', 'angel',
+  'turtle-green', 'turtle-amber',
+  'octo-coral', 'octo-violet', 'octo-jade',
+  'swimmer-blue', 'swimmer-sun', 'swimmer-rose',
+  'dragon',
+] as const;
+export type ResidentSpecies = typeof RESIDENT_SPECIES[number];
+export interface SpeciesGroup { category: ResidentCategory; label: string; caption: string; species: readonly ResidentSpecies[]; }
+export const SPECIES_GROUPS: readonly SpeciesGroup[] = [
+  { category: 'fish', label: '鱼', caption: 'FISH', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel'] },
+  { category: 'turtle', label: '海龟', caption: 'TURTLE', species: ['turtle-green', 'turtle-amber'] },
+  { category: 'octopus', label: '章鱼', caption: 'OCTOPUS', species: ['octo-coral', 'octo-violet', 'octo-jade'] },
+  { category: 'swimmer', label: '泳者', caption: 'SWIMMER', species: ['swimmer-blue', 'swimmer-sun', 'swimmer-rose'] },
+  { category: 'dragon', label: '守护龙', caption: 'DRAGON', species: ['dragon'] },
+];
+/** 单条 = one resident; 多条 = a school of one species (single species) or several species (mixed, with an optional single dragon). */
+export type ResidentMode = 'single' | 'school';
+export const MAX_MIXED_SPECIES = 6;
+export const SCHOOL_SIZE = 6;
+export const MIXED_SCHOOL_SIZE = 9;
+export interface ResidentSelection { mode: ResidentMode; species: ResidentSpecies[]; }
+/** Default nine-fish reef school (clown ×3, blue tang ×2, yellow tang ×2, puffer, angelfish). */
+export const DEFAULT_FISH_ROSTER: readonly ResidentSpecies[] = ['clown', 'clown', 'clown', 'tangblue', 'tangblue', 'tangyellow', 'tangyellow', 'puffer', 'angel'];
+/** Default full roster: the nine-fish school plus guardian dragon 阿曜. */
+export const DEFAULT_RESIDENT_ROSTER: readonly ResidentSpecies[] = [...DEFAULT_FISH_ROSTER, 'dragon'];
+/** Default selection: five fish species plus the guardian dragon (six kinds, the mixed cap). */
+export const DEFAULT_RESIDENT_SELECTION: ResidentSelection = { mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon'] };
+const isResidentSpecies = (value: unknown): value is ResidentSpecies =>
+  typeof value === 'string' && (RESIDENT_SPECIES as readonly string[]).includes(value);
+export function clampResidentSelection(value: unknown): ResidentSelection {
+  const raw = (value && typeof value === 'object' ? value : {}) as { mode?: unknown; species?: unknown };
+  const species: ResidentSpecies[] = [];
+  if (Array.isArray(raw.species)) {
+    for (const entry of raw.species) if (isResidentSpecies(entry) && !species.includes(entry)) species.push(entry);
+  }
+  if (!species.length) return { mode: 'school', species: [...DEFAULT_RESIDENT_SELECTION.species] };
+  if (raw.mode === 'single') return { mode: 'single', species: [species[0]!] };
+  return { mode: 'school', species: species.slice(0, MAX_MIXED_SPECIES) };
+}
+/** Stable identity of a selection, for change detection and persisted previews. */
+export function residentSelectionKey(selection: ResidentSelection): string {
+  const sel = clampResidentSelection(selection);
+  return `${sel.mode}:${sel.species.join(',')}`;
+}
+/** Migrates the legacy `tankTheme` presets (and missing values) into the new selection model.
+ *  `dragon` mirrors the old boolean switch: false leaves the guardian dragon out of the selection. */
+export function residentSelectionFromTheme(value: unknown, dragon = true): ResidentSelection {
+  let kinds: ResidentSpecies[];
+  switch (value) {
+    case 'turtle': kinds = ['turtle-green', 'turtle-amber']; break;
+    case 'octopus': kinds = ['octo-coral', 'octo-violet', 'octo-jade']; break;
+    case 'swimmer': kinds = ['swimmer-blue', 'swimmer-sun', 'swimmer-rose']; break;
+    default: kinds = ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel'];
+  }
+  return { mode: 'school', species: dragon ? [...kinds, 'dragon'] : kinds };
+}
+/** Complete species rosters when a whole group is chosen, keeping the original reef compositions. */
+const CURATED_ROSTERS: readonly (readonly ResidentSpecies[])[] = [
+  DEFAULT_FISH_ROSTER,
+  ['turtle-green', 'turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'turtle-amber'],
+  ['octo-coral', 'octo-coral', 'octo-coral', 'octo-violet', 'octo-violet', 'octo-jade', 'octo-jade'],
+  ['swimmer-blue', 'swimmer-blue', 'swimmer-sun', 'swimmer-sun', 'swimmer-rose', 'swimmer-rose'],
+];
+function sameSpeciesSet(a: readonly ResidentSpecies[], b: readonly ResidentSpecies[]): boolean {
+  const set = new Set(a);
+  return set.size === new Set(b).size && b.every(kind => set.has(kind));
+}
+/** Expands a user selection into the concrete row of residents. The guardian dragon is at most one, and a
+ *  school that includes it adds it after the fish/school counts (a dragon alone is a single resident). */
+export function residentRoster(selection: ResidentSelection): ResidentSpecies[] {
+  const sel = clampResidentSelection(selection);
+  if (sel.mode === 'single') return [sel.species[0]!];
+  const hasDragon = sel.species.includes('dragon');
+  const kinds = sel.species.filter(kind => kind !== 'dragon');
+  const roster: ResidentSpecies[] = [];
+  if (!kinds.length) {
+    if (hasDragon) return ['dragon'];
+    return [...DEFAULT_FISH_ROSTER];
+  }
+  const curated = CURATED_ROSTERS.find(preset => sameSpeciesSet(preset, kinds));
+  if (curated) {
+    roster.push(...curated);
+  } else if (kinds.length === 1) {
+    for (let i = 0; i < SCHOOL_SIZE; i++) roster.push(kinds[0]!);
+  } else {
+    const base = Math.floor(MIXED_SCHOOL_SIZE / kinds.length);
+    let extra = MIXED_SCHOOL_SIZE % kinds.length;
+    for (const kind of kinds) {
+      const count = base + (extra > 0 ? 1 : 0);
+      if (extra > 0) extra--;
+      for (let i = 0; i < count; i++) roster.push(kind);
+    }
+  }
+  if (hasDragon) roster.push('dragon');
+  return roster;
+}
 export interface Settings {
   sound: boolean; ambient: boolean; reducedMotion: boolean; autoWeather: boolean;
   weather: WeatherKind | null; forecastCity: string; contextHint: boolean; wear: boolean; keepAwake: boolean; autoStart: boolean;
-  /** Tank window size as a multiple of its full 646×553 layout. Clamped natively to 0.35–1. */
+  /** Tank window size as a multiple of its full 640×560 layout (0.5 desktop pet or 1 standard). */
   tankScale: number;
+  /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
+  tankResidents: ResidentSelection;
 }
 export type Layer = 'normal' | 'floating' | 'surfaces' | 'unknown';
 export interface LayerState { effective: Layer; requested: boolean; detail: 'app' | 'dock' | 'unsupported' | 'error'; }
+/** One persisted system sample from the local SQLite history. */
+export interface MetricPoint { sampledAt: string; cpuPercent: number | null; memoryPercent: number | null; diskFreePercent: number | null; }
+/** Clipboard history rows carry a bounded preview; full text stays in SQLite. */
+export interface ClipboardEntry { id: number; preview: string; byteLen: number; createdAt: string; }
+export interface ClipboardState { paused: boolean; count: number; watching: boolean; }
+export type PurgeOutcome = 'completed' | 'permission-denied' | 'unavailable' | 'failed' | 'timed-out';
+export interface MemoryRelief { beforeAvailableBytes: number | null; afterAvailableBytes: number | null; releasedBytes: number | null; processReleasedBytes: number; purge: PurgeOutcome; }
+export interface DbStats { dbBytes: number; metricsRows: number; clipboardRows: number; shelfRows: number; }

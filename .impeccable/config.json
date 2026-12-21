@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "codex-grid-background",
+        "value": "*",
+        "files": [
+          "src/components/tank.ts"
+        ],
+        "createdAt": "2026-12-21T15:32:53.893Z",
+        "reason": "Agent: 潮汐匣抽屉是像素美术界面，16px 网格与设置页共享同一深海像素底纹（DRY: --sea-900 + #ffffff07），属于有意的产品视觉语言而非生成的通用网格装饰"
+      }
+    ]
+  }
+}

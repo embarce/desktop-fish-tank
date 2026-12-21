@@ -15,8 +15,8 @@
       {
         "label": "tank",
         "title": "潮汐窗 · Lantern Tide",
-        "width": 646,
-        "height": 553,
+        "width": 640,
+        "height": 560,
         "resizable": false,
         "transparent": true,
         "shadow": false,

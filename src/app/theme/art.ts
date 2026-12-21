@@ -1,117 +1,1293 @@
 /**
- * Painters are deliberately replaceable by a delivery pack. Every painter renders in
- * the SAME logical canvas as the corresponding raster slot: no parallax baked into PNGs.
- * This file is the working art spec in executable form.
+ * Pixel scene painters. The whole aquarium renders on a fixed 320×280 logical
+ * pixel grid (2× backing canvas = 640×560), with nearest-neighbour blitting.
+ * Sprites are authored/assembled as RGBA pixel buffers so the same data can be
+ * previewed, exported as an asset pack, and drawn to canvas without smoothing.
  */
-export type FishKind = 'cardinal' | 'ripple' | 'moss';
+import { clampResidentSelection, residentRoster, type ResidentSelection, type ResidentSpecies } from '../domain/model';
+
+export const LOGICAL_W = 320;
+export const LOGICAL_H = 280;
+/** Backing-store multiplier for the canvas; every logical pixel is 2×2 device px. */
+export const RENDER_SCALE = 2;
+
+export type FishKind = 'clown' | 'tangblue' | 'tangyellow' | 'puffer' | 'angel';
+/** The tank's guardian dragon, an optional resident species in the picker (at most one). */
+export type DragonKind = 'dragon';
+export type TurtleKind = 'turtle-green' | 'turtle-amber';
+export type OctopusKind = 'octo-coral' | 'octo-violet' | 'octo-jade';
+export type SwimmerKind = 'swimmer-blue' | 'swimmer-sun' | 'swimmer-rose';
+export type CreatureKind = FishKind | DragonKind | TurtleKind | OctopusKind | SwimmerKind;
 export type Stage = 'calm' | 'busy' | 'surge' | 'asleep';
-export type Sky = 'dawn' | 'day' | 'dusk' | 'night' | 'rain' | 'fog' | 'clear' | 'cloudy' | 'snow' | 'wind' | 'storm';
-export interface Painter { (ctx: CanvasRenderingContext2D, w: number, h: number, t: number): void; }
-export interface FishDesign { glyph: FishKind; name: string; latin: string; color: string; fin: string; belly: string; depth: number; size: number; speed: number; blurb: string; }
+export interface FishDesign {
+  glyph: CreatureKind; name: string; latin: string; depth: number; size: number; speed: number; blurb: string;
+}
 export const fishes: readonly FishDesign[] = [
-  { glyph: 'cardinal', name: '栗子', latin: 'Tanichthys albonubes', color: '#f3b85e', fin: '#bf592c', belly: '#ffe2a5', depth: .65, size: 1.02, speed: 1.0, blurb: '白云山来的小访客，喜欢从灯下游过去。' },
-  { glyph: 'ripple', name: '涟漪', latin: 'Microrasbora erythromicron', color: '#5aaea9', fin: '#286973', belly: '#cce3c6', depth: .8, size: .82, speed: 1.13, blurb: '一群很会躲闪的小鱼，总能找到最暖的那束光。' },
-  { glyph: 'moss', name: '青苔', latin: 'Danio rerio', color: '#8bae79', fin: '#506b53', belly: '#e0d69a', depth: .38, size: 1.05, speed: .86, blurb: '不赶路的时候，它会在石头旁绕上一小圈。' },
+  { glyph: 'clown', name: '栗子', latin: 'Amphiprion ocellaris', depth: .62, size: 1, speed: 1.0, blurb: '橙色的小丑鱼，总爱贴着礁石边打转，像一盏会游动的暖灯。' },
+  { glyph: 'tangblue', name: '涟漪', latin: 'Paracanthurus hepatus', depth: .78, size: 1, speed: 1.14, blurb: '蓝得像一小块晴天的海，黄尾巴一摆就轻巧地拐了弯。' },
+  { glyph: 'tangyellow', name: '柠月', latin: 'Zebrasoma flavescens', depth: .55, size: 1, speed: .92, blurb: '明亮的柠檬黄，喜欢在珊瑚上方慢悠悠地巡游。' },
+  { glyph: 'puffer', name: '团子', latin: 'Arothron meleagris', depth: .35, size: 1, speed: .78, blurb: '圆滚滚的小河豚，喜欢贴着礁石上方慢悠悠地摆尾。' },
+  { glyph: 'angel', name: '小满', latin: 'Chromis viridis', depth: .68, size: 1, speed: 1.05, blurb: '青绿色的鳍像两面小旗子，安静地滑过礁石上方。' },
 ];
-
-export const painting: Record<string, Painter> = {};
-
-function rgba(hex: string, alpha: number): string {
-  const n = Number.parseInt(hex.replace('#', ''), 16);
-  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`;
-}
-export function skycoat(ctx: CanvasRenderingContext2D, w: number, h: number, t: number, kind: Sky = 'dusk'): void {
-  const grad = ctx.createLinearGradient(0, 70, 0, h);
-  const [top, middle, bottom] = kind === 'night' ? ['#112f33', '#183e43', '#082526'] : kind === 'dawn' || kind === 'dusk' ? ['#295958', '#164444', '#092a2e']
-    : kind === 'fog' ? ['#78948d', '#4b7974', '#295756'] : kind === 'rain' ? ['#375a60', '#244a52', '#112e37'] : ['#508b83', '#2c7371', '#0f3a43'];
-  grad.addColorStop(0, top); grad.addColorStop(.42, middle); grad.addColorStop(1, bottom);
-  ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
-  const halo = ctx.createRadialGradient(w * .28, h * .24, 0, w * .28, h * .24, w * .54);
-  halo.addColorStop(0, kind === 'night' ? 'rgba(147,188,195,.09)' : 'rgba(193,215,170,.22)'); halo.addColorStop(1, 'rgba(130,195,179,0)');
-  ctx.fillStyle = halo; ctx.fillRect(0, 0, w, h);
-  // Far horizon. The back wall is hazy, separating the fish from the water column.
-  ctx.save(); ctx.globalAlpha = .5; ctx.fillStyle = kind === 'night' ? '#234b51' : '#70a59a';
-  ctx.beginPath(); ctx.moveTo(0, h * .55);
-  for (let x = 0; x <= w; x += 6) ctx.lineTo(x, h * .55 + Math.sin(x * .014 + .9) * 9 + Math.sin(x * .032) * 4);
-  ctx.lineTo(w, h * .76); ctx.lineTo(0, h * .76); ctx.fill(); ctx.restore();
-  const haze = ctx.createLinearGradient(0, h * .50, 0, h * .66);
-  haze.addColorStop(0, 'rgba(165,216,191,0)'); haze.addColorStop(.52, 'rgba(165,216,191,.11)'); haze.addColorStop(1, 'rgba(165,216,191,0)');
-  ctx.fillStyle = haze; ctx.fillRect(0, h * .49, w, h * .19);
-  // A second, much closer ridge is in moss-a, not here, so the horizon can move with time.
-  ctx.save(); ctx.globalAlpha = kind === 'night' ? .1 : .22; ctx.fillStyle = '#c9ebd3';
-  for (let i = 0; i < 5; i++) {
-    const x = w * (.20 + .15 * i) + Math.sin(t * .026 + i * 2.1) * w * .10, y = h * (.33 + (i % 3) * .12);
-    ctx.beginPath(); ctx.ellipse(x, y, w * (.16 + i % 2 * .10), h * .010, -.24 + i * .16, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.restore();
-  // Long, wandering shadows of the surface; low contrast on purpose.
-  ctx.save(); ctx.globalCompositeOperation = 'soft-light'; ctx.lineWidth = 3;
-  for (let i = 0; i < 6; i++) {
-    ctx.strokeStyle = i % 2 === 0 ? 'rgba(230,244,204,.28)' : 'rgba(10,40,42,.29)'; ctx.beginPath();
-    const drift = Math.sin(t * .014 + i * 0.8) * h * .055;
-    ctx.moveTo(w * (-.04 + .15 * i) + drift, h * .02); ctx.lineTo(w * (-.08 + .18 * i) + drift, h * .40);
-    ctx.bezierCurveTo(w * (-.06 + .18 * i) + drift, h * .59, w * (.08 + .14 * i) + drift, h * .69, w * (.12 + .14 * i) + drift, h * .91);
-    ctx.lineWidth = 6 + 3 * Math.sin(i + t * .014); ctx.stroke();
-  }
-  ctx.restore();
+export const DRAGON_DESIGN: FishDesign = {
+  glyph: 'dragon', name: '阿曜', latin: 'Draco aureus', depth: .5, size: 1.6, speed: 1.3,
+  blurb: '缸里的守护龙：赤鳞金鬃、长须鹿角，游得比鱼群更舒展，身后总拖着一串金灿灿的龙气。',
+};
+/** Other resident species available in the picker alongside the fish. */
+export const residents: readonly FishDesign[] = [
+  { glyph: 'turtle-green', name: '青沓', latin: 'Chelonia mydas', depth: .42, size: 1.3, speed: .58, blurb: '背着圆润绿甲的海龟，前鳍像船桨一样慢慢划水，脾气很好。' },
+  { glyph: 'turtle-amber', name: '琥珀', latin: 'Eretmochelys imbricata', depth: .48, size: 1.3, speed: .62, blurb: '玳瑁色的小海龟，甲片像晒过太阳的蜜糖，转弯时格外从容。' },
+  { glyph: 'octo-coral', name: '珊瑚', latin: 'Octopus corallinus', depth: .5, size: 1, speed: .82, blurb: '珊瑚粉的小章鱼，触腕一收一放，喜欢飘在水草和珊瑚上方。' },
+  { glyph: 'octo-violet', name: '紫苏', latin: 'Octopus violaceus', depth: .58, size: 1, speed: .88, blurb: '紫罗兰色的小章鱼，眼睛又圆又亮，好奇时会朝气泡凑过去。' },
+  { glyph: 'octo-jade', name: '碧玉', latin: 'Octopus viridis', depth: .52, size: 1, speed: .9, blurb: '翡翠色的小章鱼，游起来像一枚会呼吸的宝石。' },
+  { glyph: 'swimmer-blue', name: '小汐', latin: 'Undaria caerulea', depth: .56, size: 1.08, speed: 1.06, blurb: '蓝发双马尾的二次元泳者，划水时发梢在水里开成一朵小小的浪花。' },
+  { glyph: 'swimmer-sun', name: '阿橙', latin: 'Undaria aurantiaca', depth: .5, size: 1.08, speed: 1.14, blurb: '橙色短发配黄泳镜的泳者，蹬水有力，总爱游在队伍最前面。' },
+  { glyph: 'swimmer-rose', name: '桃桃', latin: 'Undaria rosea', depth: .6, size: 1.02, speed: 1.0, blurb: '粉色丸子头的泳者，喜欢追着气泡游，发髻在水里轻轻晃。' },
+];
+export const creatures: readonly FishDesign[] = [...fishes, DRAGON_DESIGN, ...residents];
+export function creatureDesign(kind: CreatureKind): FishDesign {
+  return creatures.find(d => d.glyph === kind) ?? fishes[0]!;
 }
 
-export const fishPainters: Record<FishKind, (ctx: CanvasRenderingContext2D, w: number, h: number, phase: number, design: FishDesign, stage: Stage) => void> = {
-  moss(ctx, w, h, phase, d) {
-    ctx.save(); ctx.translate(w / 2, h / 2 + Math.sin(phase) * 1.6); ctx.scale(d.size, d.size);
-    const tail=Math.sin(phase - .6) * 4;
-    ctx.fillStyle = d.fin; ctx.beginPath(); ctx.moveTo(-4, -4); ctx.quadraticCurveTo(-18, -12 + tail, -21, -3 + tail); ctx.lineTo(-14, 0); ctx.lineTo(-22, 8 + tail); ctx.quadraticCurveTo(-14, 10 + tail, -4, 5); ctx.fill();
-    ctx.fillStyle = rgba(d.color,.8); ctx.beginPath(); ctx.moveTo(-6, -2); ctx.quadraticCurveTo(1, -18 + Math.sin(phase)*2, 12, -7); ctx.fill();
-    ctx.fillStyle = d.belly; ctx.beginPath(); ctx.moveTo(-5, 1); ctx.quadraticCurveTo(5, 13, 14, 5); ctx.fill();
-    const body = ctx.createLinearGradient(0, -10, 0, 9); body.addColorStop(0, '#486e61'); body.addColorStop(.48, d.color); body.addColorStop(1, '#c2cc89');
-    ctx.fillStyle = body; ctx.beginPath(); ctx.moveTo(-8, .3); ctx.bezierCurveTo(-4, -12, 12, -11, 18, -1); ctx.bezierCurveTo(19, 5, 6, 11, -8, .3); ctx.fill();
-    ctx.fillStyle = rgba('#163e42', .5); ctx.beginPath(); ctx.moveTo(-2, -6); ctx.quadraticCurveTo(-2, 0, -4, 4); ctx.lineTo(-1, 4); ctx.quadraticCurveTo(0, 0, -2, -6); ctx.fill();
-    ctx.fillStyle = '#f0e7a0'; ctx.beginPath(); ctx.arc(13, -2, 2.9, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#122d2d'; ctx.beginPath(); ctx.arc(13.8, -2.4, 1.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#fff5c2'; ctx.beginPath(); ctx.arc(14.4, -3.1, .6, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-  },
-  ripple(ctx, w, h, phase, d) {
-    ctx.save(); ctx.translate(w / 2, h / 2 + Math.sin(phase) * 1.3); ctx.scale(d.size, d.size);
-    const tail = Math.sin(phase - .7) * 5;
-    ctx.fillStyle = d.fin; ctx.globalAlpha = .9; ctx.beginPath(); ctx.moveTo(-6, 0); ctx.quadraticCurveTo(-14, -12 + tail, -20 + tail * .3, -7 + tail); ctx.lineTo(-15, 1 + tail*.3); ctx.lineTo(-21 + tail * .3, 8 + tail); ctx.quadraticCurveTo(-12, 5 + tail, -6, 3); ctx.fill();
-    ctx.globalAlpha = .65; ctx.beginPath(); ctx.moveTo(1, -4); ctx.quadraticCurveTo(4, -14, 9, -8); ctx.fill(); ctx.beginPath(); ctx.moveTo(1, 4); ctx.quadraticCurveTo(3, 9, 8, 5); ctx.fill();
-    const body = ctx.createLinearGradient(0, -8, 0, 8); body.addColorStop(0, '#3c8491'); body.addColorStop(.5, d.color); body.addColorStop(1, '#dce4c4'); ctx.fillStyle = body; ctx.globalAlpha = 1;
-    ctx.beginPath(); ctx.moveTo(-10, 0); ctx.bezierCurveTo(-5, -7, 10, -8, 18, -3); ctx.quadraticCurveTo(20, 2, 15, 4); ctx.bezierCurveTo(5, 8, -4, 6, -10, 0); ctx.fill();
-    ctx.strokeStyle = rgba('#18495b', .65); ctx.lineWidth = 1.15; ctx.beginPath(); ctx.moveTo(-2, .4); ctx.quadraticCurveTo(2, 1, 6, .1); ctx.stroke();
-    ctx.fillStyle = '#fae8bb'; ctx.beginPath(); ctx.arc(13.5, -2, 2.6, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#112d33'; ctx.beginPath(); ctx.arc(14, -2.3, 1.4, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#fff5dc'; ctx.beginPath(); ctx.arc(14.4, -2.8, .6, 0, Math.PI*2); ctx.fill(); ctx.restore();
-  },
-  cardinal(ctx, w, h, phase, d) {
-    ctx.save(); ctx.translate(w / 2, h / 2 + Math.sin(phase) * 1.4); ctx.scale(d.size, d.size);
-    const tail = Math.sin(phase - .55) * 4;
-    ctx.fillStyle = d.fin; ctx.beginPath(); ctx.moveTo(-9, 0); ctx.quadraticCurveTo(-17, -4, -23, -14 + tail); ctx.quadraticCurveTo(-16, -6 + tail, -13, 0); ctx.quadraticCurveTo(-17, 7 + tail, -20, 12 + tail); ctx.quadraticCurveTo(-10, 5, -8, 2); ctx.fill();
-    ctx.fillStyle = rgba(d.fin, .93); ctx.beginPath(); ctx.moveTo(-3, -7); ctx.quadraticCurveTo(3, -17 + Math.sin(phase) * .9, 9, -6); ctx.bezierCurveTo(4, -3, 1, -4, -3, -7); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(0, 5); ctx.quadraticCurveTo(3, 13, 10, 5); ctx.quadraticCurveTo(4, 7, 0, 5); ctx.fill();
-    const body = ctx.createLinearGradient(-5, -10, 6, 8); body.addColorStop(0, '#d48b43'); body.addColorStop(.42, d.color); body.addColorStop(1, d.belly);
-    ctx.fillStyle = body; ctx.beginPath(); ctx.moveTo(-12, 1); ctx.bezierCurveTo(-6, -10, 10, -11, 19, -2); ctx.quadraticCurveTo(21, 3, 14, 5); ctx.bezierCurveTo(6, 11, -5, 7, -12, 1); ctx.fill();
-    // Hand painted gill and scales only under the dorsal light, never a wireframe-looking grid.
-    ctx.strokeStyle = rgba('#92643f', .48); ctx.lineWidth = 1.1; ctx.beginPath(); ctx.moveTo(8, -5); ctx.quadraticCurveTo(4, 0, 8, 4.5); ctx.stroke();
-    ctx.strokeStyle = rgba('#ffe7b4', .36); ctx.lineWidth = .85;
-    for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(-5 + i * 3, -1, 3.8, .27, .89); ctx.stroke(); }
-    ctx.strokeStyle = rgba(d.fin, .55); ctx.beginPath(); ctx.moveTo(-12, 0.8); ctx.quadraticCurveTo(0, -1.3, 14, 1); ctx.lineWidth = .8; ctx.stroke();
-    ctx.fillStyle = '#fff0c7'; ctx.beginPath(); ctx.arc(13.5, -3, 3.1, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#142d2d'; ctx.beginPath(); ctx.arc(14.2, -3.3, 1.7, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#fff9de'; ctx.beginPath(); ctx.arc(14.7, -3.9, .65, 0, Math.PI*2); ctx.fill();
-    ctx.strokeStyle = rgba('#8d502d', .67); ctx.lineWidth = .9; ctx.beginPath(); ctx.moveTo(18, 2); ctx.quadraticCurveTo(20, 2.6, 20, 4); ctx.stroke(); ctx.restore();
-  },
+/** Human-readable species names used by the resident picker and status copy. */
+export const SPECIES_LABELS: Record<ResidentSpecies, string> = {
+  clown: '小丑鱼', tangblue: '蓝吊', tangyellow: '黄吊', puffer: '河豚', angel: '神仙鱼',
+  'turtle-green': '绿海龟', 'turtle-amber': '玳瑁',
+  'octo-coral': '珊瑚章鱼', 'octo-violet': '紫罗兰章鱼', 'octo-jade': '翡翠章鱼',
+  'swimmer-blue': '小汐', 'swimmer-sun': '阿橙', 'swimmer-rose': '桃桃',
+  dragon: '守护龙',
+};
+/** One-line description of what a selection puts in the tank (the guardian dragon appears only when picked). */
+export function describeResidentSelection(selection: ResidentSelection): string {
+  const sel = clampResidentSelection(selection);
+  const roster = residentRoster(sel);
+  if (sel.mode === 'single') {
+    const kind = roster[0]!; const name = creatureDesign(kind).name; const label = SPECIES_LABELS[kind];
+    return label === name ? `单条「${name}」` : `单条「${name}」${label}`;
+  }
+  if (sel.species.length === 1) {
+    const kind = sel.species[0]!;
+    if (kind === 'dragon') return '只有守护龙「阿曜」';
+    return `${roster.length} 条${SPECIES_LABELS[kind]}`;
+  }
+  const counts = new Map<ResidentSpecies, number>();
+  for (const kind of roster) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return `混合 ${roster.length} 条：${sel.species.map(kind => `${SPECIES_LABELS[kind]} ×${counts.get(kind) ?? 0}`).join('、')}`;
+}
+
+/* ------------------------------------------------------------------ *
+ * Pixel buffer primitives
+ * ------------------------------------------------------------------ */
+export interface Pix { w: number; h: number; data: Uint8ClampedArray; }
+type RGB = readonly [number, number, number];
+const rgbCache = new Map<string, RGB>();
+function rgb(hex: string): RGB {
+  const hit = rgbCache.get(hex);
+  if (hit) return hit;
+  const n = Number.parseInt(hex.slice(1), 16);
+  const value: RGB = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  rgbCache.set(hex, value);
+  return value;
+}
+export function makePix(w: number, h: number): Pix { return { w, h, data: new Uint8ClampedArray(w * h * 4) }; }
+function put(p: Pix, x: number, y: number, color: string): void {
+  if (x < 0 || y < 0 || x >= p.w || y >= p.h) return;
+  const c = rgb(color); const i = (y * p.w + x) * 4; const d = p.data;
+  d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+}
+function putMasked(p: Pix, mask: Pix, x: number, y: number, color: string): void {
+  if (mask.data[(y * mask.w + x) * 4 + 3] === 255) put(p, x, y, color);
+}
+function pxOpaque(p: Pix, x: number, y: number): boolean {
+  if (x < 0 || y < 0 || x >= p.w || y >= p.h) return false;
+  return p.data[(y * p.w + x) * 4 + 3] === 255;
+}
+function rect(p: Pix, x: number, y: number, w: number, h: number, color: string, mask?: Pix): void {
+  for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) {
+    if (!mask || (xx >= 0 && yy >= 0 && xx < mask.w && yy < mask.h && mask.data[(yy * mask.w + xx) * 4 + 3] === 255)) put(p, xx, yy, color);
+  }
+}
+function ellipse(p: Pix, cx: number, cy: number, rx: number, ry: number, color: string, mask?: Pix, dither = 0): void {
+  if (rx <= 0 || ry <= 0) return;
+  for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
+    const dy = (y + .5 - cy) / ry; if (Math.abs(dy) > 1) continue;
+    const span = rx * Math.sqrt(1 - dy * dy);
+    for (let x = Math.floor(cx - span); x <= Math.ceil(cx + span); x++) {
+      const dx = (x + .5 - cx) / rx; if (dx * dx + dy * dy > 1) continue;
+      if (dither && ((x + y) & 1) !== dither && ((x - y) & 1) !== dither) continue;
+      if (mask) putMasked(p, mask, x, y, color); else put(p, x, y, color);
+    }
+  }
+}
+type Point = readonly [number, number];
+function poly(p: Pix, pts: readonly Point[], color: string, mask?: Pix): void {
+  let minY = Infinity, maxY = -Infinity;
+  for (const [, y] of pts) { if (y < minY) minY = y; if (y > maxY) maxY = y; }
+  for (let y = Math.floor(minY); y <= Math.ceil(maxY); y++) {
+    const yc = y + .5; const xs: number[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i]!, b = pts[(i + 1) % pts.length]!;
+      if ((a[1] <= yc && b[1] > yc) || (b[1] <= yc && a[1] > yc)) xs.push(a[0] + (yc - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+    }
+    xs.sort((m, n) => m - n);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const x0 = Math.ceil(xs[i]! - .5), x1 = Math.floor(xs[i + 1]! - .5);
+      for (let x = x0; x <= x1; x++) { if (mask) putMasked(p, mask, x, y, color); else put(p, x, y, color); }
+    }
+  }
+}
+function line(p: Pix, x0: number, y0: number, x1: number, y1: number, color: string, thick = 1, mask?: Pix): void {
+  x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy; const lo = -Math.floor((thick - 1) / 2), hi = Math.ceil((thick - 1) / 2);
+  for (let guard = 0; guard < 2000; guard++) {
+    for (let oy = lo; oy <= hi; oy++) for (let ox = lo; ox <= hi; ox++) {
+      if (ox * ox + oy * oy <= (thick * thick) / 2 + .5) { if (mask) putMasked(p, mask, x0 + ox, y0 + oy, color); else put(p, x0 + ox, y0 + oy, color); }
+    }
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+/** Adds a 1px outer outline around currently opaque pixels. */
+function outline(p: Pix, color: string): void {
+  const marks: number[] = [];
+  for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) {
+    if (pxOpaque(p, x, y)) continue;
+    if (pxOpaque(p, x - 1, y) || pxOpaque(p, x + 1, y) || pxOpaque(p, x, y - 1) || pxOpaque(p, x, y + 1)) marks.push(x, y);
+  }
+  for (let i = 0; i < marks.length; i += 2) put(p, marks[i]!, marks[i + 1]!, color);
+}
+function blit(dst: Pix, src: Pix, ox = 0, oy = 0): void {
+  for (let y = 0; y < src.h; y++) for (let x = 0; x < src.w; x++) {
+    const i = (y * src.w + x) * 4; if (src.data[i + 3] !== 255) continue;
+    const tx = x + ox, ty = y + oy; if (tx < 0 || ty < 0 || tx >= dst.w || ty >= dst.h) continue;
+    const t = (ty * dst.w + tx) * 4;
+    dst.data[t] = src.data[i]!; dst.data[t + 1] = src.data[i + 1]!; dst.data[t + 2] = src.data[i + 2]!; dst.data[t + 3] = 255;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Fish sprites (2 animation frames each, facing right)
+ * ------------------------------------------------------------------ */
+function eyeSmall(p: Pix, x: number, y: number, white = '#fff8ea'): void {
+  rect(p, x, y, 3, 3, white); rect(p, x + 1, y + 1, 2, 2, '#171823'); put(p, x + 1, y + 1, '#ffffff');
+}
+function eyeBig(p: Pix, x: number, y: number): void {
+  rect(p, x, y, 4, 4, '#fff8ea'); rect(p, x + 2, y + 1, 2, 2, '#171823'); put(p, x + 2, y + 1, '#ffffff'); put(p, x + 1, y + 3, '#e3d7c0');
+}
+
+function buildClown(frame: number): Pix {
+  const p = makePix(32, 20);
+  const orange = '#f5892a', light = '#ffab4a', hi = '#ffd27a', shade = '#d9641c', fin = '#e8721f';
+  // tail: 0 sway up, 1 sway down, 2 neutral (glide between beats)
+  if (frame === 0) {
+    poly(p, [[10, 8], [3, 4], [1, 5], [5, 10], [1, 15], [3, 16], [10, 12]], fin);
+    put(p, 2, 5, light); put(p, 2, 15, light); put(p, 4, 10, shade);
+  } else if (frame === 1) {
+    poly(p, [[10, 8], [4, 2], [2, 3], [6, 10], [3, 15], [5, 16], [10, 12]], fin);
+    put(p, 3, 3, light); put(p, 4, 15, light); put(p, 5, 10, shade);
+  } else {
+    poly(p, [[10, 8], [3, 6], [2, 7], [5, 10], [2, 13], [3, 14], [10, 12]], fin);
+    put(p, 2, 7, light); put(p, 2, 13, light); put(p, 4, 10, shade);
+  }
+  // dorsal & ventral fins
+  poly(p, [[13, 6], [15, 2], [21, 2], [24, 6]], fin);
+  rect(p, 15, 2, 6, 1, light);
+  poly(p, [[13, 15], [16, 18], [21, 18], [23, 15]], fin);
+  // body
+  ellipse(p, 19, 10, 9.5, 6.3, orange);
+  const mask = p;
+  ellipse(p, 18, 7, 7.5, 2.2, light, mask);
+  ellipse(p, 16, 6, 4, 1.2, hi, mask);
+  ellipse(p, 19, 14, 8, 2.2, shade, mask);
+  // white bands with dark borders, curved like a real clownfish
+  for (const [center, pale] of [[12, '#fff3dd'], [21, '#fff3dd']] as const) {
+    for (let y = 3; y <= 17; y++) {
+      const curve = Math.round(((y - 10) / 6.3) ** 2 * 2.2);
+      const c = center + 1 - curve;
+      for (const dx of [-1, 0, 1, 2]) {
+        const x = c + dx;
+        if (!pxOpaque(mask, x, y)) continue;
+        if (dx === -1 || dx === 2) put(p, x, y, '#2a2333');
+        else put(p, x, y, y >= 12 ? '#e8c7a3' : pale);
+      }
+    }
+  }
+  // pectoral fin
+  ellipse(p, 19, 12.4, 2.6, 1.6, light, mask); rect(p, 17, 13, 5, 1, shade, mask);
+  // face
+  eyeSmall(p, 24, 7);
+  put(p, 28, 11, '#2a2333'); put(p, 27, 12, '#2a2333'); put(p, 26, 12, '#d9641c');
+  outline(p, '#3d2218');
+  return p;
+}
+
+function buildTangBlue(frame: number): Pix {
+  const p = makePix(32, 20);
+  const blue = '#2b6be6', light = '#4f97ff', hi = '#8ec4ff', shade = '#1c49ad', ink = '#0e1a4a', fin = '#1b48a8';
+  // yellow tail: 0 up, 1 down, 2 neutral
+  if (frame === 0) {
+    poly(p, [[9, 8], [2, 4], [1, 5], [4, 10], [1, 15], [2, 16], [9, 12]], '#ffd83d');
+    rect(p, 2, 5, 2, 1, '#fff08a'); rect(p, 3, 14, 2, 1, '#fff08a'); put(p, 5, 10, '#e9a91f');
+  } else if (frame === 1) {
+    poly(p, [[9, 8], [3, 2], [2, 3], [5, 10], [3, 15], [4, 16], [9, 12]], '#ffd83d');
+    rect(p, 3, 3, 2, 1, '#fff08a'); rect(p, 3, 14, 2, 1, '#fff08a'); put(p, 5, 10, '#e9a91f');
+  } else {
+    poly(p, [[9, 8], [2, 6], [1, 7], [4, 10], [1, 13], [2, 14], [9, 12]], '#ffd83d');
+    rect(p, 2, 7, 2, 1, '#fff08a'); rect(p, 3, 13, 2, 1, '#fff08a'); put(p, 5, 10, '#e9a91f');
+  }
+  // dorsal & anal fins (dark blue with black edge)
+  poly(p, [[12, 6], [14, 2], [22, 2], [25, 5], [20, 5]], fin);
+  rect(p, 15, 2, 6, 1, ink);
+  poly(p, [[12, 14], [15, 18], [21, 18], [23, 15]], fin);
+  rect(p, 16, 17, 5, 1, ink);
+  // body
+  ellipse(p, 18, 10, 10.2, 6.6, blue);
+  const mask = p;
+  ellipse(p, 17, 7, 8, 2.2, light, mask);
+  ellipse(p, 14, 6, 4.5, 1.1, hi, mask);
+  ellipse(p, 18, 14, 8.5, 2.3, shade, mask);
+  // black "palette" swoosh
+  line(p, 11, 4, 15, 8, ink, 3, mask);
+  line(p, 15, 8, 14, 12, ink, 3, mask);
+  line(p, 14, 12, 9, 16, ink, 3, mask);
+  poly(p, [[8, 7], [11, 8], [11, 13], [8, 14]], ink, mask);
+  // yellow pectoral fin
+  ellipse(p, 20, 12.6, 2.6, 1.5, '#ffd83d', mask); rect(p, 18, 13, 5, 1, '#e9a91f', mask);
+  // face
+  eyeSmall(p, 24, 7);
+  put(p, 28, 11, ink); put(p, 27, 12, '#143078');
+  outline(p, '#0d1738');
+  return p;
+}
+
+function buildTangYellow(frame: number): Pix {
+  const p = makePix(30, 22);
+  const yellow = '#ffe23a', light = '#fff275', hi = '#fffbb0', shade = '#f2b621', deep = '#d6941c', fin = '#ffd83d';
+  // tail: 0 up, 1 down, 2 neutral
+  if (frame === 0) {
+    poly(p, [[7, 9], [1, 5], [0, 6], [3, 11], [0, 16], [1, 17], [7, 13]], yellow);
+    rect(p, 1, 6, 2, 2, light); rect(p, 1, 15, 2, 1, light); put(p, 3, 11, shade);
+  } else if (frame === 1) {
+    poly(p, [[7, 9], [2, 3], [1, 4], [4, 11], [2, 16], [3, 17], [7, 13]], yellow);
+    rect(p, 2, 4, 2, 2, light); rect(p, 2, 15, 2, 1, light); put(p, 4, 11, shade);
+  } else {
+    poly(p, [[7, 9], [1, 7], [0, 8], [3, 11], [0, 14], [1, 15], [7, 13]], yellow);
+    rect(p, 1, 8, 2, 2, light); rect(p, 1, 14, 2, 1, light); put(p, 3, 11, shade);
+  }
+  // big dorsal sail & anal fin
+  poly(p, [[8, 5], [9, 1], [15, 0], [20, 3], [23, 6], [20, 6]], fin);
+  rect(p, 11, 0, 5, 1, hi); rect(p, 9, 1, 2, 1, light);
+  poly(p, [[8, 17], [11, 21], [18, 21], [21, 17]], shade);
+  rect(p, 12, 21, 5, 1, light);
+  // body disc
+  ellipse(p, 15, 11, 9.4, 8.2, yellow);
+  const mask = p;
+  ellipse(p, 14, 7, 7.2, 2.4, light, mask);
+  ellipse(p, 12, 5.6, 4, 1.2, hi, mask);
+  ellipse(p, 15, 17, 7, 2.2, shade, mask);
+  ellipse(p, 15, 19, 6, 1.2, deep, mask);
+  // subtle vertical bars
+  rect(p, 11, 5, 1, 12, shade, mask); rect(p, 15, 5, 1, 12, shade, mask); rect(p, 19, 6, 1, 10, shade, mask);
+  // snout
+  poly(p, [[22, 11], [27, 12], [28, 13], [27, 15], [22, 16]], yellow);
+  rect(p, 25, 13, 3, 1, light);
+  put(p, 27, 14, '#5c3f0f'); put(p, 26, 15, deep);
+  // pectoral fin
+  ellipse(p, 18, 14, 2.4, 1.5, light, mask); rect(p, 16, 15, 4, 1, shade, mask);
+  eyeSmall(p, 20, 9);
+  outline(p, '#5c3f0f');
+  return p;
+}
+
+function buildPuffer(frame: number): Pix {
+  const p = makePix(28, 24);
+  const yellow = '#ffd540', light = '#fff08a', hi = '#fffbb8', cream = '#fff6d0', shade = '#e8a724';
+  // tail + fins: 0 up, 1 down, 2 neutral
+  if (frame === 0) {
+    poly(p, [[6, 10], [1, 7], [0, 9], [3, 12], [0, 15], [1, 17], [6, 14]], '#f6c12c');
+    rect(p, 1, 8, 2, 1, light); rect(p, 1, 16, 2, 1, light);
+  } else if (frame === 1) {
+    poly(p, [[6, 10], [2, 6], [1, 8], [4, 12], [2, 16], [3, 17], [6, 14]], '#f6c12c');
+    rect(p, 2, 7, 2, 1, light); rect(p, 2, 16, 2, 1, light);
+  } else {
+    poly(p, [[6, 10], [1, 9], [0, 11], [3, 12], [0, 14], [1, 15], [6, 14]], '#f6c12c');
+    rect(p, 1, 10, 2, 1, light); rect(p, 1, 14, 2, 1, light);
+  }
+  poly(p, [[11, 4], [13, 1], [16, 1], [17, 4]], '#f6c12c'); rect(p, 13, 1, 3, 1, hi);
+  poly(p, [[11, 20], [13, 23], [16, 23], [17, 20]], '#f6c12c'); rect(p, 13, 23, 3, 1, light);
+  // round body
+  ellipse(p, 14, 12, 9.2, 8.8, yellow);
+  const mask = p;
+  ellipse(p, 13, 8, 6.5, 2.8, light, mask);
+  ellipse(p, 11, 6.5, 3.5, 1.3, hi, mask);
+  ellipse(p, 14, 16.5, 7, 2.6, cream, mask);
+  ellipse(p, 14, 19.5, 6.5, 1.4, shade, mask);
+  // spots
+  const spots: Point[] = [[7, 9], [8, 9], [7, 10], [11, 6], [15, 11], [16, 11], [15, 12], [9, 14], [10, 14], [18, 7], [18, 15], [12, 12], [6, 13], [20, 12]];
+  for (const [x, y] of spots) putMasked(p, mask, x, y, '#54441f');
+  for (const [x, y] of [[9, 7], [14, 14], [17, 9], [11, 16]] as Point[]) putMasked(p, mask, x, y, '#b3922a');
+  // tiny spikes on top
+  put(p, 10, 3, '#e8a724'); put(p, 17, 3, '#e8a724'); put(p, 5, 11, '#e8a724'); put(p, 23, 11, '#e8a724');
+  // pectoral fin
+  ellipse(p, 16, 15, 2.6, 1.6, light, mask); rect(p, 14, 16, 5, 1, shade, mask);
+  // face
+  eyeBig(p, 17, 8);
+  rect(p, 21, 14, 2, 1, '#5b3f18'); put(p, 22, 15, '#5b3f18'); put(p, 21, 15, '#c9861a');
+  outline(p, '#3d2f14');
+  return p;
+}
+
+function buildAngel(frame: number): Pix {
+  const p = makePix(30, 24);
+  const teal = '#36c9d3', light = '#7ef2e5', hi = '#c6fff4', deep = '#178a9e', fin = '#1f9fb5', belly = '#e3fff5';
+  // tail: 0 up, 1 down, 2 neutral
+  if (frame === 0) {
+    poly(p, [[8, 10], [2, 7], [1, 8], [4, 12], [1, 16], [2, 17], [8, 14]], fin);
+    rect(p, 2, 8, 2, 1, light); rect(p, 2, 16, 2, 1, light); put(p, 4, 12, deep);
+  } else if (frame === 1) {
+    poly(p, [[8, 10], [3, 6], [2, 7], [5, 12], [2, 17], [3, 18], [8, 14]], fin);
+    rect(p, 3, 7, 2, 1, light); rect(p, 3, 17, 2, 1, light); put(p, 5, 12, deep);
+  } else {
+    poly(p, [[8, 10], [2, 8], [1, 9], [4, 12], [1, 15], [2, 16], [8, 14]], fin);
+    rect(p, 2, 9, 2, 1, light); rect(p, 2, 15, 2, 1, light); put(p, 4, 12, deep);
+  }
+  // tall dorsal & ventral fins
+  poly(p, [[9, 7], [12, 1], [18, 0], [23, 4], [25, 8], [20, 7]], fin);
+  rect(p, 13, 1, 4, 1, light); rect(p, 17, 0, 2, 1, hi);
+  poly(p, [[9, 16], [11, 22], [16, 23], [20, 21], [22, 16]], fin);
+  rect(p, 12, 22, 4, 1, light);
+  // body
+  ellipse(p, 15, 12, 9.0, 7.2, teal);
+  const mask = p;
+  ellipse(p, 14, 8.4, 7.0, 2.5, light, mask);
+  ellipse(p, 12, 6.9, 3.6, 1.2, hi, mask);
+  ellipse(p, 15, 17.2, 6.4, 2.2, belly, mask);
+  // two slim vertical bars
+  rect(p, 11, 5, 1, 13, deep, mask);
+  rect(p, 16, 6, 2, 11, deep, mask);
+  // yellow freckles on the flank
+  for (const [x, y] of [[13, 10], [14, 11], [20, 13], [19, 8]] as Point[]) putMasked(p, mask, x, y, '#ffe55c');
+  // pectoral fin
+  ellipse(p, 18, 15, 2.2, 1.4, light, mask);
+  // face
+  rect(p, 20, 8, 4, 4, '#fff8ea'); rect(p, 22, 9, 2, 2, '#171823'); put(p, 22, 9, '#ffffff'); put(p, 20, 11, '#e3d7c0');
+  rect(p, 25, 12, 2, 1, '#0c3550'); put(p, 24, 13, '#178a9e');
+  outline(p, '#0c3550');
+  return p;
+}
+
+function buildSeahorse(frame: number): Pix {
+  const p = makePix(16, 26);
+  const orange = '#f5892a', light = '#ffc15a', hi = '#ffd98c', shade = '#d9641c';
+  // curled tail
+  if (frame === 0) {
+    line(p, 7, 15, 6, 19, orange, 2); line(p, 6, 19, 4, 22, orange, 2); line(p, 4, 22, 2, 22, orange, 2); put(p, 2, 20, orange); put(p, 1, 21, orange);
+  } else {
+    line(p, 7, 15, 7, 19, orange, 2); line(p, 7, 19, 5, 22, orange, 2); line(p, 5, 22, 2, 21, orange, 2); put(p, 2, 19, orange); put(p, 1, 20, orange);
+  }
+  // body & neck
+  ellipse(p, 7, 12, 3.4, 4.4, orange);
+  line(p, 7, 8, 7, 6, orange, 2);
+  // head + snout
+  ellipse(p, 8, 5, 2.8, 2.6, orange);
+  rect(p, 10, 5, 4, 2, orange); put(p, 13, 5, light); put(p, 13, 6, shade);
+  // crown spikes
+  put(p, 6, 1, orange); put(p, 7, 2, orange); put(p, 9, 1, orange); put(p, 8, 2, light);
+  // belly & highlights
+  ellipse(p, 8, 13, 1.4, 2.6, light); put(p, 8, 11, hi); put(p, 9, 12, hi);
+  // dorsal fin
+  ellipse(p, 11, 11, 1.6, 2.4, light); put(p, 11, 10, hi); put(p, 11, 13, shade);
+  // eye
+  put(p, 9, 4, '#fff8ea'); put(p, 10, 4, '#fff8ea'); put(p, 10, 5, '#171823');
+  outline(p, '#4a2a15');
+  return p;
+}
+
+/* ------------------------------------------------------------------ *
+ * Guardian dragon & themed residents.
+ * Every creature faces right and shares the 3-frame beat logic:
+ * 0 up-stroke, 1 down-stroke, 2 neutral glide.
+ * ------------------------------------------------------------------ */
+/** Filled round pixel dab for serpentine bodies and tapered limbs. */
+function dab(p: Pix, x: number, y: number, r: number, color: string): void {
+  if (r <= .35) { put(p, Math.floor(x), Math.floor(y), color); return; }
+  ellipse(p, x, y, r, r, color);
+}
+function offsetPix(src: Pix, dx: number, dy: number): Pix {
+  const out = makePix(src.w, src.h);
+  for (let y = 0; y < src.h; y++) for (let x = 0; x < src.w; x++) {
+    const i = (y * src.w + x) * 4; if (src.data[i + 3] !== 255) continue;
+    const tx = x + dx, ty = y + dy; if (tx < 0 || ty < 0 || tx >= src.w || ty >= src.h) continue;
+    const j = (ty * src.w + tx) * 4;
+    out.data[j] = src.data[i]!; out.data[j + 1] = src.data[i + 1]!; out.data[j + 2] = src.data[i + 2]!; out.data[j + 3] = 255;
+  }
+  return out;
+}
+
+function buildDragon(frame: number): Pix {
+  const p = makePix(52, 28);
+  const crimson = '#e0492b', light = '#ff8a52', hi = '#ffc490', deep = '#a52f1e', ink = '#43130f';
+  const gold = '#ffd15c', goldHi = '#fff2b4', goldDeep = '#d98f24', ivory = '#fff6d6', flame = '#ff9c3c';
+  const wave = frame === 0 ? -.7 : frame === 1 ? Math.PI - .7 : Math.PI * .5 - .7;
+  const amp = frame === 2 ? 2.1 : 4.1;
+  const flow = frame === 0 ? -1.2 : frame === 1 ? .5 : -.2;
+  const wx = frame === 0 ? -1.2 : frame === 1 ? .7 : 0;
+  const mid = (t: number): [number, number] => [
+    36.2 - 30.6 * t,
+    14.6 + amp * Math.sin(t * 7.2 + wave) * (.3 + .7 * t) - 1.0 * Math.sin(t * Math.PI),
+  ];
+  const rad = (t: number): number => 4.0 - 3.15 * Math.pow(t, .9);
+  const [tx, ty] = mid(1);
+
+  // tail flame tuft (sways with the tail tip)
+  poly(p, [[tx + 2.0, ty - 1.4], [tx - 1.0, ty - 3.0], [tx - 3.6, ty - 1.4], [tx - 2.2, ty + .2], [tx - 3.4, ty + 2.6], [tx + 1.0, ty + 1.8]], gold);
+  put(p, Math.round(tx - 2.2), Math.round(ty + 1.2), goldDeep); put(p, Math.round(tx - 1.4), Math.round(ty - 1.2), goldHi);
+
+  // dorsal spines along the back
+  for (const t of [.22, .4, .58, .76]) {
+    const [x, y] = mid(t); const r = rad(t);
+    poly(p, [[x - 1.4, y - r + 1.6], [x + 1.4, y - r + 1.6], [x - 2.2, y - r - 2.2]], t === .58 ? goldDeep : gold);
+    put(p, Math.round(x - 1.6), Math.round(y - r - 1.6), goldHi);
+  }
+
+  // serpentine body: ink silhouette → crimson → gold belly → sunlit back → sparse scales
+  for (let i = 44; i >= 0; i--) { const t = i / 44; const [x, y] = mid(t); dab(p, x, y, rad(t) + .85, ink); }
+  for (let i = 44; i >= 0; i--) { const t = i / 44; const [x, y] = mid(t); dab(p, x, y, rad(t), crimson); }
+  for (let i = 44; i >= 2; i--) {
+    const t = i / 44; const [x, y] = mid(t); const r = rad(t);
+    ellipse(p, x, y + r * .58, Math.max(.5, r * .64), Math.max(.4, r * .38), gold);
+  }
+  for (let i = 44; i >= 3; i -= 3) {
+    const t = i / 44; const [x, y] = mid(t); const r = rad(t);
+    if (r < 1.1) continue;
+    put(p, Math.round(x), Math.round(y + r * .66), goldDeep);
+  }
+  for (let i = 38; i >= 2; i--) {
+    const t = i / 44; const [x, y] = mid(t); const r = rad(t);
+    ellipse(p, x, y - r * .52, Math.max(.4, r * .46), Math.max(.32, r * .24), light);
+  }
+  for (let i = 8; i <= 36; i += 6) {
+    const t = i / 44; const [x, y] = mid(t);
+    put(p, Math.round(x), Math.round(y + .4), deep); put(p, Math.round(x + 1), Math.round(y + 1.4), deep);
+  }
+
+  // small clawed limbs
+  line(p, 31.4, 16.4, 32.6, 19.0, crimson, 2);
+  ellipse(p, 33.6, 19.6, 1.8, 1.2, gold);
+  put(p, 35, 19, goldHi); put(p, 35, 20, goldDeep);
+  line(p, 17.2, 16.8, 15.8, 19.4, crimson, 2);
+  ellipse(p, 14.6, 19.8, 1.7, 1.1, gold);
+  put(p, 13, 19, goldHi); put(p, 13, 20, goldDeep);
+
+  // mane flames behind the head (tips flutter with the stroke)
+  poly(p, [[39.6, 8.0], [35.0 + flow, 3.8], [30.6 + flow, 4.8], [35.4, 9.4]], gold);
+  poly(p, [[38.2, 11.2], [32.2 + flow * .8, 9.2], [29.2 + flow * .8, 11.8], [36.2, 13.0]], flame);
+  poly(p, [[38.8, 13.8], [33.4 + flow * .7, 15.0], [32.0 + flow * .7, 18.0], [37.6, 16.6]], gold);
+  line(p, 34.2 + flow, 6.4, 32.4 + flow, 5.2, goldHi, 1);
+  line(p, 32.8 + flow * .8, 11.0, 30.8 + flow * .8, 11.4, goldHi, 1);
+  line(p, 33.8 + flow * .7, 15.4, 32.6 + flow * .7, 17.2, goldHi, 1);
+  line(p, 31.6 + flow, 12.4, 35.4, 12.8, goldDeep, 1);
+
+  // goatee under the chin
+  poly(p, [[43.2, 15.6], [41.8 + wx * .4, 18.8], [40.4 + wx * .6, 22.2], [42.8, 20.4], [44.8, 16.6]], gold);
+  put(p, Math.round(42.2 + wx * .3), 19, goldHi); put(p, Math.round(41.6 + wx * .4), 20, goldHi);
+
+  // head + snout
+  ellipse(p, 41.8, 11.6, 6.0, 5.3, crimson);
+  ellipse(p, 45.9, 13.3, 3.4, 2.7, crimson);
+  ellipse(p, 40.8, 9.2, 4.2, 1.9, light);
+  ellipse(p, 39.6, 8.2, 2.2, .8, hi);
+  ellipse(p, 46.2, 12.3, 2.2, .9, light);
+  put(p, 48.6, 12, deep);
+  // open smiling mouth with tiny fangs and a golden lower jaw
+  ellipse(p, 45.8, 15.8, 2.8, 1.1, gold);
+  ellipse(p, 46.4, 14.7, 2.0, .8, ink);
+  put(p, 45.8, 14, ivory); put(p, 47, 14, ivory);
+  put(p, 44.8, 16.4, goldHi);
+  // big eye with golden brow
+  ellipse(p, 42.4, 10.9, 2.0, 2.5, '#fff8ea');
+  ellipse(p, 43.2, 11.1, 1.2, 1.8, ink);
+  put(p, 42, 9, '#ffffff'); put(p, 44, 12, '#ffffff');
+  poly(p, [[40.0, 7.6], [45.2, 8.4], [44.8, 9.4], [40.2, 8.8]], goldDeep);
+  put(p, 39, 12, gold); put(p, 40, 13, hi);
+
+  // antlers (鹿角)
+  line(p, 39.8, 7.2, 36.8, 2.8, gold, 2);
+  line(p, 39.4, 6.3, 37.0, 3.2, goldHi, 1);
+  line(p, 38.0, 4.6, 34.2, 3.0, gold, 2);
+  put(p, 34, 3, ivory);
+  line(p, 37.0, 3.2, 37.6, .8, gold, 2);
+  put(p, 38, 1, ivory);
+  line(p, 44.2, 6.6, 43.6, 2.4, goldDeep, 2);
+  line(p, 43.6, 3.8, 46.0, 2.0, gold, 1);
+  put(p, 46, 1, ivory);
+
+  // long whiskers (龙须)
+  line(p, 48.4, 12.0, 50.0, 10.0, gold, 1);
+  line(p, 50.0, 10.0, 49.4 + wx, 7.6, gold, 1);
+  line(p, 49.4 + wx, 7.6, 47.6 + wx, 6.2, gold, 1);
+  put(p, Math.round(47.3 + wx), 5.8, goldHi);
+  line(p, 48.6, 15.0, 50.2, 16.4, gold, 1);
+  line(p, 50.2, 16.4, 49.4 + wx, 19.2, gold, 1);
+  line(p, 49.4 + wx, 19.2, 47.4 + wx, 20.6, gold, 1);
+  put(p, Math.round(47.1 + wx), 21, goldHi);
+
+  outline(p, ink);
+  return offsetPix(p, 0, 3);
+}
+
+function buildTurtle(frame: number, amber: boolean): Pix {
+  const p = makePix(34, 24);
+  const shell = amber ? '#b06f2e' : '#3f8f5a', shellL = amber ? '#d99a48' : '#69b96f', shellHi = amber ? '#f5cf86' : '#a9de8c';
+  const shellD = amber ? '#7c4a1d' : '#2a6744', rim = amber ? '#f0d39a' : '#d9c07e', belly = amber ? '#f6e3b4' : '#f1e4b0';
+  const skin = amber ? '#c9995a' : '#7fae5e', skinL = amber ? '#e8c081' : '#b6d98a', skinD = amber ? '#966c37' : '#527d42';
+  const ink = amber ? '#3b2413' : '#1d382b', eyeW = '#fff8ea', eyeK = '#171823';
+
+  // far-side flippers & tail
+  ellipse(p, 25.6, 17.2, 3.2, 1.4, skinD);
+  ellipse(p, 9, 17.4, 2.8, 1.3, skinD);
+  poly(p, [[5, 12.8], [2.2, 12.0], [4.6, 14.6]], skin);
+
+  // rear near flipper (opposite phase to the front stroke)
+  const rdy = frame === 0 ? 1.4 : frame === 1 ? -1.2 : 0;
+  poly(p, [[9.6, 14.2], [5.8, 15.0 + rdy], [3.0, 18.2 + rdy * .7], [6.4, 19.2], [10.8, 16.8]], skin);
+  line(p, 7.6, 16.0 + rdy * .5, 4.8, 18.2 + rdy * .5, skinL, 1);
+  put(p, 6, 18, skinD);
+
+  // shell dome
+  ellipse(p, 15.2, 12.2, 10.4, 7.4, shellD);
+  ellipse(p, 15.2, 11.8, 9.8, 6.8, shell);
+  ellipse(p, 14.2, 9.6, 7.2, 4.0, shellL);
+  ellipse(p, 13.2, 8.0, 3.8, 1.5, shellHi);
+  // hexagonal scute plates (seams in the dark shell tone)
+  const plate = (cx: number, cy: number, rx: number, ry: number): void => {
+    const hex = (sx: number, sy: number): Point[] => [[cx - rx * sx, cy - ry * .55 * sy], [cx - rx * .45 * sx, cy - ry * sy], [cx + rx * .45 * sx, cy - ry * sy], [cx + rx * sx, cy - ry * .55 * sy], [cx + rx * .8 * sx, cy + ry * .6 * sy], [cx, cy + ry * sy], [cx - rx * .8 * sx, cy + ry * .6 * sy]];
+    poly(p, hex(1.18, 1.18), shellD);
+    poly(p, hex(1, 1), shellL);
+    line(p, cx - rx * .5, cy - ry * .5, cx - rx * .1, cy - ry * .7, shellHi, 1);
+  };
+  plate(15.4, 8.6, 2.9, 2.1);
+  plate(9.6, 10.4, 2.3, 1.8);
+  plate(21.2, 10.2, 2.5, 1.9);
+  plate(15.4, 12.6, 2.6, 1.5);
+  // rim + belly
+  ellipse(p, 15.2, 15.4, 10.2, 2.9, rim);
+  ellipse(p, 15.2, 17.2, 8.4, 1.3, belly);
+  for (const [x, y] of [[7.4, 15.6], [11.6, 16.6], [15.4, 16.9], [19.2, 16.6], [23.2, 15.6]] as Point[]) put(p, x, y, shellD);
+
+  // neck & head
+  ellipse(p, 25.4, 11.2, 3.6, 2.4, skin);
+  put(p, 24.6, 12.0, skinD); put(p, 25.6, 12.6, skinD);
+  ellipse(p, 29.6, 10.4, 3.9, 3.2, skin);
+  ellipse(p, 32.2, 11.4, 1.7, 1.3, skin);
+  ellipse(p, 28.6, 8.6, 2.5, 1.0, skinL);
+  // beak tip + eye + smile
+  put(p, 33, 11.2, rim); put(p, 33, 12.2, rim);
+  ellipse(p, 30.6, 10.2, 2.0, 2.1, eyeW);
+  ellipse(p, 31.2, 10.6, 1.25, 1.55, eyeK);
+  put(p, 30.4, 9.4, '#ffffff');
+  line(p, 32.8, 12.6, 31.4, 13.2, ink, 1);
+  put(p, 30.2, 12.6, '#ffb3a6');
+
+  // near front flipper: big paddle (0 raised / 1 down / 2 neutral)
+  if (frame === 0) {
+    poly(p, [[23.2, 14.8], [27.2, 10.6], [31.8, 9.6], [32.0, 12.6], [27.8, 16.8], [23.8, 16.8]], skin);
+    line(p, 25.0, 14.8, 29.6, 11.4, skinL, 1);
+    line(p, 24.0, 16.0, 28.6, 15.6, skinD, 1);
+  } else if (frame === 1) {
+    poly(p, [[23.4, 15.0], [29.2, 14.8], [32.8, 18.2], [31.0, 21.0], [27.2, 20.2], [24.2, 17.6]], skin);
+    line(p, 25.8, 16.4, 30.0, 18.4, skinL, 1);
+    line(p, 24.6, 16.0, 29.4, 15.6, skinD, 1);
+  } else {
+    poly(p, [[23.2, 15.0], [28.8, 13.2], [32.6, 14.8], [31.6, 17.4], [27.6, 18.0], [24.0, 17.0]], skin);
+    line(p, 26.0, 15.4, 30.6, 15.0, skinL, 1);
+    line(p, 24.2, 16.0, 28.2, 14.4, skinD, 1);
+  }
+  outline(p, ink);
+  return p;
+}
+
+function buildOctopus(frame: number, pal: 'coral' | 'violet' | 'jade'): Pix {
+  const p = makePix(28, 24);
+  const sets = {
+    coral: { main: '#f0657a', light: '#ff9fae', hi: '#ffd3da', dark: '#c23f5c', deep: '#8e2b47', ink: '#4a1626', sucker: '#ffe6c8' },
+    violet: { main: '#9a74de', light: '#c3a5ff', hi: '#e6d6ff', dark: '#7350b8', deep: '#4f3389', ink: '#291a4d', sucker: '#ffe6c8' },
+    jade: { main: '#3fc0a6', light: '#8ef0d6', hi: '#d2fff2', dark: '#268f80', deep: '#1a6660', ink: '#123a3c', sucker: '#fff0cf' },
+  } as const;
+  const c = sets[pal];
+  const cx = 14, bob = frame === 0 ? -.6 : frame === 1 ? .5 : 0;
+  const k = frame === 0 ? -1 : frame === 1 ? 1 : 0;
+  const stroke = (pts: readonly Point[], color: string, thick: number): void => {
+    for (let i = 0; i + 1 < pts.length; i++) line(p, pts[i]![0], pts[i]![1], pts[i + 1]![0], pts[i + 1]![1], color, thick);
+  };
+  // back tentacles
+  const backL: Point[] = [[9.2, 15.0], [5.8 + k * .5, 17.0], [3.8 + k * .9, 19.2], [4.4 + k * 1.5, 21.2 - k * .9]];
+  const backR: Point[] = [[18.8, 15.0], [22.2 - k * .5, 17.0], [24.2 - k * .9, 19.2], [23.6 - k * 1.5, 21.2 + k * .9]];
+  for (const pts of [backL, backR]) { stroke(pts, c.ink, 4); stroke(pts, c.dark, 2); }
+  put(p, 4, 19 + k, c.sucker); put(p, 24, 19 - k, c.sucker);
+  // front tentacles
+  const frontL: Point[] = [[11.2, 15.4], [7.6 + k * .4, 17.8], [7.4 + k * .9, 20.2], [9.6 + k * 1.1, 21.8]];
+  const frontR: Point[] = [[16.8, 15.4], [20.4 - k * .4, 17.8], [20.6 - k * .9, 20.2], [18.4 - k * 1.1, 21.8]];
+  const midT: Point[] = [[14.0, 15.6], [13.2 - k * .6, 18.4], [14.6 - k * .8, 20.6], [14.0 - k * 1.2, 22.0]];
+  for (const pts of [frontL, frontR, midT]) { stroke(pts, c.ink, 4); stroke(pts, c.main, 2); }
+  for (const [x, y] of [[7, 19], [20, 19], [15, 20], [9, 21], [18, 21]] as Point[]) put(p, x + k, y, c.sucker);
+
+  // mantle (with little ear fins) drawn over the tentacle roots
+  ellipse(p, cx - 6.6, 7.2 + bob, 2.5, 1.7, c.dark);
+  ellipse(p, cx + 6.6, 7.2 + bob, 2.5, 1.7, c.dark);
+  ellipse(p, cx, 10.4 + bob, 8.6, 7.8, c.dark);
+  ellipse(p, cx, 9.8 + bob, 8.2, 7.3, c.main);
+  ellipse(p, cx - 1.6, 6.4 + bob, 5.4, 3.0, c.light);
+  ellipse(p, cx - 2.8, 5.2 + bob, 2.8, 1.3, c.hi);
+  ellipse(p, cx - 6.8, 7.4 + bob, 1.2, .8, c.main);
+  ellipse(p, cx + 6.4, 7.4 + bob, 1.2, .8, c.main);
+  // face: big round eyes, blush, tiny mouth
+  for (const ex of [cx - 3.5, cx + 3.5]) {
+    ellipse(p, ex, 11.0 + bob, 2.3, 2.7, '#fff8ea');
+    ellipse(p, ex + .3, 11.4 + bob, 1.3, 1.7, '#23233c');
+    put(p, Math.round(ex - .4), Math.round(10.4 + bob), '#ffffff');
+    put(p, Math.round(ex - .2), Math.round(12.2 + bob), '#7d8bd6');
+  }
+  put(p, cx - 6, Math.round(13.6 + bob), c.light); put(p, cx - 5, Math.round(13.6 + bob), c.light);
+  put(p, cx + 5, Math.round(13.6 + bob), c.light); put(p, cx + 6, Math.round(13.6 + bob), c.light);
+  put(p, cx - 1, Math.round(14.4 + bob), c.deep); put(p, cx, Math.round(14.8 + bob), c.deep); put(p, cx + 1, Math.round(14.4 + bob), c.deep);
+  outline(p, c.ink);
+  return p;
+}
+
+function buildSwimmer(frame: number, variant: 'blue' | 'sun' | 'rose'): Pix {
+  const p = makePix(30, 22);
+  const skin = '#ffe0c2', skinL = '#fff0dc', skinD = '#efb58f', ink = '#3a2433';
+  const pals = {
+    blue: { hair: '#3f78e0', hairL: '#7fb0ff', hairD: '#274a9e', suit: '#25b6a6', suitL: '#6fe3d0', suitD: '#16857c', iris: '#27356b', accent: '#ffd83d' },
+    sun: { hair: '#f08a2e', hairL: '#ffbe6b', hairD: '#b85a16', suit: '#27407a', suitL: '#4b68b0', suitD: '#182a55', iris: '#7a3c12', accent: '#bdf3ff' },
+    rose: { hair: '#f06aa0', hairL: '#ffa3c7', hairD: '#b83f72', suit: '#ffd94a', suitL: '#fff0a0', suitD: '#d9a41f', iris: '#7a2148', accent: '#ffffff' },
+  } as const;
+  const c = pals[variant];
+  const kick = frame === 0 ? -1.6 : frame === 1 ? 1.4 : 0;
+  const flow = frame === 0 ? -1.0 : frame === 1 ? .9 : 0;
+
+  // ---- trailing hair behind the head ----
+  if (variant === 'blue') {
+    const up: Point[] = [[20.6, 7.4], [17.2, 5.0 + flow * .5], [13.2, 6.2 + flow], [9.2, 4.6 + flow * 1.4]];
+    const dn: Point[] = [[20.2, 9.2], [16.4, 10.4 - flow * .4], [12.4, 9.2 + flow * .8], [8.4, 10.6 + flow * 1.2]];
+    for (const tail of [up, dn]) {
+      for (let i = 0; i + 1 < tail.length; i++) line(p, tail[i]![0], tail[i]![1], tail[i + 1]![0], tail[i + 1]![1], ink, 4);
+      for (let i = 0; i + 1 < tail.length; i++) line(p, tail[i]![0], tail[i]![1], tail[i + 1]![0], tail[i + 1]![1], c.hair, 2);
+    }
+    line(p, 18.8, 6.2 + flow * .5, 13.4, 6.2 + flow, c.hairL, 1);
+    line(p, 18.6, 9.6 - flow * .3, 12.6, 9.4 + flow * .5, c.hairL, 1);
+    // ribbon bow
+    rect(p, 19, 7, 2, 2, c.accent); put(p, 18, 6, c.accent); put(p, 18, 9, c.accent); put(p, 20, 7, '#fff3b0');
+  } else if (variant === 'sun') {
+    poly(p, [[21.4, 7.6], [17.2, 4.6 + flow * .4], [19.2, 7.8]], c.hair);
+    poly(p, [[20.8, 9.0], [16.4, 8.2 + flow * .4], [19.4, 10.0]], c.hairD);
+    poly(p, [[21.8, 6.6], [19.4, 3.4 + flow * .4], [22.8, 6.2]], c.hairL);
+    put(p, 18.6, 6.6 + flow * .3, c.hairL);
+  } else {
+    ellipse(p, 20.2, 5.2 + flow * .3, 2.7, 2.4, c.hairD);
+    ellipse(p, 20.2, 5.0 + flow * .3, 2.3, 2.0, c.hair);
+    ellipse(p, 19.4, 4.2 + flow * .3, 1.1, .8, c.hairL);
+    const tail: Point[] = [[19.2, 8.4], [15.6, 9.2 + flow * .5], [12.2, 8.4 + flow]];
+    for (let i = 0; i + 1 < tail.length; i++) line(p, tail[i]![0], tail[i]![1], tail[i + 1]![0], tail[i + 1]![1], ink, 4);
+    for (let i = 0; i + 1 < tail.length; i++) line(p, tail[i]![0], tail[i]![1], tail[i + 1]![0], tail[i + 1]![1], c.hair, 2);
+    line(p, 17.6, 8.4, 14.0, 8.6 + flow * .4, c.hairL, 1);
+    put(p, 19, 8, c.accent); put(p, 19, 9, c.accent);
+  }
+
+  // far arm reaching forward on the glide frame
+  if (frame === 2) {
+    line(p, 21.6, 12.2, 25.6, 13.8, ink, 4); line(p, 21.6, 12.2, 25.6, 13.8, skinD, 2);
+    line(p, 25.6, 13.8, 28.6, 14.2, ink, 4); line(p, 25.6, 13.8, 28.6, 14.2, skinD, 2);
+  }
+
+  // legs: small flutter kick
+  const legPts = (y0: number, dy: number): Point[] => [[12.4, y0], [8.6, y0 + dy * .5], [5.0, y0 + dy]];
+  const legs: { pts: Point[]; fill: string; foot: string }[] = [
+    { pts: legPts(13.0, kick * .72 + .2), fill: skinD, foot: skin }, // far leg, set a shade darker for depth
+    { pts: legPts(11.6, kick), fill: skin, foot: skinL },
+  ];
+  for (const leg of legs) {
+    for (let i = 0; i + 1 < leg.pts.length; i++) line(p, leg.pts[i]![0], leg.pts[i]![1], leg.pts[i + 1]![0], leg.pts[i + 1]![1], ink, 4);
+    for (let i = 0; i + 1 < leg.pts.length; i++) line(p, leg.pts[i]![0], leg.pts[i]![1], leg.pts[i + 1]![0], leg.pts[i + 1]![1], leg.fill, 2);
+    const tip = leg.pts[leg.pts.length - 1]!;
+    ellipse(p, tip[0] - .6, tip[1] + .1, 1.5, 1.1, leg.foot);
+  }
+
+  // torso skin + swimsuit
+  line(p, 19.6, 10.8, 12.4, 12.2, ink, 6);
+  line(p, 19.6, 10.8, 12.4, 12.2, skin, 4);
+  if (variant === 'sun') {
+    poly(p, [[13.8, 9.8], [10.4, 11.4], [10.0, 14.2], [14.2, 14.4], [15.4, 12.0]], c.suit);
+    line(p, 11.0, 12.2, 14.2, 11.8, c.suitL, 1);
+    line(p, 11.2, 13.6, 14.2, 13.6, c.suitD, 1);
+  } else {
+    poly(p, [[18.4, 9.4], [13.0, 10.6], [11.2, 12.6], [13.2, 14.0], [18.8, 13.8], [20.2, 11.8]], c.suit);
+    line(p, 17.8, 10.6, 13.0, 11.7, c.suitL, 1);
+    line(p, 13.4, 13.4, 18.2, 13.2, c.suitD, 1);
+    if (variant === 'blue') { put(p, 14, 12, '#ffffff'); put(p, 17, 12, '#ffffff'); }
+  }
+
+  // neck + head skin
+  ellipse(p, 22.2, 11.0, 2.2, 2.4, skin);
+  ellipse(p, 24.8, 9.6, 4.1, 4.0, skin);
+  ellipse(p, 27.6, 11.0, 1.7, 1.5, skinD);
+  ellipse(p, 27.8, 10.8, 1.4, 1.2, skinL);
+  // hair cap over top/back of head
+  ellipse(p, 23.8, 6.8, 4.4, 3.0, c.hair);
+  ellipse(p, 22.6, 5.8, 2.6, 1.2, c.hairL);
+  if (variant === 'sun') {
+    line(p, 21.2, 6.4, 27.4, 6.6, '#f2fbff', 1);
+    ellipse(p, 27.0, 5.9, 1.4, .9, c.accent);
+    put(p, 26.7, 5.6, '#ffffff');
+    poly(p, [[24.8, 6.8], [26.6, 8.0], [24.8, 7.6]], c.hair);
+  } else {
+    // fringe over the forehead
+    poly(p, [[26.4, 5.4], [28.8, 7.0], [27.2, 7.8], [25.6, 6.6]], c.hair);
+    poly(p, [[24.0, 5.6], [26.0, 7.2], [24.2, 7.6]], c.hairL);
+    poly(p, [[21.4, 7.0], [22.6, 9.8], [21.0, 9.6]], c.hairD);
+    if (variant === 'blue') { put(p, 22.6, 5.4, c.hairL); put(p, 25.4, 5.2, c.hairL); }
+    if (variant === 'rose') { put(p, 24.2, 5.0, c.hairL); put(p, 26.2, 5.4, c.hairL); }
+  }
+  // face: big anime eye, brow, blush, small mouth
+  line(p, 25.0, 7.8, 27.8, 8.0, c.hairD, 1);
+  ellipse(p, 26.2, 9.8, 1.8, 2.0, '#fff8ea');
+  ellipse(p, 26.7, 10.0, 1.15, 1.6, c.iris);
+  ellipse(p, 26.7, 10.5, .55, .7, '#1a2038');
+  put(p, 25.8, 9.0, '#ffffff'); put(p, 27.2, 10.8, '#ffffff');
+  put(p, 24.4, 11.6, '#ff9cae'); put(p, 25.2, 11.7, '#ff9cae');
+  put(p, 28.4, 11.8, '#c4566a'); put(p, 28.2, 12.4, '#ff9cae');
+
+  // near arm (in front of torso)
+  const arm = (pts: readonly Point[]): void => {
+    for (let i = 0; i + 1 < pts.length; i++) line(p, pts[i]![0], pts[i]![1], pts[i + 1]![0], pts[i + 1]![1], ink, 4);
+    for (let i = 0; i + 1 < pts.length; i++) line(p, pts[i]![0], pts[i]![1], pts[i + 1]![0], pts[i + 1]![1], skin, 2);
+    const hand = pts[pts.length - 1]!;
+    ellipse(p, hand[0], hand[1], 1.6, 1.3, skinL);
+  };
+  if (frame === 0) arm([[19.8, 11.2], [22.4, 14.2], [19.6, 16.2]]);
+  else if (frame === 1) arm([[19.6, 11.4], [17.6, 14.8], [14.2, 15.6]]);
+  else arm([[19.8, 11.2], [23.8, 13.2], [27.0, 14.0]]);
+
+  // tiny kick splashes
+  if (frame === 0) { put(p, 3, 14, '#d9f4ff'); put(p, 2, 9, '#d9f4ff'); }
+  else if (frame === 1) { put(p, 2, 17, '#d9f4ff'); put(p, 4, 17, '#d9f4ff'); }
+  outline(p, ink);
+  return p;
+}
+
+const fishBuilders: Record<CreatureKind, (frame: number) => Pix> = {
+  clown: buildClown, tangblue: buildTangBlue, tangyellow: buildTangYellow, puffer: buildPuffer, angel: buildAngel,
+  dragon: buildDragon,
+  'turtle-green': frame => buildTurtle(frame, false), 'turtle-amber': frame => buildTurtle(frame, true),
+  'octo-coral': frame => buildOctopus(frame, 'coral'), 'octo-violet': frame => buildOctopus(frame, 'violet'), 'octo-jade': frame => buildOctopus(frame, 'jade'),
+  'swimmer-blue': frame => buildSwimmer(frame, 'blue'), 'swimmer-sun': frame => buildSwimmer(frame, 'sun'), 'swimmer-rose': frame => buildSwimmer(frame, 'rose'),
+};
+const fishCache = new Map<string, Pix>();
+/** Every creature sheet has 3 frames: 0 up-stroke, 1 down-stroke, 2 neutral glide. */
+export const FISH_FRAMES = 3;
+export function creaturePix(kind: CreatureKind, frame: number): Pix {
+  const f = ((Math.round(frame) % FISH_FRAMES) + FISH_FRAMES) % FISH_FRAMES;
+  const key = `${kind}:${f}`;
+  let hit = fishCache.get(key);
+  if (!hit) { hit = fishBuilders[kind](f); fishCache.set(key, hit); }
+  return hit;
+}
+export function fishPix(kind: FishKind, frame: number): Pix { return creaturePix(kind, frame); }
+const seahorseCache: Pix[] = [buildSeahorse(0), buildSeahorse(1)];
+export function seahorsePix(frame: number): Pix { return seahorseCache[frame & 1]!; }
+
+/* ------------------------------------------------------------------ *
+ * Canvas sprite cache
+ * ------------------------------------------------------------------ */
+const canvasCache = new Map<string, HTMLCanvasElement>();
+function pixCanvas(key: string, make: () => Pix): HTMLCanvasElement {
+  let hit = canvasCache.get(key);
+  if (hit) return hit;
+  const pix = make();
+  const c = document.createElement('canvas'); c.width = pix.w; c.height = pix.h;
+  const cx = c.getContext('2d')!; const image = cx.createImageData(pix.w, pix.h);
+  image.data.set(pix.data); cx.putImageData(image, 0, 0);
+  canvasCache.set(key, c); return c;
+}
+function spriteCanvas(kind: CreatureKind | 'seahorse', frame: number): HTMLCanvasElement {
+  const f = kind === 'seahorse' ? frame & 1 : ((Math.round(frame) % FISH_FRAMES) + FISH_FRAMES) % FISH_FRAMES;
+  return pixCanvas(`sprite:${kind}:${f}`, () => (kind === 'seahorse' ? seahorsePix(f) : creaturePix(kind, f)));
+}
+
+/** Draw one creature frame centred at logical (cx, cy). `facing` false mirrors it. */
+export function drawFish(ctx: CanvasRenderingContext2D, kind: CreatureKind, cx: number, cy: number, facing: boolean, frame: number): void {
+  const sprite = spriteCanvas(kind, frame);
+  const x = Math.round(cx - sprite.width / 2), y = Math.round(cy - sprite.height / 2);
+  if (facing) ctx.drawImage(sprite, x, y);
+  else { ctx.save(); ctx.translate(x + sprite.width, y); ctx.scale(-1, 1); ctx.drawImage(sprite, 0, 0); ctx.restore(); }
+}
+
+/* ------------------------------------------------------------------ *
+ * Reef island (static part, 320×280 logical)
+ * ------------------------------------------------------------------ */
+const SAND_L = '#fbeac3', SAND = '#f5d9a5', SAND_M = '#e9c287', SAND_D = '#d3a06c', SAND_DD = '#b07c56';
+const BLUE_HI = '#b9d2ef', BLUE_L = '#93b3dd', BLUE = '#7193c5', BLUE_M = '#5676aa', BLUE_D = '#3f5c8b', BLUE_DD = '#2c4168';
+const BROWN_HI = '#dcb99b', BROWN_L = '#c9a184', BROWN = '#ad7f66', BROWN_M = '#91634f', BROWN_D = '#734c3f', BROWN_DD = '#523630';
+const PINK_HI = '#f9c3c6', PINK_L = '#f0a1ab', PINK = '#e17f93', PINK_D = '#ba5a76';
+const PURPLE_HI = '#efd9f6', PURPLE_L = '#d6b4e6', PURPLE = '#b48fd2', PURPLE_D = '#8c67b0', PURPLE_DD = '#66478c';
+const GREEN_HI = '#c3e68c', GREEN_L = '#9bd46c', GREEN = '#6fb457', GREEN_D = '#468a4e';
+
+/** Small deterministic "random" scatter helper. */
+function scatter(seed: number, n: number, loop: (i: number, x: number, y: number) => void, x0: number, x1: number, y0: number, y1: number): void {
+  let s = seed >>> 0;
+  for (let i = 0; i < n; i++) {
+    s = (s * 1664525 + 1013904223) >>> 0; const x = x0 + (s % (x1 - x0));
+    s = (s * 1664525 + 1013904223) >>> 0; const y = y0 + (s % (y1 - y0));
+    loop(i, x, y);
+  }
+}
+
+function drawSand(p: Pix): void {
+  // silhouette + stepped dither bands: dark rim → mid → base → light
+  ellipse(p, 160, 251, 139, 23, SAND_DD);
+  ellipse(p, 160, 250, 138, 21, SAND_D, undefined, 0);
+  ellipse(p, 160, 248, 136, 21, SAND_M, undefined, 1);
+  ellipse(p, 159, 246, 134, 19, SAND_M);
+  ellipse(p, 159, 244, 133, 19, SAND, undefined, 0);
+  ellipse(p, 157, 241, 128, 16, SAND);
+  ellipse(p, 157, 239, 126, 14, SAND_L, undefined, 1);
+  ellipse(p, 154, 236, 108, 10, SAND_L);
+  ellipse(p, 148, 233, 78, 6, '#fdf1d3');
+  // a small sandy tongue on the left & right for an organic silhouette
+  ellipse(p, 56, 244, 38, 13, SAND);
+  ellipse(p, 54, 241, 35, 10, SAND_L);
+  ellipse(p, 262, 246, 36, 11, SAND);
+  ellipse(p, 260, 244, 33, 8, SAND_L);
+  // speckles
+  scatter(7, 46, (i, x, y) => { if (!pxOpaque(p, x, y)) return; const y0 = 232 + (i % 3) * 8; put(p, x, Math.max(y0, Math.min(268, y)), i % 4 === 0 ? SAND_L : i % 4 === 1 ? SAND_M : i % 4 === 2 ? SAND_D : '#f7e2b6'); }, 40, 282, 228, 270);
+}
+
+function drawBrownRock(p: Pix): void {
+  // rock ridge with a warm archway, sitting behind the blue stack
+  const rock = makePix(LOGICAL_W, LOGICAL_H);
+  poly(rock, [[96, 228], [102, 208], [118, 193], [138, 183], [160, 177], [192, 177], [212, 183], [226, 195], [233, 210], [236, 228], [214, 232], [140, 232]], BROWN_M);
+  ellipse(rock, 166, 191, 52, 12, BROWN_L);
+  ellipse(rock, 160, 184, 36, 6, BROWN_HI);
+  ellipse(rock, 160, 185, 22, 3, '#ecd2b8');
+  ellipse(rock, 214, 212, 18, 14, BROWN_D);
+  // strata lines and cracks
+  rect(rock, 118, 204, 34, 2, BROWN_D); rect(rock, 196, 199, 30, 2, BROWN_M);
+  rect(rock, 150, 188, 24, 1, BROWN);
+  put(rock, 134, 198, BROWN_D); put(rock, 133, 199, BROWN_D); put(rock, 206, 192, BROWN_D);
+  // arch opening: rim + dark cave, open toward the sand
+  ellipse(rock, 164, 222, 15, 16, BROWN_L);
+  ellipse(rock, 164, 223, 13, 14, BROWN_HI);
+  ellipse(rock, 164, 226, 10, 14, BROWN_DD);
+  rect(rock, 153, 228, 22, 2, '#3a2824');
+  rect(rock, 150, 234, 28, 8, SAND_M);
+  ellipse(rock, 164, 236, 12, 5, SAND);
+  rect(rock, 157, 238, 14, 2, SAND_L);
+  outline(rock, '#4f342d');
+  blit(p, rock);
+}
+
+function rockBlock(p: Pix, pts: readonly Point[], topY: number, topH: number, lightX: number, lightW: number): void {
+  const g = makePix(LOGICAL_W, LOGICAL_H);
+  poly(g, pts, BLUE);
+  const xs = pts.map(pt => pt[0]); const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const baseY = Math.max(...pts.map(pt => pt[1]));
+  // all shading is clipped to the block silhouette already in `g`
+  for (let y = topY; y < topY + topH; y++) {
+    const row = y === topY ? '#fbeed2' : y === topY + topH - 1 ? '#d9bd93' : '#f3ddb4';
+    rect(g, x0, y, x1 - x0 + 1, 1, row, g);
+  }
+  // lit left column, shaded right flank and base
+  rect(g, lightX, topY + topH, lightW, baseY - topY - topH, BLUE_L, g);
+  rect(g, x1 - 9, topY + topH, 9, baseY - topY - topH, BLUE_M, g);
+  rect(g, x1 - 4, topY + topH, 4, baseY - topY - topH, BLUE_D, g);
+  rect(g, x0, baseY - 6, x1 - x0 + 1, 6, BLUE_M, g);
+  rect(g, x0, baseY - 2, x1 - x0 + 1, 2, BLUE_D, g);
+  // subtle chip highlights along the lit edge
+  put(g, lightX, topY + topH, BLUE_HI); put(g, lightX + 1, topY + topH + 1, BLUE_HI); put(g, lightX + 2, topY + topH + 2, BLUE_HI);
+  put(g, x0 + 4, topY + topH + 3, BLUE_HI);
+  outline(g, BLUE_DD);
+  blit(p, g);
+}
+
+function drawBlueRock(p: Pix): void {
+  // back tall pillar
+  rockBlock(p, [[66, 226], [68, 176], [74, 163], [104, 160], [112, 170], [114, 226]], 160, 8, 70, 7);
+  // low front slab
+  rockBlock(p, [[38, 249], [40, 216], [54, 203], [96, 206], [106, 217], [108, 249], [92, 253], [52, 252]], 203, 9, 45, 9);
+  // side step between them
+  rockBlock(p, [[92, 235], [98, 214], [118, 212], [132, 220], [132, 236], [112, 241]], 212, 7, 100, 7);
+  // cracks
+  for (const [x, y] of [[80, 178], [81, 179], [82, 180], [83, 181], [62, 220], [63, 221], [64, 222], [102, 228], [103, 229]] as Point[]) put(p, x, y, BLUE_D);
+  // dark seams between stacks
+  rect(p, 66, 212, 2, 12, BLUE_DD); rect(p, 92, 236, 2, 10, BLUE_DD);
+}
+
+function branchCoral(p: Pix, ox: number, oy: number, s: number, hue: 'pink' | 'pale'): void {
+  const c = hue === 'pink' ? { hi: PINK_HI, l: PINK_L, b: PINK, d: PINK_D, o: '#8e425c' } : { hi: '#ffe1de', l: '#f8c2c4', b: '#eb9dab', d: '#c5728c', o: '#8d4b62' };
+  const g = makePix(LOGICAL_W, LOGICAL_H);
+  const seg = (x0: number, y0: number, x1: number, y1: number, color: string, thick: number): void => {
+    line(g, ox + x0 * s, oy + y0 * s, ox + x1 * s, oy + y1 * s, color, Math.max(1, Math.round(thick * s)));
+  };
+  // trunk & branches (thick lines)
+  seg(0, 0, 0, -26, c.b, 5);
+  seg(0, -9, -13, -20, c.b, 4); seg(-13, -20, -17, -32, c.b, 4);
+  seg(0, -13, 12, -24, c.b, 4); seg(12, -24, 15, -37, c.b, 4);
+  seg(0, -25, -3, -38, c.b, 4);
+  seg(12, -24, 21, -27, c.b, 3); seg(-13, -20, -21, -23, c.b, 3);
+  // highlights on upper-left edges
+  seg(-1, -4, -1, -24, c.l, 1);
+  seg(-14, -21, -17, -30, c.l, 1);
+  seg(11, -25, 14, -35, c.l, 1);
+  seg(0, -28, -2, -36, c.l, 1);
+  for (const [x, y] of [[-3, -38], [15, -37], [-17, -32], [-21, -23], [21, -27], [0, -26]] as Point[]) { rect(g, Math.round(ox + x * s) - 1, Math.round(oy + y * s) - 1, 2, 2, c.hi); }
+  outline(g, c.o);
+  blit(p, g);
+}
+
+function drawPinkCorals(p: Pix): void {
+  // small sprigs behind the blue pillar
+  branchCoral(p, 60, 190, .55, 'pale');
+  branchCoral(p, 188, 202, .62, 'pale');
+  // main coral on the right
+  branchCoral(p, 247, 234, 1.05, 'pink');
+  branchCoral(p, 272, 236, .55, 'pink');
+}
+
+function drawPurpleTubes(p: Pix): void {
+  const g = makePix(LOGICAL_W, LOGICAL_H);
+  const tubes: readonly [number, number, number][] = [[96, 238, 20], [105, 242, 26], [114, 240, 17], [121, 244, 13]];
+  for (const [x, baseY, h] of tubes) {
+    rect(g, x, baseY - h, 7, h, PURPLE);
+    rect(g, x, baseY - h, 2, h, PURPLE_L);
+    rect(g, x + 5, baseY - h, 2, h, PURPLE_D);
+    rect(g, x, baseY - h, 7, 2, PURPLE_HI);
+    rect(g, x + 1, baseY - h, 5, 2, PURPLE_DD);
+    rect(g, x + 2, baseY - h, 2, 1, PURPLE_D);
+    rect(g, x + 1, baseY - 2, 5, 2, PURPLE_D);
+  }
+  ellipse(g, 108, 246, 16, 4, PURPLE_D);
+  outline(g, '#4f3672');
+  blit(p, g);
+}
+
+function drawStarfish(p: Pix): void {
+  const cx = 177, cy = 255, outer = 8, inner = 3.4;
+  const pts: Point[] = [];
+  for (let i = 0; i < 10; i++) { const r = i % 2 === 0 ? outer : inner; const a = -Math.PI / 2 + i * Math.PI / 5; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r * .92]); }
+  const g = makePix(LOGICAL_W, LOGICAL_H);
+  poly(g, pts, '#e79488');
+  line(g, cx - 1, cy - 4, cx - 1, cy - 6, '#f6b7a4', 1); line(g, cx - 4, cy + 1, cx - 6, cy + 2, '#f6b7a4', 1);
+  rect(g, cx - 1, cy, 2, 2, '#f6b7a4'); put(g, cx + 3, cy + 1, '#c9736d'); put(g, cx - 1, cy + 4, '#c9736d'); put(g, cx + 1, cy - 3, '#c9736d');
+  outline(g, '#9c5457');
+  blit(p, g);
+}
+
+function drawStones(p: Pix): void {
+  const stones: readonly [number, number, number, number, string, string][] = [
+    [50, 256, 11, 5, BLUE, BLUE_L], [63, 260, 7, 3, BLUE_M, BLUE], [232, 261, 9, 4, BLUE_M, BLUE_L],
+    [128, 261, 7, 3, BLUE, BLUE_L], [282, 248, 6, 3, BLUE_M, BLUE_L], [150, 265, 5, 2, BLUE, BLUE_L],
+  ];
+  const g = makePix(LOGICAL_W, LOGICAL_H);
+  for (const [x, y, rx, ry, body, light] of stones) {
+    ellipse(g, x, y, rx, ry, body); ellipse(g, x - rx * .2, y - ry * .4, rx * .6, ry * .45, light);
+    ellipse(g, x + rx * .2, y + ry * .45, rx * .75, ry * .45, BLUE_D);
+  }
+  outline(g, '#243654');
+  blit(p, g);
+}
+
+function drawShellBits(p: Pix): void {
+  const bits: readonly [number, number][] = [[86, 258], [118, 250], [146, 249], [204, 248], [214, 262], [268, 252], [74, 246], [196, 262]];
+  for (const [x, y] of bits) { put(p, x, y, '#fff3d6'); put(p, x + 1, y, '#f6c9c0'); put(p, x, y + 1, '#e0b38a'); }
+}
+
+function buildReefPix(): Pix {
+  const p = makePix(LOGICAL_W, LOGICAL_H);
+  drawSand(p);
+  drawBrownRock(p);
+  drawBlueRock(p);
+  drawPinkCorals(p);
+  drawPurpleTubes(p);
+  drawStones(p);
+  drawStarfish(p);
+  drawShellBits(p);
+  return p;
+}
+export function reefPix(): Pix { return buildReefPix(); }
+export function clamPix(frame: number): Pix { return [buildClam(0), buildClam(1)][frame & 1]!; }
+
+/* ------------------------------------------------------------------ *
+ * Clam (animated) & seahorse sprites
+ * ------------------------------------------------------------------ */
+function buildClam(open: number): Pix {
+  const p = makePix(64, 48);
+  // coordinates local; placed at logical (210, 220)
+  const cx = 32, baseY = 36;
+  // lower bowl with a dark under-shadow and pale rim
+  ellipse(p, cx, baseY + 3, 24, 6, PURPLE_DD);
+  ellipse(p, cx, baseY + 1, 24, 7, PURPLE_D);
+  ellipse(p, cx, baseY, 23, 7, '#c698cf');
+  ellipse(p, cx, baseY - 1, 21, 5, '#e3bfe6');
+  // scalloped rim
+  for (let i = 0; i <= 6; i++) { const x = cx - 21 + i * 7; ellipse(p, x, baseY - 5, 4.2, 2.8, i % 2 === 0 ? '#e7c6ea' : '#f5e2f4'); put(p, Math.round(x) - 1, baseY - 7, '#fff6fd'); }
+  // dark mouth interior so the pearl pops
+  ellipse(p, cx, baseY - 5, 18, 5, '#8a5fa6');
+  ellipse(p, cx, baseY - 4, 15, 4, '#684687');
+  // upper lid (flares a little wider when "open")
+  const lidY = baseY - 9 - open;
+  ellipse(p, cx, lidY, 23, 8.4, '#d8b0e0');
+  ellipse(p, cx, lidY - 1, 21.5, 6.6, '#f0d8f1');
+  ellipse(p, cx, lidY - 2, 16, 4.4, '#faf0fa');
+  for (let i = -3; i <= 3; i++) {
+    const ex = cx + i * 6.2, ey = lidY - 7 + Math.abs(i) * 1.1;
+    line(p, cx + i * 2.2, lidY - 2, ex, ey, i % 2 === 0 ? '#d3a8dc' : '#e3c0e8', 1);
+    rect(p, Math.round(ex) - 1, Math.round(ey) - 1, 2, 2, i % 2 === 0 ? '#fff8fe' : '#f4e2f6');
+  }
+  // pearl: warm rim, cream body, bright specular block
+  ellipse(p, cx, baseY - 11, 6.2, 6.2, '#b9946a');
+  ellipse(p, cx, baseY - 11.4, 5.4, 5.4, '#f3e0b6');
+  ellipse(p, cx - .5, baseY - 12.2, 4.2, 4.0, '#fffaf0');
+  rect(p, cx - 3, baseY - 16, 2, 2, '#ffffff');
+  put(p, cx + 2, baseY - 8, '#e6cf9f');
+  outline(p, '#57407a');
+  return p;
+}
+
+const clamPixCache = [buildClam(0), buildClam(1)];
+
+/* ------------------------------------------------------------------ *
+ * Reef compositing to canvas
+ * ------------------------------------------------------------------ */
+function drawSprite(ctx: CanvasRenderingContext2D, sprite: HTMLCanvasElement, x: number, y: number): void {
+  ctx.drawImage(sprite, Math.round(x), Math.round(y));
+}
+
+/** Soft stepped contact shadow under the floating diorama. */
+function paintIslandShadow(ctx: CanvasRenderingContext2D): void {
+  const layers: readonly [number, number, number][] = [[58, 32, 0.07], [48, 24, 0.09], [36, 16, 0.1]];
+  for (const [rx, ry, alpha] of layers) {
+    ctx.fillStyle = `rgba(26,32,54,${alpha})`;
+    for (let y = -ry; y < ry; y += 2) {
+      const span = rx * Math.sqrt(Math.max(0, 1 - ((y + 1) / ry) ** 2));
+      ctx.fillRect(Math.round(160 - span), 263 + y, Math.round(span * 2), 2);
+    }
+  }
+}
+
+const reefCanvasKey = 'reef';
+function reefCanvas(): HTMLCanvasElement { return pixCanvas(reefCanvasKey, buildReefPix); }
+
+/** Static reef, shadow and sand. Drawn before fish. */
+export function paintReefBase(ctx: CanvasRenderingContext2D): void {
+  // faint pixel shadow strip hugging the lower edge of the island
+  for (let y = 262; y < 276; y += 2) {
+    const dx = 134 * Math.sqrt(Math.max(0, 1 - ((y - 266) / 15) ** 2));
+    ctx.fillStyle = 'rgba(26,30,52,.10)';
+    ctx.fillRect(Math.round(160 - dx), y, Math.round(dx * 2), 2);
+  }
+  paintIslandShadow(ctx);
+  drawSprite(ctx, reefCanvas(), 0, 0);
+}
+
+/** Seaweed, clam and seahorse: small stepped pixel motions. */
+export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number): void {
+  // --- seaweed blades on the left, swaying in quantised steps ---
+  const blades: readonly [number, number, number, number, number, string, string, string][] = [
+    [47, 242, 70, 0.4, 4, '#2f6b48', GREEN_D, GREEN],
+    [56, 243, 92, 1.9, 5, GREEN_D, GREEN, GREEN_L],
+    [66, 244, 108, 3.1, 5, GREEN, GREEN_L, GREEN_HI],
+    [75, 243, 84, 4.4, 4, GREEN_D, GREEN, GREEN_L],
+    [83, 242, 66, 5.3, 5, GREEN, GREEN_L, GREEN_HI],
+    [92, 243, 54, 2.6, 4, GREEN_D, GREEN, GREEN_L],
+  ];
+  const swayT = Math.floor(t * 2.4) / 2.4;
+  for (const [bx, by, height, phase, width, dark, mid, light] of blades) {
+    for (let y = 0; y < height; y += 2) {
+      const k = y / height; // 0 rooted, 1 tip
+      const bend = Math.sin(k * 3.1 + phase + swayT * 1.35) * 6.5 * k + Math.sin(swayT * .85 + phase * 1.7) * 2.4 * k;
+      const x = Math.round(bx + bend);
+      const yy = by - height + y;
+      const w = k > .84 ? 2 : k > .5 ? width - 1 : width;
+      ctx.fillStyle = dark; ctx.fillRect(x, yy, w, 2);
+      ctx.fillStyle = mid; ctx.fillRect(x, yy, Math.max(1, w - 1), 1);
+      if (k > .2) { ctx.fillStyle = light; ctx.fillRect(x, yy, 1, 2); }
+      if (y === 0) { ctx.fillStyle = dark; ctx.fillRect(x - 1, yy, w + 1, 2); }
+      if (k > .9) { ctx.fillStyle = GREEN_HI; ctx.fillRect(x, yy, 2, 2); }
+    }
+  }
+  // --- seahorse bobbing near the left reeds ---
+  const seaFrame = Math.floor(t * 2.4) % 2;
+  const bob = Math.floor(t * 1.6) % 2;
+  drawSprite(ctx, spriteCanvas('seahorse', seaFrame), 42, 146 + bob);
+  // --- clam gently breathing ---
+  const clamOpen = Math.floor(t * 1.1) % 2;
+  const clamPix = clamPixCache[clamOpen]!;
+  drawSprite(ctx, pixCanvas(`clam:${clamOpen}`, () => clamPix), 210, 220);
+}
+
+/* ------------------------------------------------------------------ *
+ * Pixel bitmap fonts + clock
+ * ------------------------------------------------------------------ */
+const FONT_BIG: Record<string, readonly string[]> = {
+  '0': ['.###.', '#...#', '#..##', '#.#.#', '##..#', '#...#', '.###.'],
+  '1': ['..#..', '.##..', '..#..', '..#..', '..#..', '..#..', '.###.'],
+  '2': ['.###.', '#...#', '....#', '...#.', '..#..', '.#...', '#####'],
+  '3': ['.###.', '#...#', '....#', '..##.', '....#', '#...#', '.###.'],
+  '4': ['...#.', '..##.', '.#.#.', '#..#.', '#####', '...#.', '...#.'],
+  '5': ['#####', '#....', '####.', '....#', '....#', '#...#', '.###.'],
+  '6': ['..##.', '.#...', '#....', '####.', '#...#', '#...#', '.###.'],
+  '7': ['#####', '....#', '...#.', '..#..', '.#...', '.#...', '.#...'],
+  '8': ['.###.', '#...#', '#...#', '.###.', '#...#', '#...#', '.###.'],
+  '9': ['.###.', '#...#', '#...#', '.####', '....#', '...#.', '.##..'],
+  ':': ['..', '##', '##', '..', '..', '##', '##'],
+};
+const FONT_MINI: Record<string, readonly string[]> = {
+  '0': ['###', '#.#', '#.#', '#.#', '###'], '1': ['.#.', '##.', '.#.', '.#.', '###'],
+  '2': ['###', '..#', '###', '#..', '###'], '3': ['###', '..#', '###', '..#', '###'],
+  '4': ['#.#', '#.#', '###', '..#', '..#'], '5': ['###', '#..', '###', '..#', '###'],
+  '6': ['###', '#..', '###', '#.#', '###'], '7': ['###', '..#', '..#', '..#', '..#'],
+  '8': ['###', '#.#', '###', '#.#', '###'], '9': ['###', '#.#', '###', '..#', '###'],
+  '-': ['...', '...', '###', '...', '...'],
 };
 
-/** Paper-cut limestone. Origin is bottom center; the warp blends edges into the shore. */
-export const stonePainter = (ctx: CanvasRenderingContext2D, w: number, h: number, _t: number): void => {
-  const path = () => { ctx.beginPath(); ctx.moveTo(w * .02, h * .08); ctx.quadraticCurveTo(w * .14, h * .52, w * .28, h * .56); ctx.quadraticCurveTo(w * .37, h * .44, w * .45, h * .66); ctx.quadraticCurveTo(w * .53, h * .51, w * .63, h * .37); ctx.quadraticCurveTo(w * .74, h * .52, w * .82, h * .61); ctx.quadraticCurveTo(w * .94, h * .47, w * .99, h * .16); ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath(); };
-  ctx.save(); const body = ctx.createLinearGradient(0, h * .35, w * .45, h); body.addColorStop(0, '#567c73'); body.addColorStop(.30, '#335e5c'); body.addColorStop(1, '#133837'); ctx.fillStyle = body; path(); ctx.fill();
-  ctx.clip(); ctx.fillStyle = rgba('#173e40', .27); ctx.beginPath(); ctx.moveTo(0, h*.68); ctx.quadraticCurveTo(w*.40, h*.46, w*.68, h*.78); ctx.lineTo(w*.76, h); ctx.lineTo(0,h); ctx.fill();
-  ctx.fillStyle = rgba('#a1c4a0', .15); ctx.beginPath(); ctx.moveTo(w*.26,h*.55); ctx.lineTo(w*.38, h*.44); ctx.lineTo(w*.47,h*.64); ctx.lineTo(w*.37, h*.65); ctx.lineTo(w*.31,h*.61); ctx.fill();
-  ctx.strokeStyle = rgba('#afceb0', .16); ctx.lineWidth = 1.2; for(let x=0;x<12;x++) { ctx.beginPath(); ctx.moveTo(w*(.09+x*.072),h*(.66+x%3*.047)); ctx.lineTo(w*(.10+x*.071),h*(.72+x%3*.045)); ctx.stroke(); }
-  ctx.restore();
-};
-export const frondPainter = (ctx: CanvasRenderingContext2D, w: number, h: number, t: number): void => {
-  ctx.save(); ctx.translate(w/2,h); ctx.lineCap = 'round';
-  for(let i=0;i<5;i++) { const sway=Math.sin(t*.34+i*.83)*w*.046; const l=i===2?h*.98:h*(.69-i%3*.107); const x=i===2?0:(i-2)*w*.14; ctx.strokeStyle=i%2 ? '#50957e' : '#377a69'; ctx.lineWidth=Math.max(1.3, w*.014); ctx.beginPath(); ctx.moveTo(x,h); ctx.quadraticCurveTo(x+sway*.53,-l*.58,x+sway,-l); ctx.stroke();
-    for(let j=1;j<6;j++) {const y=-l*j/6; const pos=x+sway*(j/6)**1.6; const len=w*(.10+Math.sin(j/6*Math.PI)*.085)*(1-i%3*.08); ctx.strokeStyle=i%2?'#64a48b':'#478572'; ctx.lineWidth=Math.max(.8,w*.008); ctx.beginPath(); ctx.moveTo(pos,y); ctx.quadraticCurveTo(pos+len*.55,y-len*.34,pos+len,y-len*.56); ctx.stroke(); ctx.beginPath();ctx.moveTo(pos,y);ctx.quadraticCurveTo(pos-len*.52,y-len*.42,pos-len*.80,y-len*.69);ctx.stroke(); }
-  } ctx.restore();
-};
-export const rippleMake = (ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, alpha: number): void => { ctx.save(); ctx.strokeStyle = `rgba(191,231,215,${alpha*.74})`; ctx.lineWidth=1.1; ctx.beginPath(); ctx.ellipse(x,y,radius*1.55,radius*.42,0,0,Math.PI*2);ctx.stroke();ctx.restore(); };
+function fontWidth(text: string, font: Record<string, readonly string[]>, scale: number, gap: number): number {
+  let w = 0; for (const ch of text) { const glyph = font[ch] ?? FONT_BIG['0']!; w += glyph[0]!.length * scale + gap; }
+  return w - gap;
+}
+function drawBitmapText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, font: Record<string, readonly string[]>, scale: number, gap: number, color: string, shadow: string, shadowOff = 1): void {
+  let cursor = x;
+  for (const ch of text) {
+    const glyph = font[ch] ?? font['0']!;
+    const gw = glyph[0]!.length;
+    for (let gy = 0; gy < glyph.length; gy++) {
+      const row = glyph[gy]!;
+      for (let gx = 0; gx < gw; gx++) {
+        if (row[gx] !== '#') continue;
+        ctx.fillStyle = shadow;
+        ctx.fillRect(cursor + gx * scale + shadowOff, y + gy * scale + shadowOff, scale, scale);
+      }
+    }
+    cursor += gw * scale + gap;
+  }
+  cursor = x;
+  for (const ch of text) {
+    const glyph = font[ch] ?? font['0']!;
+    const gw = glyph[0]!.length;
+    for (let gy = 0; gy < glyph.length; gy++) {
+      const row = glyph[gy]!;
+      for (let gx = 0; gx < gw; gx++) {
+        if (row[gx] !== '#') continue;
+        ctx.fillStyle = color;
+        ctx.fillRect(cursor + gx * scale, y + gy * scale, scale, scale);
+      }
+    }
+    cursor += gw * scale + gap;
+  }
+}
+
+function pad2(n: number): string { return n < 10 ? `0${n}` : String(n); }
+
+/** Top-centre pixel clock + date, drawn over the transparent sky area. */
+export function paintClock(ctx: CanvasRenderingContext2D, now: Date, night: number): void {
+  const time = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+  const date = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const tScale = 3, tGap = 3;
+  const tW = fontWidth(time, FONT_BIG, tScale, tGap);
+  drawBitmapText(ctx, time, Math.round((LOGICAL_W - tW) / 2), 12, FONT_BIG, tScale, tGap,
+    night > .5 ? '#f0a9c8' : '#f7a1b5', night > .5 ? '#241a44' : '#4a2138', 1);
+  const dScale = 2, dGap = 2;
+  const dW = fontWidth(date, FONT_MINI, dScale, dGap);
+  drawBitmapText(ctx, date, Math.round((LOGICAL_W - dW) / 2), 41, FONT_MINI, dScale, dGap,
+    night > .5 ? '#8fd0d0' : '#a2e5c8', night > .5 ? '#0e2b40' : '#15423c', 1);
+}
+
+/* ------------------------------------------------------------------ *
+ * Weather particles & night lights
+ * ------------------------------------------------------------------ */
+export function paintWeather(ctx: CanvasRenderingContext2D, kind: string, t: number, night: number): void {
+  if (!kind || kind === 'clear') return;
+  if (kind === 'rain' || kind === 'storm') {
+    const count = kind === 'storm' ? 72 : 44, speed = kind === 'storm' ? 250 : 175;
+    ctx.fillStyle = night > .5 ? 'rgba(150,196,230,.45)' : 'rgba(190,232,244,.55)';
+    for (let i = 0; i < count; i++) {
+      const x = Math.round(((i * 53 + t * speed * .34) % 360) - 20);
+      const y = Math.round(((i * 97 + t * (speed + (i % 3) * 35)) % 330) - 25);
+      ctx.fillRect(x, y, 1, i % 4 === 0 ? 3 : 4); ctx.fillRect(x - 1, y + 2, 1, 2);
+    }
+    if (kind === 'storm' && (t % 4.6) < .09) {
+      ctx.save(); ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = 'rgba(224,244,255,.30)'; ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H); ctx.restore();
+    }
+  } else if (kind === 'snow') {
+    ctx.fillStyle = 'rgba(244,250,255,.88)';
+    for (let i = 0; i < 38; i++) {
+      const x = Math.round(((i * 71 + Math.sin(t * .8 + i) * 14 + t * 8) % 350) - 15);
+      const y = Math.round(((i * 43 + t * (26 + (i % 4) * 9)) % 310) - 15);
+      const s = i % 5 === 0 ? 2 : 1;
+      ctx.fillRect(x, y, s, s);
+    }
+  } else if (kind === 'fog') {
+    for (let b = 0; b < 4; b++) {
+      ctx.fillStyle = `rgba(214,238,235,${night > .5 ? .06 : .09})`;
+      const y = 86 + b * 46 + Math.round(Math.sin(t * .3 + b) * 4);
+      for (let x = -30 + ((b * 40 + t * (5 + b * 2)) % 40); x < LOGICAL_W; x += 2) ctx.fillRect(x, y, 2, 3);
+      ctx.fillStyle = 'rgba(232,248,244,.08)';
+      for (let x = 20 + b * 30; x < LOGICAL_W - 20; x += 6) ctx.fillRect(Math.round(x + Math.sin(t * .5 + b + x * .05) * 6), y + 1, 3, 1);
+    }
+  } else if (kind === 'wind') {
+    ctx.fillStyle = night > .5 ? 'rgba(190,214,232,.28)' : 'rgba(226,244,236,.42)';
+    for (let i = 0; i < 18; i++) {
+      const x = Math.round(((i * 83 + t * (110 + (i % 3) * 40)) % 380) - 30);
+      const y = Math.round((i * 47 + Math.sin(t * 1.1 + i) * 10) % 210 + 30);
+      ctx.fillRect(x, y, 4 + (i % 3) * 2, 1); ctx.fillRect(x - 2, y + 1, 3, 1);
+    }
+  }
+}
+
+/** Warm firefly-like pixels that only appear at night. */
+export function paintNightLights(ctx: CanvasRenderingContext2D, t: number, night: number): void {
+  if (night < .2) return;
+  const spots: readonly [number, number, number][] = [[62, 132, 0.2], [96, 108, 1.7], [214, 118, 3.1], [246, 156, 4.4], [286, 206, 2.2], [132, 168, 5.2], [36, 196, .9]];
+  for (const [x, y, phase] of spots) {
+    const pulse = Math.sin(t * 1.6 + phase) * .5 + .5;
+    if (pulse < .35) continue;
+    ctx.fillStyle = `rgba(255,224,140,${(0.35 + pulse * .5) * night})`;
+    ctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = `rgba(255,214,120,${0.22 * night})`;
+    ctx.fillRect(x - 1, y, 1, 2); ctx.fillRect(x + 2, y, 1, 2); ctx.fillRect(x, y - 1, 2, 1); ctx.fillRect(x, y + 2, 2, 1);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Misc helpers used by the tank/pond painters
+ * ------------------------------------------------------------------ */
+export function drawPellet(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  const px = Math.round(x - 2), py = Math.round(y - 2);
+  ctx.fillStyle = '#6b3d18'; ctx.fillRect(px + 1, py, 3, 4); ctx.fillRect(px, py + 1, 5, 2);
+  ctx.fillStyle = '#e8a24a'; ctx.fillRect(px + 1, py + 1, 3, 2);
+  ctx.fillStyle = '#ffd27a'; ctx.fillRect(px + 1, py + 1, 2, 1);
+}
+export function drawBubble(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, alpha: number): void {
+  ctx.fillStyle = `rgba(214,244,255,${alpha})`;
+  const ix = Math.round(x), iy = Math.round(y);
+  if (r >= 2) {
+    ctx.fillRect(ix - 1, iy - 2, 2, 1); ctx.fillRect(ix - 1, iy + 1, 2, 1);
+    ctx.fillRect(ix - 2, iy - 1, 1, 2); ctx.fillRect(ix + 1, iy - 1, 1, 2);
+    ctx.fillStyle = `rgba(255,255,255,${alpha * .85})`; ctx.fillRect(ix - 1, iy - 1, 1, 1);
+  } else {
+    ctx.fillRect(ix, iy, 1, 1);
+  }
+}
+export function drawRipple(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, alpha: number): void {
+  if (radius < 2) { ctx.fillStyle = `rgba(226,248,244,${alpha})`; ctx.fillRect(Math.round(x), Math.round(y), 2, 2); return; }
+  ctx.fillStyle = `rgba(226,248,244,${alpha})`;
+  const cx = Math.round(x), cy = Math.round(y), rx = Math.round(radius), ry = Math.max(1, Math.round(radius * .38));
+  for (let i = 0; i < 24; i++) {
+    const a = i / 24 * Math.PI * 2; const px = Math.round(cx + Math.cos(a) * rx), py = Math.round(cy + Math.sin(a) * ry);
+    ctx.fillRect(px, py, 1, 1);
+  }
+}

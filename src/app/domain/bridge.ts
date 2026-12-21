@@ -3,20 +3,35 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, getAllWindows } from '@tauri-apps/api/window';
 import { load } from '@tauri-apps/plugin-store';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { Environment, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { ClipboardEntry, ClipboardState, DbStats, Environment, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
 import { blankSnapshot } from './tide';
-import type { Layer, LayerState } from './model';
+import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
 export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, memoryPercent: 46,
   diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
-  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5 };
-/** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`. */
-export const TANK_SCALE_DEFAULT = 0.5, TANK_SCALE_MIN = 0.45, TANK_SCALE_MAX = 1;
+  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5,
+  tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
+type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
+/** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
+ *  Legacy `dragon: false` migrates into a selection without the dragon species; the default includes it. */
+function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
+  const merged = { ...defaultSettings, ...(raw ?? {}) } as Settings & { tankTheme?: unknown; dragon?: unknown };
+  const residents = raw && raw.tankResidents !== undefined
+    ? clampResidentSelection(raw.tankResidents)
+    : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
+  const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
+  return { ...(rest as Settings), tankScale: clampTankScale(merged.tankScale), tankResidents: residents };
+}
+/** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
+ * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
+ * and 1 (640×560); in-between persisted values snap to the nearest preset. */
+export const TANK_SCALE_DEFAULT = 0.5, TANK_SCALE_MIN = 0.5, TANK_SCALE_MAX = 1;
 export function clampTankScale(scale: number): number {
-  return Number.isFinite(scale) ? Math.min(TANK_SCALE_MAX, Math.max(TANK_SCALE_MIN, scale)) : TANK_SCALE_DEFAULT;
+  if (!Number.isFinite(scale)) return TANK_SCALE_DEFAULT;
+  return scale >= 0.75 ? TANK_SCALE_MAX : TANK_SCALE_MIN;
 }
 const mockFiles: ShelvedFile[] = [
   { id: 101, name: '周末茶会 · 灵感图.png', category: 'image', size: 3180000, origin: 'single', needsPermission: true },
@@ -43,17 +58,103 @@ export async function getSnapshot(): Promise<Snapshot> {
 export async function getEnvironment(): Promise<Environment> {
   return isTauri() ? invoke<Environment>('environment') : { weather: 'clear', hint: null, updatedAt: '' };
 }
+let mockMetricsCleared = false;
+/** Browser preview only: a deterministic rolling curve so the chart and labels can be checked. */
+export function mockMetricHistory(count = 48): MetricPoint[] {
+  if (mockMetricsCleared) return [];
+  const now = Date.now();
+  return Array.from({ length: count }, (_, index) => {
+    const phase = (index + (now / 5000)) * .21;
+    return {
+      sampledAt: new Date(now - (count - 1 - index) * 5000).toISOString(),
+      cpuPercent: Math.round((24 + Math.sin(phase) * 14 + Math.sin(phase * 2.7) * 6) * 10) / 10,
+      memoryPercent: Math.round((44 + Math.sin(phase * .6 + 1) * 7) * 10) / 10,
+      diskFreePercent: 38,
+    };
+  });
+}
+export async function getMetricsHistory(limit = 120): Promise<MetricPoint[]> {
+  return isTauri() ? invoke<MetricPoint[]>('metrics_history', { limit }) : mockMetricHistory().slice(-limit);
+}
+export async function clearMetricsHistory(): Promise<number> {
+  if (isTauri()) return invoke<number>('metrics_clear_history');
+  const previous = mockMetricsCleared ? 0 : mockMetricHistory().length;
+  mockMetricsCleared = true;
+  return previous;
+}
+export async function getStorageStats(): Promise<DbStats> {
+  return isTauri() ? invoke<DbStats>('storage_stats') : { dbBytes: 48128, metricsRows: mockMetricHistory().length, clipboardRows: mockClipboard.length, shelfRows: mockFiles.length };
+}
+/** Best-effort memory tidy; the native side reports measured values, never a promise. */
+export async function relieveMemory(): Promise<MemoryRelief> {
+  if (isTauri()) return invoke<MemoryRelief>('relieve_memory');
+  await new Promise(resolve => setTimeout(resolve, 160));
+  return { beforeAvailableBytes: 2684354560, afterAvailableBytes: 2919235584, releasedBytes: 234881024, processReleasedBytes: 4194304, purge: 'permission-denied' };
+}
+let mockClipboard: ClipboardEntry[] = [
+  { id: 3, preview: '潮汐窗 · 周五交付清单：系统状态曲线、剪贴板历史与文件中转。', byteLen: 93, createdAt: '2026-12-21T11:42:00Z' },
+  { id: 2, preview: 'https://open-meteo.com/en/docs', byteLen: 31, createdAt: '2026-12-21T10:18:00Z' },
+  { id: 1, preview: 'git status --short && npm run check', byteLen: 36, createdAt: '2026-12-21T09:05:00Z' },
+];
+let mockClipboardPaused = false;
+function mockClipboardState(): ClipboardState { return { paused: mockClipboardPaused, count: mockClipboard.length, watching: true }; }
+export async function getClipboardState(): Promise<ClipboardState> {
+  return isTauri() ? invoke<ClipboardState>('clipboard_state') : mockClipboardState();
+}
+export async function getClipboardHistory(limit = 100): Promise<ClipboardEntry[]> {
+  return isTauri() ? invoke<ClipboardEntry[]>('clipboard_history', { limit }) : mockClipboard.slice(0, limit).map(row => ({ ...row }));
+}
+export async function copyClipboardEntry(id: number): Promise<void> {
+  if (isTauri()) { await invoke('clipboard_copy', { id }); return; }
+  const entry = mockClipboard.find(row => row.id === id);
+  if (!entry) throw new Error('这条剪贴板记录已不存在');
+  try { await navigator.clipboard?.writeText(entry.preview); } catch { /* preview only; clipboard permission may be denied */ }
+}
+export async function deleteClipboardEntry(id: number): Promise<boolean> {
+  if (isTauri()) return invoke<boolean>('clipboard_delete', { id });
+  const before = mockClipboard.length; mockClipboard = mockClipboard.filter(row => row.id !== id); return mockClipboard.length !== before;
+}
+export async function clearClipboardHistory(): Promise<number> {
+  if (isTauri()) return invoke<number>('clipboard_clear_history');
+  const count = mockClipboard.length; mockClipboard = []; return count;
+}
+export async function clearSystemClipboard(): Promise<void> {
+  if (isTauri()) { await invoke('clipboard_clear_system'); return; }
+}
+export async function setClipboardPaused(paused: boolean): Promise<ClipboardState> {
+  if (isTauri()) return invoke<ClipboardState>('clipboard_set_paused', { paused });
+  mockClipboardPaused = paused; return mockClipboardState();
+}
+export async function onClipboardHistory(callback: (rows: ClipboardEntry[]) => void): Promise<UnlistenFn> {
+  return isTauri() ? listen<ClipboardEntry[]>('clipboard-history', event => callback(event.payload)) : async () => {};
+}
 export async function saveSettings(settings: Settings): Promise<void> {
-  if (isTauri()) { const store = await load('aquarium.json', { autoSave: false }); await store.set('settings', settings); await store.save(); }
-  try { localStorage.setItem('lantern-tide-settings', JSON.stringify(settings)); } catch { /* storage denied in private browsing */ }
+  const next = normalizeSettings(settings);
+  if (isTauri()) {
+    const store = await load('aquarium.json', { autoSave: false });
+    await store.set('settings', next); await store.save();
+    // Let any open tank window swap its residents immediately.
+    try { await invoke('notify_settings', { settings: next }); } catch (e) { reportUiIssue('settings', e); }
+  }
+  try { localStorage.setItem('lantern-tide-settings', JSON.stringify(next)); } catch { /* storage denied in private browsing */ }
 }
 export async function readSettings(): Promise<Settings> {
   if (isTauri()) {
-    try { const store = await load('aquarium.json', { autoSave: false }); return { ...defaultSettings, ...(await store.get<Partial<Settings>>('settings') ?? {}) }; }
+    try { const store = await load('aquarium.json', { autoSave: false }); return normalizeSettings(await store.get<LegacySettings>('settings')); }
     catch { return { ...defaultSettings }; }
   }
-  try { return { ...defaultSettings, ...JSON.parse(localStorage.getItem('lantern-tide-settings') ?? '{}') as Partial<Settings> }; }
+  try { return normalizeSettings(JSON.parse(localStorage.getItem('lantern-tide-settings') ?? '{}') as LegacySettings); }
   catch { return { ...defaultSettings }; }
+}
+/** Live preference changes: native settings broadcast an event; browser previews share localStorage. */
+export async function onSettingsChanged(callback: (settings: Partial<Settings>) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<Partial<Settings>>('settings-changed', event => callback(event.payload));
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== 'lantern-tide-settings' || !event.newValue) return;
+    try { callback(JSON.parse(event.newValue) as Partial<Settings>); } catch { /* ignore malformed payloads */ }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
 }
 export async function onSnapshot(callback: (s: Snapshot) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<Snapshot>('snapshot', event => callback(event.payload)) : async () => {};
@@ -63,6 +164,11 @@ export async function onShelf(callback: (s: ShelvedFile[]) => void): Promise<Unl
 }
 export async function onProgress(callback: (p: TransferProgress) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<TransferProgress>('porter-progress', event => callback(event.payload)) : async () => {};
+}
+/** "files" when the system pasteboard currently holds file URLs, "other" otherwise. */
+export async function clipboardKind(): Promise<'files' | 'other'> {
+  if (!isTauri()) return 'other';
+  return invoke<'files' | 'other'>('clipboard_kind');
 }
 export async function sampleNow(): Promise<void> {
   if (isTauri()) { await invoke('sample_now'); return; }

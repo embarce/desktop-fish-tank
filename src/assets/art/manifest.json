@@ -1,28 +1,115 @@
 {
-  "pack": "studio.lanterntide.vendor-spec",
+  "pack": "studio.lanterntide.pixel-v2",
   "role": "vendor",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "assets": [
-    { "id": "shadow-silhouette", "file": "assets/art/decoration/shadow-silhouette.webp", "role": "decoration", "frames": 1 },
-    { "id": "glass-dome", "file": "assets/art/decoration/glass-dome.webp", "role": "decoration", "frames": 1 },
-    { "id": "tank-mask", "file": "assets/art/ui/tank-mask.webp", "role": "ui", "frames": 1 },
-    { "id": "weather-sky", "file": "assets/art/weather/weather-sky.webp", "role": "weather", "frames": 1 },
-    { "id": "horizon-back", "file": "assets/art/scenery/horizon-back.webp", "role": "scenery", "frames": 1 },
-    { "id": "horizon-mid", "file": "assets/art/scenery/horizon-mid.webp", "role": "scenery", "frames": 1 },
-    { "id": "moss-cave", "file": "assets/art/scenery/moss-cave.webp", "role": "scenery", "frames": 1 },
-    { "id": "reeds-left", "file": "assets/art/scenery/reeds-left.webp", "role": "scenery", "frames": 1 },
-    { "id": "reeds-right", "file": "assets/art/scenery/reeds-right.webp", "role": "scenery", "frames": 1 },
-    { "id": "moss-cave-blank", "file": "assets/art/scenery/moss-cave-blank.webp", "role": "scenery", "frames": 1 },
-    { "id": "sea-floor", "file": "assets/art/scenery/sea-floor.webp", "role": "scenery", "frames": 1 },
-    { "id": "stone-a", "file": "assets/art/scenery/stone-a.webp", "role": "scenery", "frames": 1 },
-    { "id": "frond-a", "file": "assets/art/scenery/frond-a.webp", "role": "scenery", "frames": 1 },
-    { "id": "seed-pellet", "file": "assets/art/food/seed-pellet.webp", "role": "food", "frames": 1 },
-    { "id": "cardinal-fish", "file": "assets/art/fish/cardinal-fish.webp", "role": "fish", "frames": 6, "loopStart": 2 },
-    { "id": "ripple-fish", "file": "assets/art/fish/ripple-fish.webp", "role": "fish", "frames": 6, "loopStart": 2 },
-    { "id": "moss-fish", "file": "assets/art/fish/moss-fish.webp", "role": "fish", "frames": 6, "loopStart": 2 },
-    { "id": "mood-calm", "file": "assets/art/life/mood-calm.webp", "role": "life", "frames": 6 },
-    { "id": "mood-busy", "file": "assets/art/life/mood-busy.webp", "role": "life", "frames": 6 },
-    { "id": "mood-surge", "file": "assets/art/life/mood-surge.webp", "role": "life", "frames": 6 },
-    { "id": "app-icon", "file": "assets/art/ui/app-icon.webp", "role": "ui", "frames": 1 }
+    {
+      "id": "reef-base",
+      "file": "assets/art/scenery/reef-base.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "clam",
+      "file": "assets/art/scenery/clam.webp",
+      "role": "scenery",
+      "frames": 2
+    },
+    {
+      "id": "seahorse",
+      "file": "assets/art/life/seahorse.webp",
+      "role": "life",
+      "frames": 2
+    },
+    {
+      "id": "fish-clown",
+      "file": "assets/art/fish/fish-clown.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-tangblue",
+      "file": "assets/art/fish/fish-tangblue.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-tangyellow",
+      "file": "assets/art/fish/fish-tangyellow.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-puffer",
+      "file": "assets/art/fish/fish-puffer.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-angel",
+      "file": "assets/art/fish/fish-angel.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "dragon",
+      "file": "assets/art/life/dragon.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "turtle-green",
+      "file": "assets/art/life/turtle-green.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "turtle-amber",
+      "file": "assets/art/life/turtle-amber.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "octo-coral",
+      "file": "assets/art/life/octo-coral.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "octo-violet",
+      "file": "assets/art/life/octo-violet.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "octo-jade",
+      "file": "assets/art/life/octo-jade.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "swimmer-blue",
+      "file": "assets/art/life/swimmer-blue.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "swimmer-sun",
+      "file": "assets/art/life/swimmer-sun.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "swimmer-rose",
+      "file": "assets/art/life/swimmer-rose.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "food-pellet",
+      "file": "assets/art/food/food-pellet.webp",
+      "role": "food",
+      "frames": 1
+    }
   ]
 }

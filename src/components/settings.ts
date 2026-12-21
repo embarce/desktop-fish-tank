@@ -1,6 +1,9 @@
-import type { Settings } from '../app/domain/model';
+import { clampResidentSelection, MAX_MIXED_SPECIES, residentRoster, SPECIES_GROUPS, type ClipboardEntry, type ClipboardState, type MemoryRelief, type MetricPoint, type ResidentSelection, type ResidentSpecies, type Settings } from '../app/domain/model';
 import * as bridge from '../app/domain/bridge';
-import { el } from '../app/lib/dom';
+import { describeResidentSelection, SPECIES_LABELS, creatureDesign, creaturePix } from '../app/theme/art';
+import { emblemSvg } from '../app/theme/logo';
+import { el, ICON } from '../app/lib/dom';
+import { clipTime, describeRelief, formatBytes, percentText, sparklinePath } from '../app/domain/status';
 
 const copy = {
   sound: ['细小的水声', '喂食时的一粒气泡，和一点轻轻的水流。', '仅在开启后播放，默认静音。'],
@@ -11,17 +14,43 @@ const copy = {
   wear: ['窗外穿过的天气', '下雨或有风的时候，水面也换一种呼吸。', '仅作用于视觉，不同步系统位置。'],
 } as const;
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** Crisp 2× strip of creature sprites for the species picker (no smoothing). */
+function spriteStrip(kinds: readonly ResidentSpecies[], scale = 2, frame = 2): HTMLCanvasElement {
+  const pixes = kinds.map(kind => creaturePix(kind, frame));
+  const gap = 1;
+  const w = pixes.reduce((sum, pix) => sum + pix.w, 0) + gap * (pixes.length - 1);
+  const h = Math.max(...pixes.map(pix => pix.h));
+  const canvas = document.createElement('canvas');
+  canvas.width = w * scale; canvas.height = h * scale;
+  canvas.setAttribute('aria-hidden', 'true');
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+  let x = 0;
+  for (const pix of pixes) {
+    const tmp = document.createElement('canvas'); tmp.width = pix.w; tmp.height = pix.h;
+    const tctx = tmp.getContext('2d')!;
+    const image = tctx.createImageData(pix.w, pix.h); image.data.set(pix.data); tctx.putImageData(image, 0, 0);
+    ctx.drawImage(tmp, x * scale, (h - pix.h) * scale, pix.w * scale, pix.h * scale);
+    x += pix.w + gap;
+  }
+  return canvas;
+}
+
 export async function mountSettings(root: HTMLElement): Promise<void> {
   document.documentElement.dataset['view'] = 'settings';
   root.innerHTML = '<style>' + css + '</style>';
   let settings = await bridge.readSettings();
+  document.documentElement.dataset['residents'] = settings.tankResidents.mode;
+  document.documentElement.dataset['species'] = settings.tankResidents.species.join(',');
   const env = await bridge.getEnvironment();
   const titlebar = el('header', { class: 'set-titlebar' });
-  const mark = el('span', { class: 'set-mark' }, ['潮']);
+  const mark = el('span', { class: 'set-mark', 'aria-hidden': 'true' }); mark.innerHTML = emblemSvg(48);
   titlebar.append(el('div', { class: 'set-lockup' }, [mark, el('div', {}, [el('span', { class: 'eyebrow' }, ['LANTERN TIDE  /  YOUR LITTLE TIDE']), el('strong', {}, ['日常与设置'])])]), el('span', { class: 'layers' }));
-  const close = el('button', { class: 'set-x', type: 'button', 'aria-label': '保存在本次变更并关闭设置' }, ['×']); close.addEventListener('click', () => void bridge.windowAction('close')); titlebar.append(close);
+  const close = el('button', { class: 'set-x', type: 'button', 'aria-label': '保存在本次变更并关闭设置' }); close.innerHTML = ICON('close'); close.title = '关闭设置'; close.addEventListener('click', () => void bridge.windowAction('close')); titlebar.append(close);
   const content = el('div', { class: 'set-body' });
-  const intro = el('section', { class: 'set-intro' }, [el('span', { class: 'intro-index' }, ['01  /  呼吸之间']), el('h1', {}, ['给小鱼留一个位置，', el('br'), '也给自己的注意力留一点。']), el('p', {}, ['一片放在窗角的桌面水域。先照看几条小鱼，再看窗外今天的样子。'])]);
+  const intro = el('section', { class: 'set-intro' }, [el('span', { class: 'intro-index' }, [el('b', {}, ['01']), ' / 呼吸之间']), el('h1', {}, ['给水里的伙伴留个位置，', el('br'), '也给自己的注意力留一点。']), el('p', {}, ['一片放在窗角的桌面水域。养一条鱼，或养一小群同种、混养的伙伴，也可以请守护龙「阿曜」加入，然后看看窗外今天的样子。'])]);
   content.append(intro);
   const saveState = el('span', { class: 'save-state', role: 'status' }, ['偏好只保存在这台电脑。']);
   const commit = (change?: () => void) => { change?.(); saveState.textContent = '已记下，下一次打开时仍在这里。'; void bridge.saveSettings(settings); };
@@ -33,8 +62,8 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const rowGroup = el('div', { class: 'set-card' });
   rowGroup.append(switchFor(copy.sound[0], 'sound', copy.sound[1]), switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]));
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['水声与动作']), el('span', { class: 'kicker-count' }, ['AQUARIUM'])]), rowGroup]));
-  // Size is a radio group rather than a switch: three real presets, applied at once.
-  const sizes: readonly (readonly [string, number])[] = [['桌宠', 0.5], ['小窗', 0.7], ['标准', 1]];
+  // Size is a radio group rather than a switch: two integer-pixel presets, applied at once.
+  const sizes: readonly (readonly [string, number])[] = [['桌宠', 0.5], ['标准', 1]];
   const sizeChoices = el('div', { class: 'size-choices', role: 'radiogroup', 'aria-label': '鱼缸大小' });
   for (const [label, value] of sizes) {
     const input = el('input', { type: 'radio', name: 'tank-scale', value: String(value), checked: Math.abs(settings.tankScale - value) < .01 });
@@ -48,6 +77,107 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const sizeCard = el('div', { class: 'set-card' }, [el('div', { class: 'set-line' }, [
     el('div', {}, [el('span', { class: 'set-label' }, ['放在桌角的大小']), el('small', {}, ['桌宠最省地方；标准是完整的一扇窗。'])]), sizeChoices])]);
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['鱼缸大小']), el('span', { class: 'kicker-count' }, ['SIZE'])]), sizeCard]));
+  // ---- Residents: one resident or a school (single species or mixed); the guardian dragon 阿曜 is an optional species ----
+  const residentsCard = el('div', { class: 'residents-card' });
+  const modeInputs: HTMLInputElement[] = [];
+  const modeChoices = el('div', { class: 'size-choices', role: 'radiogroup', 'aria-label': '养几条' });
+  for (const [mode, label] of [['single', '单条'], ['school', '多条']] as const) {
+    const input = el('input', { type: 'radio', name: 'resident-mode', value: mode, 'aria-label': label });
+    input.checked = settings.tankResidents.mode === mode;
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      const cur = settings.tankResidents;
+      applyResidentSelection({ mode, species: mode === 'single' ? [cur.species[0] ?? 'clown'] : cur.species });
+    });
+    modeInputs.push(input);
+    modeChoices.append(el('label', { class: 'size-choice' }, [input, el('span', {}, [label])]));
+  }
+  const previewArt = el('span', { class: 'preview-art', 'aria-hidden': 'true' });
+  const previewTitle = el('strong', { class: 'preview-title' });
+  const previewNote = el('small', { class: 'preview-note' });
+  residentsCard.append(
+    el('div', { class: 'resident-mode-row' }, [
+      el('div', {}, [el('span', { class: 'set-label' }, ['养几条']), el('small', {}, [`单条只留一位居民；多条可以只养一种，也可以混养（最多 ${MAX_MIXED_SPECIES} 种，含守护龙）。`])]),
+      modeChoices,
+    ]),
+  );
+  const speciesChips: { kind: ResidentSpecies; input: HTMLInputElement }[] = [];
+  for (const group of SPECIES_GROUPS) {
+    const chips = el('div', { class: 'species-chips' });
+    for (const kind of group.species) {
+      const design = creatureDesign(kind);
+      const label = SPECIES_LABELS[kind];
+      const input = el('input', { type: 'radio', name: 'resident-species', value: kind, 'aria-label': `${label} · ${design.name}` });
+      input.addEventListener('change', () => {
+        const cur = settings.tankResidents;
+        if (cur.mode === 'single') {
+          if (input.checked) applyResidentSelection({ mode: 'single', species: [kind] });
+          return;
+        }
+        if (input.checked) {
+          if (!cur.species.includes(kind) && cur.species.length >= MAX_MIXED_SPECIES) {
+            input.checked = false;
+            previewNote.textContent = `最多混养 ${MAX_MIXED_SPECIES} 种；先取消一种再添加。`;
+            return;
+          }
+          applyResidentSelection({ mode: 'school', species: [...cur.species, kind] });
+        } else {
+          if (cur.species.length <= 1) {
+            input.checked = true;
+            previewNote.textContent = '至少留一种居民在缸里。';
+            return;
+          }
+          applyResidentSelection({ mode: 'school', species: cur.species.filter(k => k !== kind) });
+        }
+      });
+      speciesChips.push({ kind, input });
+      chips.append(el('label', { class: 'species-chip' }, [
+        input,
+        el('span', { class: 'chip-art', 'aria-hidden': 'true' }, [spriteStrip([kind], 2, 2)]),
+        el('span', { class: 'chip-copy' }, [el('strong', {}, [label]), el('small', {}, [design.name])]),
+      ]));
+    }
+    residentsCard.append(el('div', { class: 'species-group', role: 'group', 'aria-label': group.label }, [
+      el('span', { class: 'species-group-label' }, [group.label, el('em', {}, [group.caption])]),
+      chips,
+    ]));
+  }
+  residentsCard.append(el('div', { class: 'resident-preview', role: 'status' }, [previewArt, el('div', { class: 'resident-preview-copy' }, [previewTitle, previewNote])]));
+  const syncResidentPicker = (): void => {
+    const sel = settings.tankResidents;
+    for (const input of modeInputs) input.checked = input.value === sel.mode;
+    for (const { kind, input } of speciesChips) {
+      input.type = sel.mode === 'single' ? 'radio' : 'checkbox';
+      input.name = sel.mode === 'single' ? 'resident-single' : 'resident-school';
+      input.checked = sel.species.includes(kind);
+    }
+    document.documentElement.dataset['residents'] = sel.mode;
+    document.documentElement.dataset['species'] = sel.species.join(',');
+    previewArt.replaceChildren(spriteStrip(sel.species, 2, 2));
+    previewTitle.textContent = describeResidentSelection(sel);
+    const roster = residentRoster(sel);
+    const dragonOnly = sel.species.length === 1 && sel.species[0] === 'dragon';
+    previewNote.textContent = sel.mode === 'single'
+      ? dragonOnly
+        ? '只养守护龙「阿曜」一位，它会独自在缸里巡游、等开饭；也可以改选其它物种。'
+        : '只养这一位居民，它会独自在缸里巡游、等开饭；想请龙可以改选守护龙。'
+      : dragonOnly
+        ? '只养守护龙「阿曜」一位（龙只有一位）；继续勾选其它物种就会变成混养。'
+        : sel.species.length === 1
+          ? `单鱼种 · ${roster.length} 条同种小伙伴；继续勾选其它物种就会变成混合鱼种。`
+          : `混合鱼种 · 已选 ${sel.species.length} 种，共 ${roster.length} 条；最多混养 ${MAX_MIXED_SPECIES} 种（含守护龙）。`;
+  };
+  const applyResidentSelection = (next: ResidentSelection): void => {
+    settings = { ...settings, tankResidents: clampResidentSelection(next) };
+    syncResidentPicker();
+    commit();
+  };
+  syncResidentPicker();
+  content.append(el('section', { class: 'set-section species-section' }, [
+    el('div', { class: 'set-kicker' }, [el('span', {}, ['缸里的居民']), el('span', { class: 'kicker-count' }, ['RESIDENTS'])]),
+    residentsCard,
+    el('p', { class: 'micro' }, ['单条与多条会立刻重建缸里的居民，喂食、点水和夜间作息照常。守护龙「阿曜」也在物种列表里按需勾选，最多只养一位。']),
+  ]));
   const future = el('div', { class: 'future-card' });
   for (const key of ['contextHint', 'keepAwake', 'autoStart'] as const) {
     const check = el('input', { type: 'checkbox', role: 'switch', checked: settings[key], disabled: true, 'aria-label': copy[key][0] + '（即将开放）' });
@@ -59,61 +189,324 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const result = el('p', { class: 'forecast-result', role: 'status' }, [env.hint ?? '联网查询一次风雨；不保存位置。']);
   const form = el('form', { class: 'forecast-form' }, [city, button]); form.addEventListener('submit', event => { event.preventDefault(); button.disabled = true; result.textContent = '在听那边的天气……'; void bridge.getWeather(city.value.trim() || null).then(async e => { settings = { ...settings, forecastCity: city.value.trim() }; result.textContent = e.hint ? `${e.hint} · 水面的天气已经换了。` : '窗外回到此刻的天空。'; await bridge.saveSettings(settings); }).catch(e => result.textContent = String(e)).finally(() => { button.disabled = false; }); });
   content.append(el('section', { class: 'set-section weather-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['窗外的天气']), el('span', { class: 'kicker-count' }, ['WEATHER'])]), el('p', { class: 'micro' }, ['手动选择城市并查询。出门时带上伞，回家时看看鱼。']), form, result]));
-  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, ['TIDE 0.1.0  /  玻璃温室'])]));
+
+  // ---- System status (SQLite history + best-effort memory tidy) ----
+  const metricRow = (label: string, hint: string, key: string) => {
+    const value = el('strong', { class: 'metric-value', 'data-metric': key }, ['—']);
+    const node = el('div', { class: 'metric-row' }, [el('div', {}, [el('span', { class: 'set-label' }, [label]), el('small', {}, [hint])]), value]);
+    return { node, value };
+  };
+  const cpuRow = metricRow('处理器', '最近一次采样 · 占全部核心', 'cpu');
+  const memRow = metricRow('内存', '已使用占比', 'memory');
+  const diskRow = metricRow('磁盘可用', '可用容量占比，不是已用率', 'disk');
+  const svg = (tag: string, attrs: Record<string, string>) => { const node = document.createElementNS(SVG_NS, tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); return node; };
+  const chart = svg('svg', { class: 'sparkline', viewBox: '0 0 300 56', preserveAspectRatio: 'none', role: 'img', 'aria-label': '系统状态历史曲线：等待采样' });
+  const diskPath = svg('path', { class: 'spark-disk', d: '' });
+  const memPath = svg('path', { class: 'spark-memory', d: '' });
+  const cpuPath = svg('path', { class: 'spark-cpu', d: '' });
+  chart.append(diskPath, memPath, cpuPath);
+  const legend = el('div', { class: 'spark-legend', 'aria-hidden': 'true' }, [
+    el('span', {}, [el('i', { class: 'key-cpu' }), '处理器']),
+    el('span', {}, [el('i', { class: 'key-memory' }), '内存']),
+    el('span', {}, [el('i', { class: 'key-disk' }), '磁盘可用']),
+  ]);
+  const metricsCard = el('div', { class: 'set-card metric-card' }, [cpuRow.node, memRow.node, diskRow.node, chart, legend]);
+  const tidyButton = el('button', { type: 'button', class: 'set-btn' }, ['整理内存']);
+  const clearMetricsButton = el('button', { type: 'button', class: 'set-btn ghost' }, ['清除采样历史']);
+  const reliefLine = el('p', { class: 'result-line', role: 'status' });
+  const metricsLine = el('p', { class: 'result-line', role: 'status' });
+  content.append(el('section', { class: 'set-section system-section' }, [
+    el('div', { class: 'set-kicker' }, [el('span', {}, ['系统状态']), el('span', { class: 'kicker-count' }, ['SYSTEM'])]),
+    metricsCard,
+    el('div', { class: 'set-actions' }, [tidyButton, clearMetricsButton]),
+    reliefLine, metricsLine,
+    el('p', { class: 'micro' }, ['每 5 秒采样一次并存入本机 SQLite（保留 24 小时）。读数未知时显示“—”，不会当成 0。整理内存不弹权限框：只释放本应用缓存并尝试系统 purge，结果按实测变化如实说明。']),
+  ]));
+
+  // ---- Clipboard history ----
+  const clipStateLine = el('span', { class: 'clip-state', role: 'status' }, ['正在读取……']);
+  const clipPause = el('input', { type: 'checkbox', role: 'switch', 'aria-label': '暂停记录剪贴板' });
+  const clipPauseRow = el('div', { class: 'set-line clip-pause' }, [
+    el('div', {}, [el('span', { class: 'set-label' }, ['暂停记录剪贴板']), el('small', {}, ['暂停后不再读取新的复制内容；已有记录保留。'])]),
+    el('label', { class: 'switch' }, [clipPause, el('span')]),
+  ]);
+  const clipList = el('ul', { class: 'clip-list', 'aria-label': '剪贴板历史记录' });
+  const clipClearButton = el('button', { type: 'button', class: 'set-btn ghost' }, ['清空历史']);
+  const clipClearSystemButton = el('button', { type: 'button', class: 'set-btn ghost' }, ['清空系统剪贴板']);
+  const clipLine = el('p', { class: 'result-line clip-line', role: 'status' });
+  content.append(el('section', { class: 'set-section clipboard-section' }, [
+    el('div', { class: 'set-kicker' }, [el('span', {}, ['剪切板']), clipStateLine]),
+    el('div', { class: 'set-card clip-card' }, [clipPauseRow, clipList]),
+    el('div', { class: 'set-actions' }, [clipClearButton, clipClearSystemButton]),
+    clipLine,
+    el('p', { class: 'micro' }, ['只记录纯文本：单条不超过 64 KB、最多 200 条，重复内容会置顶；密码管理器标记为隐藏/临时的内容会被跳过。历史存在本机 SQLite，可随时暂停或清空。']),
+  ]));
+
+  // ---- Local SQLite footprint ----
+  const storageLine = el('p', { class: 'storage-line', role: 'status' }, ['正在读取本机数据占用……']);
+  content.append(el('section', { class: 'set-section storage-section' }, [
+    el('div', { class: 'set-kicker' }, [el('span', {}, ['本机数据']), el('span', { class: 'kicker-count' }, ['SQLITE'])]),
+    el('div', { class: 'set-card storage-card' }, [storageLine, el('p', { class: 'micro storage-note' }, ['设置仍在 aquarium.json；系统采样、剪切板历史与文件中转记录保存在本机 SQLite。潮汐匣重启后会恢复引用与已存入的副本；若系统清理了应用缓存，副本会退回“仅引用”，原件始终不动。'])]),
+  ]));
+
+  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.1.0']), '/ 像素礁石'])]));
   root.append(titlebar, content);
   // Reserve native titlebar drag space. Text selection remains available in the city field.
   titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.layers')) void bridge.windowAction('drag'); });
+
+  // ---- Live wiring ----
+  let history: MetricPoint[] = [];
+  const renderMetrics = () => {
+    const latest = history[history.length - 1];
+    cpuRow.value.textContent = percentText(latest?.cpuPercent);
+    memRow.value.textContent = percentText(latest?.memoryPercent);
+    diskRow.value.textContent = percentText(latest?.diskFreePercent);
+    cpuPath.setAttribute('d', sparklinePath(history.map(point => point.cpuPercent)));
+    memPath.setAttribute('d', sparklinePath(history.map(point => point.memoryPercent)));
+    diskPath.setAttribute('d', sparklinePath(history.map(point => point.diskFreePercent)));
+    chart.setAttribute('aria-label', history.length
+      ? `最近 ${history.length} 次采样曲线；当前处理器 ${percentText(latest?.cpuPercent)}，内存 ${percentText(latest?.memoryPercent)}，磁盘可用 ${percentText(latest?.diskFreePercent)}`
+      : '系统状态历史曲线：还没有采样数据');
+    clearMetricsButton.disabled = history.length === 0;
+  };
+  const refreshMetrics = async (): Promise<void> => {
+    try { history = await bridge.getMetricsHistory(120); renderMetrics(); }
+    catch (e) { metricsLine.textContent = `暂时读不到系统历史：${String(e)}`; }
+  };
+  tidyButton.addEventListener('click', () => {
+    if (tidyButton.disabled) return;
+    tidyButton.disabled = true; reliefLine.textContent = '正在整理内存……';
+    void bridge.relieveMemory()
+      .then((report: MemoryRelief) => { reliefLine.textContent = describeRelief(report); })
+      .catch(e => { reliefLine.textContent = `整理内存失败：${String(e)}`; })
+      .finally(() => { tidyButton.disabled = false; });
+  });
+  clearMetricsButton.addEventListener('click', () => {
+    if (clearMetricsButton.disabled) return;
+    clearMetricsButton.disabled = true;
+    void bridge.clearMetricsHistory()
+      .then(async count => { metricsLine.textContent = count > 0 ? `已清除 ${count} 条采样历史。` : '采样历史本来就是空的。'; await refreshMetrics(); })
+      .catch(e => { metricsLine.textContent = `清除失败：${String(e)}`; })
+      .finally(() => { void refreshMetrics(); });
+  });
+
+  const applyClipboardState = (state: ClipboardState): void => {
+    clipPause.checked = state.paused;
+    clipStateLine.textContent = !state.watching ? '此平台暂未接入监听' : state.paused ? '已暂停记录' : `记录中 · ${state.count} 条`;
+  };
+  const renderClipboard = (rows: ClipboardEntry[]): void => {
+    clipList.replaceChildren();
+    if (!rows.length) { clipList.append(el('li', { class: 'clip-empty' }, ['还没有记录。复制一段文字，它会出现在这里。'])); return; }
+    for (const row of rows) {
+      const label = row.preview.slice(0, 24);
+      const text = el('div', { class: 'clip-text' }, [
+        el('p', { title: row.preview }, [row.preview]),
+        el('span', {}, [`${formatBytes(row.byteLen)} · ${clipTime(row.createdAt)}`]),
+      ]);
+      const copyButton = el('button', { type: 'button', class: 'clip-action', 'aria-label': `复制到剪贴板：${label}`, title: '复制回系统剪贴板' }, ['复制']);
+      const deleteButton = el('button', { type: 'button', class: 'clip-action quiet', 'aria-label': `删除剪贴板记录：${label}`, title: '删除这条记录' }, ['删除']);
+      copyButton.addEventListener('click', () => {
+        copyButton.disabled = true;
+        void bridge.copyClipboardEntry(row.id)
+          .then(() => { clipLine.textContent = '已写回系统剪贴板。'; })
+          .catch(e => { clipLine.textContent = `没有写回剪贴板：${String(e)}`; })
+          .finally(() => { copyButton.disabled = false; });
+      });
+      deleteButton.addEventListener('click', () => {
+        deleteButton.disabled = true;
+        void bridge.deleteClipboardEntry(row.id)
+          .then(() => { clipLine.textContent = '已删除这条记录。'; return refreshClipboard(); })
+          .catch(e => { clipLine.textContent = `删除失败：${String(e)}`; deleteButton.disabled = false; });
+      });
+      clipList.append(el('li', { class: 'clip-row' }, [text, copyButton, deleteButton]));
+    }
+  };
+  const refreshClipboard = async (): Promise<void> => {
+    try {
+      const [state, rows] = await Promise.all([bridge.getClipboardState(), bridge.getClipboardHistory(60)]);
+      applyClipboardState(state); renderClipboard(rows);
+    } catch (e) { clipLine.textContent = `暂时读不到剪切板历史：${String(e)}`; }
+  };
+  clipPause.addEventListener('change', () => {
+    const next = clipPause.checked; clipPause.disabled = true;
+    void bridge.setClipboardPaused(next)
+      .then(state => { applyClipboardState(state); clipLine.textContent = next ? '已暂停记录剪贴板。' : '已继续记录剪贴板。'; })
+      .catch(e => { clipPause.checked = !next; clipLine.textContent = `没有切换成功：${String(e)}`; })
+      .finally(() => { clipPause.disabled = false; });
+  });
+  clipClearButton.addEventListener('click', () => {
+    clipClearButton.disabled = true;
+    void bridge.clearClipboardHistory()
+      .then(count => { clipLine.textContent = count > 0 ? `已清空 ${count} 条剪贴板历史。` : '剪贴板历史本来就是空的。'; return refreshClipboard(); })
+      .catch(e => { clipLine.textContent = `清空历史失败：${String(e)}`; })
+      .finally(() => { clipClearButton.disabled = false; });
+  });
+  clipClearSystemButton.addEventListener('click', () => {
+    clipClearSystemButton.disabled = true;
+    void bridge.clearSystemClipboard()
+      .then(() => { clipLine.textContent = '已清空系统剪贴板。'; })
+      .catch(e => { clipLine.textContent = `没有清空系统剪贴板：${String(e)}`; })
+      .finally(() => { clipClearSystemButton.disabled = false; });
+  });
+  const refreshStorage = async (): Promise<void> => {
+    try {
+      const stats = await bridge.getStorageStats();
+      storageLine.textContent = `SQLite 占用 ${formatBytes(stats.dbBytes)} · 系统采样 ${stats.metricsRows} 条 · 剪贴板 ${stats.clipboardRows} 条 · 文件中转 ${stats.shelfRows} 项`;
+    } catch (e) { storageLine.textContent = `暂时读不到本机数据统计：${String(e)}`; }
+  };
+
+  void refreshClipboard();
+  void refreshMetrics();
+  void refreshStorage();
+  const liveTimer = window.setInterval(() => { void refreshMetrics(); void refreshStorage(); void refreshClipboard(); }, 5000);
+  let stopClipboard: (() => void | Promise<void>) | undefined;
+  void bridge.onClipboardHistory(() => { void refreshClipboard(); }).then(stop => { stopClipboard = stop; }).catch(() => {});
+  window.addEventListener('beforeunload', () => { window.clearInterval(liveTimer); void stopClipboard?.(); }, { once: true });
 }
 
 const css = `
-.set-titlebar { height: 88px; margin: 0 29px; display: flex; align-items: center; border-bottom: 1px solid #51766d24; gap: 12px; user-select: none; }
+/* ---- Settings window: deep-sea pixel control panel (same palette as the tank HUD) ---- */
+html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; }
+
+.set-titlebar { height: 84px; margin: 0 28px; display: flex; align-items: center; border-bottom: 2px solid var(--sea-600); box-shadow: 0 2px 0 #04161b; gap: 12px; user-select: none; position: relative; }
+.set-titlebar::after { content: ''; position: absolute; left: 0; right: 0; bottom: -6px; height: 2px; background: repeating-linear-gradient(90deg, var(--sea-700) 0 4px, transparent 4px 8px); }
 .set-lockup { display: flex; align-items: center; gap: 12px; }
-.set-mark { display: grid; place-items: center; background: #124744; border-radius: 12px; color: #f3cc86; width: 36px; height: 36px; font: 500 18px "Noto Serif SC Variable"; }
-.eyebrow { font: 7px "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.35px; display: block; color: #426d68; margin-bottom: 2px; }
-.set-lockup strong { font-family: "Noto Serif SC Variable", sans-serif; font-weight: 600; font-size: 18px; letter-spacing: 1.8px; color: #1e413d; }
-.layers { margin-left: auto; display: block; width: 19px; height: 19px; opacity: .41; background: radial-gradient(circle at 50% 18%,#264842 2px,transparent 2.5px),linear-gradient(#264842,#264842) 50% 60% / 18px 1px no-repeat, linear-gradient(#264842,#264842) 50% 85% / 11px 1px no-repeat; transform: rotate(180deg); }
-.set-x { align-self: flex-start; margin-top: 22px; margin-left: 6px; border: 0; background: transparent; color: #2d514a; font: 25px/26px sans-serif; width: 28px; height: 30px; border-radius: 50%; }
-.set-x:hover { background: #1d544015; }
-.set-body { padding: 28px 35px 0; height: calc(100% - 88px); overflow: auto; scrollbar-width: thin; scrollbar-color: #bbc8bb62 transparent; }
-.intro-index { color: #46746c; letter-spacing: 1.1px; font-size: 9px; font-weight: 550; }
-.set-intro h1 { font: 540 28px/1.62 "Noto Serif SC Variable"; letter-spacing: .9px; margin: 10px 0 3px; color: #143d37; }
-.set-intro p { color: #526d61; font: 12px/1.85 "Noto Serif SC Variable"; margin: 6px 0 0; }
-.set-section { margin-top: 23px; }
-.set-kicker { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #72998e35; margin-bottom: 7px; padding-bottom: 8px; color: #193d36; font: 550 12px "Noto Serif SC Variable"; letter-spacing: .9px; }
-.kicker-count { font: 7px "Bricolage Grotesque Variable"; color: #577d758c; letter-spacing: 1.7px; }
-.set-card { background: #fafcf687; border-radius: 14px; padding: 0 15px; border: 1px solid #70988b26; }
-.set-line, .future-line { min-height: 61px; display: flex; gap: 16px; align-items: center; justify-content: space-between; }
-.set-line + .set-line, .future-line + .future-line { border-top: 1px solid #71948720; }
-.set-label { display: flex; align-items: center; gap: 8px; font: 13px "Noto Serif SC Variable"; color: #204639; }
-.set-card small, .future-line small { display: block; margin-top: 4px; font: 10px "Noto Serif SC Variable"; color: #637a70; }
-.switch { display: inline-flex; flex-shrink: 0; width: 35px; height: 20px; padding: 2px; position: relative; }
-.switch input { appearance: none; margin: 0; width: 35px; height: 20px; border-radius: 20px; background: #98aaa14f; position: absolute; inset: 0; transition: background .15s; }
-.switch input::after { content: ''; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #f9fcf3; box-shadow: 0 1px 3px #14383230; transition: transform .15s; }
-.switch input:checked { background: #17695e; }
-.switch input:checked::after { transform: translateX(15px); }
-.switch input:disabled { opacity: .47; }
-.size-choices { display: inline-flex; flex-shrink: 0; border: 1px solid #749b8a54; border-radius: 9px; overflow: hidden; background: #fcfff78a; }
+.set-mark { display: block; width: 48px; height: 48px; flex-shrink: 0; line-height: 0; }
+.set-mark .brand-mark { display: block; width: 48px; height: 48px; }
+.eyebrow { font: 400 8px/1.4 var(--font-pixel); letter-spacing: 1px; display: block; color: var(--mint-300); margin-bottom: 4px; white-space: nowrap; }
+.set-lockup strong { font-family: var(--font-ui); font-weight: 600; font-size: 18px; letter-spacing: 2px; color: var(--cream-100); }
+.layers { margin-left: auto; display: block; width: 22px; height: 22px; opacity: .72; background: radial-gradient(circle at 50% 20%, var(--gold-300) 2px, transparent 2.5px), linear-gradient(var(--gold-300), var(--gold-300)) 50% 56% / 20px 2px no-repeat, linear-gradient(var(--gold-300), var(--gold-300)) 50% 82% / 12px 2px no-repeat; transform: rotate(180deg); }
+.set-x { align-self: flex-start; margin-top: 18px; margin-left: 6px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; box-shadow: 2px 2px 0 var(--sea-950); }
+.set-x .icon { width: 16px; height: 16px; display: block; }
+.set-x:hover { background: var(--gold-300); border-color: var(--gold-200); color: var(--sea-900); }
+.set-x:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950); }
+.set-body { padding: 30px 30px 0; height: calc(100% - 84px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500) transparent; }
+.set-body::-webkit-scrollbar { width: 8px; }
+.set-body::-webkit-scrollbar-track { background: transparent; }
+.set-body::-webkit-scrollbar-thumb { background: var(--sea-600); border: 2px solid var(--sea-900); }
+
+.set-intro { position: relative; }
+.intro-index { display: inline-flex; align-items: baseline; gap: 6px; color: var(--gold-300); letter-spacing: 1px; font: 10px var(--font-ui); }
+.intro-index b { font: 400 9px/1 var(--font-pixel); letter-spacing: 1px; }
+.set-intro h1 { font: 600 26px/1.56 var(--font-ui); letter-spacing: 1px; margin: 12px 0 6px; color: var(--cream-100); text-shadow: 2px 2px 0 var(--sea-950); }
+.set-intro p { color: var(--mist-300); font: 12px/1.85 var(--font-ui); margin: 4px 0 0; }
+
+.set-section { margin-top: 26px; }
+.set-kicker { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 2px solid var(--sea-700); margin-bottom: 10px; padding-bottom: 8px; color: var(--cream-100); font: 600 13px var(--font-ui); letter-spacing: 1px; }
+.set-kicker > span:first-child { display: inline-flex; align-items: center; gap: 8px; }
+.set-kicker > span:first-child::before { content: ''; width: 8px; height: 8px; flex-shrink: 0; background: var(--gold-300); box-shadow: 2px 2px 0 var(--gold-700); }
+.kicker-count { font: 400 8px/1 var(--font-pixel); color: var(--mint-300); letter-spacing: 1.3px; opacity: .9; white-space: nowrap; }
+
+.set-card { position: relative; background: var(--sea-850); border: 2px solid var(--sea-700); border-radius: 0; padding: 0 16px; box-shadow: 4px 4px 0 var(--sea-950), inset 0 2px 0 #ffffff0a; }
+.set-line, .future-line { min-height: 62px; display: flex; gap: 16px; align-items: center; justify-content: space-between; }
+.set-line + .set-line, .future-line + .future-line { border-top: 1px solid #245561; }
+.set-label { display: flex; align-items: center; gap: 8px; font: 550 13px/1.5 var(--font-ui); color: var(--cream-100); letter-spacing: .3px; }
+.set-card small, .future-line small { display: block; margin-top: 4px; font: 10.5px/1.6 var(--font-ui); color: var(--mist-300); }
+
+.switch { display: inline-flex; flex-shrink: 0; width: 40px; height: 22px; position: relative; }
+.switch input { appearance: none; margin: 0; width: 40px; height: 22px; border-radius: 0; background: var(--sea-950); border: 2px solid var(--sea-600); position: absolute; inset: 0; cursor: pointer; transition: background .12s steps(2), border-color .12s; }
+.switch input::after { content: ''; position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 0; background: var(--mist-400); box-shadow: 1px 1px 0 #04161b; transition: transform .12s steps(3), background .12s; }
+.switch input:checked { background: #1c6b5d; border-color: var(--mint-300); }
+.switch input:checked::after { transform: translateX(18px); background: var(--gold-200); }
+.switch input:disabled { opacity: .4; cursor: default; }
+
+.size-choices { display: inline-flex; flex-shrink: 0; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: 2px 2px 0 var(--sea-950); }
 .size-choice { position: relative; display: inline-flex; }
-.size-choice + .size-choice { border-left: 1px solid #749b8a54; }
+.size-choice + .size-choice { border-left: 2px solid var(--sea-600); }
 .size-choice input { appearance: none; margin: 0; position: absolute; inset: 0; cursor: pointer; }
 .size-choice input:focus-visible { outline: none; }
-.size-choice span { padding: 7px 11px; font: 11px "Noto Serif SC Variable"; color: #2d514a; pointer-events: none; }
-.size-choice input:checked + span { background: #20554c; color: #edf4dd; }
-.size-choice input:focus-visible + span { outline: 2px solid #efba63; outline-offset: -2px; }
-.future-card { background: #eef3e960; border: 1px dashed #6a938039; border-radius: 14px; padding: 0 15px; }
-.future-line .set-label { color: #547067; }
-.future-line small { color: #779086; }
-.set-label em { background: #c3d6c895; color: #3a5e54; border-radius: 5px; font: normal 7px sans-serif; padding: 2px 5px; letter-spacing: 1px; }
-.micro { font: 10px/1.8 "Noto Serif SC Variable", sans-serif; color: #607c72; margin: 8px 2px 0; }
-.weather-section { margin-top: 22px; }
+.size-choice span { padding: 7px 13px; font: 12px var(--font-ui); color: var(--mist-300); pointer-events: none; }
+.size-choice input:checked + span { background: var(--gold-300); color: var(--sea-900); font-weight: 600; box-shadow: inset 0 -3px 0 var(--gold-700); }
+.size-choice input:focus-visible + span { outline: 2px solid var(--gold-200); outline-offset: -2px; }
+
+.species-section { margin-top: 26px; }
+.residents-card { background: var(--sea-850); border: 2px solid var(--sea-700); border-radius: 0; padding: 0 16px 14px; box-shadow: 4px 4px 0 var(--sea-950), inset 0 2px 0 #ffffff0a; }
+.resident-mode-row { min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #245561; }
+.resident-mode-row small { display: block; margin-top: 4px; max-width: 270px; font: 10px/1.6 var(--font-ui); color: var(--mist-300); }
+.species-group { padding: 10px 0 2px; }
+.species-group + .species-group { border-top: 1px solid #245561; }
+.species-group-label { display: inline-flex; align-items: baseline; gap: 7px; font: 600 11px var(--font-ui); color: var(--mint-300); letter-spacing: .5px; }
+.species-group-label em { font: 400 8px/1 var(--font-pixel); color: var(--gold-300); letter-spacing: 1.2px; }
+.species-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.species-chip { position: relative; display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 5px; background: var(--sea-950); border: 2px solid var(--sea-700); border-radius: 0; cursor: pointer; transition: border-color .1s, background .1s; }
+.species-chip:hover { background: var(--sea-800); border-color: var(--sea-500); }
+.species-chip:has(input:checked) { background: var(--sea-800); border-color: var(--gold-300); box-shadow: 2px 2px 0 var(--gold-700); }
+.species-chip:has(input:focus-visible) { outline: 2px solid var(--gold-200); outline-offset: 2px; }
+.species-chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.chip-art { display: block; flex-shrink: 0; line-height: 0; }
+.chip-art canvas { display: block; image-rendering: pixelated; }
+.chip-copy { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.chip-copy strong { font: 550 11px var(--font-ui); color: var(--cream-100); white-space: nowrap; }
+.chip-copy small { display: block; font: 9px var(--font-ui); color: var(--mist-400); white-space: nowrap; }
+.resident-preview { margin-top: 12px; padding: 9px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; background: var(--sea-950); border: 2px solid var(--sea-700); border-radius: 0; box-shadow: inset 0 0 0 2px #04151a; }
+.preview-art { display: flex; align-items: center; flex-shrink: 0; line-height: 0; }
+.preview-art canvas { display: block; image-rendering: pixelated; }
+.resident-preview-copy { flex: 1 1 190px; min-width: 190px; }
+.preview-title { display: block; font: 600 12px/1.5 var(--font-ui); color: var(--cream-100); letter-spacing: .2px; overflow-wrap: anywhere; }
+.preview-note { display: block; margin-top: 2px; font: 10px/1.6 var(--font-ui); color: var(--mist-300); }
+@media (max-width: 440px) { .resident-mode-row { align-items: flex-start; flex-direction: column; padding: 10px 0; gap: 8px; } }
+
+.future-card { background: #0c2830; border: 2px dashed var(--sea-600); border-radius: 0; padding: 0 16px; }
+.future-line .set-label { color: var(--mist-400); }
+.future-line small { color: #6f9188; }
+.set-label em { background: #234b54; color: var(--gold-300); border: 1px solid #3d737c; border-radius: 0; font: normal 9px/1.3 var(--font-ui); padding: 2px 5px; letter-spacing: .8px; }
+.micro { font: 10.5px/1.8 var(--font-ui); color: var(--mist-400); margin: 9px 2px 0; }
+
+.weather-section { margin-top: 26px; }
 .weather-section .micro { margin: 0 0 10px; }
 .forecast-form { display: flex; gap: 8px; }
-.city-input { flex: 1; min-width: 0; border: 1px solid #749b8a54; padding: 9px 12px; background: #fcfff78a; border-radius: 8px; color: #17483f; font: 12px "Noto Serif SC Variable"; }
-.city-input::placeholder { color: #668479; }
-.forecast-button { background: #20554c; color: #edf4dd; border-radius: 8px; border: 1px solid #20554c; padding: 0 15px; font: 500 11px "Noto Serif SC Variable"; letter-spacing: .5px; }
-.forecast-button:hover { background: #12493f; }
-.forecast-result { margin: 8px 1px 0; min-height: 16px; font: 10px/1.6 "Noto Serif SC Variable"; color: #3f6559; }
-.set-footer { padding: 22px 0 22px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 1px solid #70988b3a; margin-top: 23px; }
-.save-state { font: 9px "Noto Serif SC Variable"; color: #41665c; }
-.version { font: 7px "Bricolage Grotesque Variable"; letter-spacing: .9px; color: #6c8a7e; }
+.city-input { flex: 1; min-width: 0; border: 2px solid var(--sea-600); padding: 9px 12px; background: var(--sea-950); color: var(--cream-100); border-radius: 0; font: 12px var(--font-ui); box-shadow: inset 2px 2px 0 #04151a; }
+.city-input::placeholder { color: #6f9188; }
+.city-input:focus { border-color: var(--gold-300); }
+.forecast-button { background: var(--gold-300); color: var(--sea-900); border: 2px solid var(--gold-200); border-radius: 0; padding: 0 16px; font: 600 12px var(--font-ui); letter-spacing: .5px; box-shadow: 3px 3px 0 var(--gold-700); }
+.forecast-button:hover:not(:disabled) { background: var(--gold-200); }
+.forecast-button:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--gold-700); }
+.forecast-result { margin: 10px 1px 0; min-height: 16px; font: 10.5px/1.65 var(--font-ui); color: var(--mint-300); }
+
+.metric-card { padding: 6px 16px 14px; }
+.metric-row { min-height: 50px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.metric-row + .metric-row { border-top: 1px solid #245561; }
+.metric-value { flex-shrink: 0; min-width: 70px; text-align: right; font: 400 14px/1 var(--font-pixel); color: var(--gold-200); font-variant-numeric: tabular-nums; }
+.sparkline { display: block; width: 100%; height: 56px; margin: 6px 0 8px; background: var(--sea-950); border: 2px solid #1c4c56; border-radius: 0; box-shadow: inset 0 0 0 2px #04151a; }
+.spark-cpu { fill: none; stroke: var(--mint-300); stroke-width: 1.8; vector-effect: non-scaling-stroke; shape-rendering: crispEdges; stroke-linejoin: miter; stroke-linecap: square; }
+.spark-memory { fill: none; stroke: var(--gold-300); stroke-width: 1.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; shape-rendering: crispEdges; }
+.spark-disk { fill: none; stroke: #6fa3a8; stroke-width: 1.2; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; shape-rendering: crispEdges; opacity: .9; }
+.spark-legend { display: flex; flex-wrap: wrap; gap: 12px; font: 10px var(--font-ui); color: var(--mist-300); }
+.spark-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.spark-legend i { display: inline-block; width: 8px; height: 8px; border: 0; background: var(--mint-300); }
+.spark-legend .key-memory { background: var(--gold-300); }
+.spark-legend .key-disk { background: #6fa3a8; }
+
+.set-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+.set-btn { background: var(--gold-300); color: var(--sea-900); border: 2px solid var(--gold-200); border-radius: 0; padding: 8px 14px; font: 600 12px var(--font-ui); letter-spacing: .4px; box-shadow: 3px 3px 0 var(--gold-700); }
+.set-btn:hover:not(:disabled) { background: var(--gold-200); }
+.set-btn:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--gold-700); }
+.set-btn.ghost { background: var(--sea-850); color: var(--gold-300); border-color: var(--sea-500); box-shadow: 3px 3px 0 var(--sea-950); }
+.set-btn.ghost:hover:not(:disabled) { background: var(--sea-800); border-color: var(--gold-300); }
+.set-btn.ghost:active:not(:disabled) { box-shadow: 1px 1px 0 var(--sea-950); }
+.result-line { margin: 9px 1px 0; min-height: 17px; font: 10.5px/1.7 var(--font-ui); color: var(--mint-300); overflow-wrap: anywhere; }
+.result-line:empty { display: none; }
+
+.clip-card { padding: 0 16px 10px; }
+.clip-pause { min-height: 60px; }
+.clip-state { font: 10px var(--font-ui); color: var(--mint-300); letter-spacing: .3px; }
+.clip-list { list-style: none; margin: 0; padding: 0 4px 0 0; max-height: 188px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500) transparent; }
+.clip-row { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid #245561; min-width: 0; }
+.clip-text { flex: 1; min-width: 0; }
+.clip-text p { margin: 0; font: 11.5px/1.55 var(--font-ui); color: var(--cream-200); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clip-text span { display: block; margin-top: 3px; font: 9.5px/1.3 var(--font-ui); color: var(--mist-400); letter-spacing: .3px; }
+.clip-action { flex-shrink: 0; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--gold-300); border-radius: 0; padding: 5px 9px; font: 10.5px var(--font-ui); box-shadow: 2px 2px 0 var(--sea-950); }
+.clip-action:hover:not(:disabled) { background: var(--sea-800); border-color: var(--gold-300); }
+.clip-action:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950); }
+.clip-action.quiet { border-color: transparent; background: transparent; color: var(--mist-400); box-shadow: none; }
+.clip-action.quiet:hover:not(:disabled) { color: var(--coral-400); background: #f07a861a; border-color: #f07a8655; }
+.clip-empty { padding: 14px 4px 8px; font: 10.5px/1.7 var(--font-ui); color: var(--mist-400); border-top: 1px solid #245561; }
+
+.storage-card { padding: 14px 16px; }
+.storage-line { margin: 0; font: 11.5px/1.7 var(--font-ui); color: var(--cream-200); overflow-wrap: anywhere; }
+.storage-note { margin: 7px 0 0; }
+.set-footer { padding: 20px 0 24px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 2px solid var(--sea-700); margin-top: 26px; }
+.save-state { font: 10px var(--font-ui); color: var(--mist-300); }
+.version { font: 10px var(--font-ui); color: var(--mist-400); letter-spacing: .4px; white-space: nowrap; }
+.version b { font: 400 9px/1 var(--font-pixel); letter-spacing: 1px; color: var(--gold-300); margin-right: 5px; }
 `;

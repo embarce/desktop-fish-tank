@@ -1,12 +1,38 @@
-:root { font-synthesis: none; color-scheme: dark; }
+:root {
+  font-synthesis: none;
+  color-scheme: dark;
+  /* Deep-sea pixel HUD palette shared by the tank overlay, shelf drawer and settings. */
+  --sea-950: #04161b;
+  --sea-900: #0a2128;
+  --sea-850: #0f2c35;
+  --sea-800: #143842;
+  --sea-700: #1d4c57;
+  --sea-600: #2c6b76;
+  --sea-500: #3f8a93;
+  --cream-100: #f7efd9;
+  --cream-200: #e4d9be;
+  --mist-300: #a9c8be;
+  --mist-400: #7fa39a;
+  --gold-200: #ffe6ab;
+  --gold-300: #f2ca84;
+  --gold-400: #e0b168;
+  --gold-700: #7d5a27;
+  --mint-300: #93e6cd;
+  --coral-400: #f07a86;
+  --leaf-300: #a8d77a;
+  --font-ui: "Noto Serif SC Variable", "Songti SC", serif;
+  --font-pixel: "Silkscreen", "Bricolage Grotesque Variable", "Noto Serif SC Variable", monospace;
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
-html[data-view='settings'], html[data-view='settings'] body { background: #edf2e8; color-scheme: light; }
+#app { width: 100%; height: 100%; }
+html[data-view='settings'], html[data-view='settings'] body { background-color: var(--sea-900); color-scheme: dark; }
+html[data-view='settings'] body { font-family: var(--font-ui); }
 button, input { font: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled) { cursor: pointer; }
 button:disabled { cursor: default; opacity: .42; }
-:focus-visible { outline: 2px solid #efba63; outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--gold-200); outline-offset: 3px; }
+::selection { background: var(--gold-300); color: var(--sea-900); }
 
-
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
