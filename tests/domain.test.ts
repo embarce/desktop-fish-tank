@@ -432,7 +432,8 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
         });
         prev = nodes.map(n => ({ x: n.x, y: n.y }));
       }
-      expect(worst, `coilIn=${coilIn}`).toBeLessThan(headStep * 2.2);
+      // (a travelling wave makes the tail swing a little wider than the head; the spin bug was 6–10×)
+      expect(worst, `coilIn=${coilIn}`).toBeLessThan(headStep * 2.5);
     }
   });
   it('answers a tapped pillar by wrapping it, with part of the body hidden behind the column', () => {

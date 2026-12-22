@@ -51,7 +51,7 @@ const SLEEP_SPOTS: readonly (readonly [number, number])[] = [
   [166, 190],
 ];
 /** The guardian dragon roams the whole tank in long lazy runs and sleeps above the reef arch. */
-const DRAGON_HOME: readonly [number, number] = [160, 142];
+const DRAGON_HOME: readonly [number, number] = [156, 126];
 const DRAGON_ORBIT: readonly [number, number] = [126, 65];
 const DRAGON_SLEEP: readonly [number, number] = [132, 190];
 /** The dragon's body is a spine of nodes resampled along the path its head has travelled. */
@@ -64,8 +64,8 @@ const DRAGON_TRAIL_MAX = DRAGON_SEGMENTS * DRAGON_SPACING + 48;
 const COIL_PITCH = 4.2;
 const COIL_TURN_RATE = 6.2;
 const COIL_FIRST = 22;
-const COIL_GAP_MIN = 52;
-const COIL_GAP_SPREAD = 26;
+const COIL_GAP_MIN = 68;
+const COIL_GAP_SPREAD = 30;
 const COIL_TIME_MIN = 17;
 const COIL_TIME_SPREAD = 6;
 /** A wrap is a climb and a rest, not a spin: wind up the column for a little over two turns
@@ -775,7 +775,7 @@ export class Pond {
         // helix for a couple of seconds, and a full-width wave there would whip it round the
         // column far faster than the head is moving.
         const waveTarget = !body.coil ? 1 : body.coil.phase === 'wrap' ? .12 : .34;
-        body.wave += (waveTarget - body.wave) * Math.min(1, safeDt * (waveTarget > body.wave ? .8 : 2.6));
+        body.wave += (waveTarget - body.wave) * Math.min(1, safeDt * (waveTarget > body.wave ? .5 : 2.6));
         // The wave is what moves the animal: it advances with the real swimming speed (and keeps a
         // slow idle ripple while resting), so the body always slides along its own wave at the
         // ~1.3× ratio a real eel or snake uses.
