@@ -25,7 +25,7 @@ export const RESIDENT_SPECIES = [
   'clown', 'tangblue', 'tangyellow', 'puffer', 'angel',
   'turtle-green', 'turtle-amber',
   'octo-coral', 'octo-violet', 'octo-jade',
-  'swimmer-blue', 'swimmer-sun', 'swimmer-rose',
+  'swimmer-blue', 'swimmer-sun', 'swimmer-rose', 'swimmer-whale',
   'dragon',
 ] as const;
 export type ResidentSpecies = typeof RESIDENT_SPECIES[number];
@@ -34,7 +34,7 @@ export const SPECIES_GROUPS: readonly SpeciesGroup[] = [
   { category: 'fish', label: '鱼', caption: 'FISH', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel'] },
   { category: 'turtle', label: '海龟', caption: 'TURTLE', species: ['turtle-green', 'turtle-amber'] },
   { category: 'octopus', label: '章鱼', caption: 'OCTOPUS', species: ['octo-coral', 'octo-violet', 'octo-jade'] },
-  { category: 'swimmer', label: '泳者', caption: 'SWIMMER', species: ['swimmer-blue', 'swimmer-sun', 'swimmer-rose'] },
+  { category: 'swimmer', label: '泳者', caption: 'SWIMMER', species: ['swimmer-blue', 'swimmer-sun', 'swimmer-rose', 'swimmer-whale'] },
   { category: 'dragon', label: '守护龙', caption: 'DRAGON', species: ['dragon'] },
 ];
 /** 单条 = one resident; 多条 = a school of one species (single species) or several species (mixed, with an optional single dragon). */
@@ -123,6 +123,8 @@ export interface Settings {
   weather: WeatherKind | null; forecastCity: string; contextHint: boolean; wear: boolean; keepAwake: boolean; autoStart: boolean;
   /** Tank window size as a multiple of its full 640×560 layout (0.5 desktop pet or 1 standard). */
   tankScale: number;
+  /** Whether the right-hand care rail is folded away to leave the water unobstructed. */
+  railCollapsed: boolean;
   /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
   tankResidents: ResidentSelection;
 }

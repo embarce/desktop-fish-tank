@@ -5,6 +5,7 @@
  * previewed, exported as an asset pack, and drawn to canvas without smoothing.
  */
 import { clampResidentSelection, residentRoster, type ResidentSelection, type ResidentSpecies } from '../domain/model';
+import { PILLARS, type PillarDef } from '../domain/scenery';
 
 export const LOGICAL_W = 320;
 export const LOGICAL_H = 280;
@@ -16,7 +17,7 @@ export type FishKind = 'clown' | 'tangblue' | 'tangyellow' | 'puffer' | 'angel';
 export type DragonKind = 'dragon';
 export type TurtleKind = 'turtle-green' | 'turtle-amber';
 export type OctopusKind = 'octo-coral' | 'octo-violet' | 'octo-jade';
-export type SwimmerKind = 'swimmer-blue' | 'swimmer-sun' | 'swimmer-rose';
+export type SwimmerKind = 'swimmer-blue' | 'swimmer-sun' | 'swimmer-rose' | 'swimmer-whale';
 export type CreatureKind = FishKind | DragonKind | TurtleKind | OctopusKind | SwimmerKind;
 export type Stage = 'calm' | 'busy' | 'surge' | 'asleep';
 export interface FishDesign {
@@ -31,7 +32,7 @@ export const fishes: readonly FishDesign[] = [
 ];
 export const DRAGON_DESIGN: FishDesign = {
   glyph: 'dragon', name: '阿曜', latin: 'Draco aureus', depth: .5, size: 1.6, speed: 1.3,
-  blurb: '缸里的守护龙：赤鳞金鬃、长须鹿角，游得比鱼群更舒展，身后总拖着一串金灿灿的龙气。',
+  blurb: '缸里的守护龙：一身金鳞、鹿角长须，修长的身躯游起来全身蜿蜒；兴起时会绕着玉柱盘旋而上，把半截身子藏到柱后。',
 };
 /** Other resident species available in the picker alongside the fish. */
 export const residents: readonly FishDesign[] = [
@@ -43,6 +44,7 @@ export const residents: readonly FishDesign[] = [
   { glyph: 'swimmer-blue', name: '小汐', latin: 'Undaria caerulea', depth: .56, size: 1.08, speed: 1.06, blurb: '蓝发双马尾的二次元泳者，划水时发梢在水里开成一朵小小的浪花。' },
   { glyph: 'swimmer-sun', name: '阿橙', latin: 'Undaria aurantiaca', depth: .5, size: 1.08, speed: 1.14, blurb: '橙色短发配黄泳镜的泳者，蹬水有力，总爱游在队伍最前面。' },
   { glyph: 'swimmer-rose', name: '桃桃', latin: 'Undaria rosea', depth: .6, size: 1.02, speed: 1.0, blurb: '粉色丸子头的泳者，喜欢追着气泡游，发髻在水里轻轻晃。' },
+  { glyph: 'swimmer-whale', name: '小鲸', latin: 'Undaria balaena', depth: .52, size: 1.16, speed: .98, blurb: '蓝发鲸尾的小女仆，白围裙上绣着一尾小鲸；游动时鲸尾一摆一摆，长发和呆毛总比尾巴慢半拍。' },
 ];
 export const creatures: readonly FishDesign[] = [...fishes, DRAGON_DESIGN, ...residents];
 export function creatureDesign(kind: CreatureKind): FishDesign {
@@ -54,7 +56,7 @@ export const SPECIES_LABELS: Record<ResidentSpecies, string> = {
   clown: '小丑鱼', tangblue: '蓝吊', tangyellow: '黄吊', puffer: '河豚', angel: '神仙鱼',
   'turtle-green': '绿海龟', 'turtle-amber': '玳瑁',
   'octo-coral': '珊瑚章鱼', 'octo-violet': '紫罗兰章鱼', 'octo-jade': '翡翠章鱼',
-  'swimmer-blue': '小汐', 'swimmer-sun': '阿橙', 'swimmer-rose': '桃桃',
+  'swimmer-blue': '小汐', 'swimmer-sun': '阿橙', 'swimmer-rose': '桃桃', 'swimmer-whale': '鲸鱼女仆',
   dragon: '守护龙',
 };
 /** One-line description of what a selection puts in the tank (the guardian dragon appears only when picked). */
@@ -408,135 +410,372 @@ function buildSeahorse(frame: number): Pix {
 
 /* ------------------------------------------------------------------ *
  * Guardian dragon & themed residents.
- * Every creature faces right and shares the 3-frame beat logic:
- * 0 up-stroke, 1 down-stroke, 2 neutral glide.
+ * The residents below are sprite sheets: every creature faces right and
+ * shares the 3-frame beat logic (0 up-stroke, 1 down-stroke, 2 neutral
+ * glide). The dragon is the exception — it is painted from a live spine.
  * ------------------------------------------------------------------ */
 /** Filled round pixel dab for serpentine bodies and tapered limbs. */
 function dab(p: Pix, x: number, y: number, r: number, color: string): void {
   if (r <= .35) { put(p, Math.floor(x), Math.floor(y), color); return; }
   ellipse(p, x, y, r, r, color);
 }
-function offsetPix(src: Pix, dx: number, dy: number): Pix {
-  const out = makePix(src.w, src.h);
-  for (let y = 0; y < src.h; y++) for (let x = 0; x < src.w; x++) {
-    const i = (y * src.w + x) * 4; if (src.data[i + 3] !== 255) continue;
-    const tx = x + dx, ty = y + dy; if (tx < 0 || ty < 0 || tx >= src.w || ty >= src.h) continue;
-    const j = (ty * src.w + tx) * 4;
-    out.data[j] = src.data[i]!; out.data[j + 1] = src.data[i + 1]!; out.data[j + 2] = src.data[i + 2]!; out.data[j + 3] = 255;
+
+/* ------------------------------------------------------------------ *
+ * Guardian dragon 阿曜 — a long golden Chinese dragon, painted procedurally.
+ *
+ * The dragon is not a sprite sheet. The pond hands the painter a spine (neck
+ * → tail tip) and the painter rasterises the whole animal around it, so the
+ * same body can swim in S-curves, wrap a pillar and slip behind it. Pixels
+ * land in one of two layers — `back` (drawn before the pillars) and `front`
+ * (drawn after them) — which is what makes a wrap read as a wrap.
+ * ------------------------------------------------------------------ */
+/** Radius of the dragon's body where it meets the head (logical px). */
+export const DRAGON_BODY_RADIUS = 5.2;
+/** Body radius `t` of the way from the neck (0) to the tail tip (1). */
+function dragonRadius(t: number): number {
+  return t < .05 ? DRAGON_BODY_RADIUS : DRAGON_BODY_RADIUS - 3.9 * Math.pow((t - .05) / .95, 1.25);
+}
+export interface DragonNode { x: number; y: number; z: number; }
+export interface DragonPose {
+  /** Spine from the neck (0) to the tail tip (1), already undulated. */
+  nodes: readonly DragonNode[];
+  /** Head heading in radians (+x right, +y down). */
+  angle: number;
+  /** Depth of the head: ≥ 0 in front of the pillars, < 0 behind them. */
+  headZ: number;
+  /** Animation clock in seconds: sways the mane, whiskers, legs and tail flame. */
+  time: number;
+  /** Axis of the pillar the dragon is wrapped around (its belly faces it), else null. */
+  pillarX: number | null;
+  /** True while the head faces right; the head mirrors instead of turning upside down. */
+  facing?: boolean;
+}
+// Layered golds: bronze outline, amber shade, gold body, bright back, ivory belly and highlights.
+const DR_INK = '#4a280d', DR_DEEP = '#a85c14', DR_AMBER = '#e08a22', DR_GOLD = '#f6b93b', DR_HI = '#ffd966',
+  DR_SHINE = '#fff4b8', DR_PALE = '#fff7d6', DR_FLAME = '#ff9a3c', DR_IVORY = '#fffdf2', DR_EYE = '#2a1608';
+
+/** Axis-aligned ellipse test is not enough for a body that turns: rasterise a rotated one. */
+function ellipseRot(p: Pix, cx: number, cy: number, rx: number, ry: number, rot: number, color: string): void {
+  if (rx <= 0 || ry <= 0) return;
+  const c = Math.cos(rot), s = Math.sin(rot); const reach = Math.max(rx, ry);
+  for (let y = Math.floor(cy - reach); y <= Math.ceil(cy + reach); y++) for (let x = Math.floor(cx - reach); x <= Math.ceil(cx + reach); x++) {
+    const dx = x + .5 - cx, dy = y + .5 - cy;
+    const lx = dx * c + dy * s, ly = dy * c - dx * s;
+    if ((lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1) put(p, x, y, color);
   }
-  return out;
+}
+/** A pen that draws in a local frame (origin + heading), so the head can be authored facing right.
+ *  `roll` mirrors the frame across its own axis (-1 = belly side up), which keeps the antlers on
+ *  top when the dragon swims to the left instead of turning its head upside down. */
+interface Pen {
+  at(x: number, y: number): Point;
+  dot(x: number, y: number, color: string): void;
+  line(x0: number, y0: number, x1: number, y1: number, color: string, thick?: number): void;
+  poly(pts: readonly Point[], color: string): void;
+  ell(cx: number, cy: number, rx: number, ry: number, color: string): void;
+}
+function makePen(p: Pix, ox: number, oy: number, angle: number, scale = 1, roll = 1): Pen {
+  const c = Math.cos(angle) * scale, s = Math.sin(angle) * scale;
+  const at = (x: number, y: number): Point => [ox + x * c - y * s * roll, oy + x * s + y * c * roll];
+  return {
+    at,
+    dot(x, y, color) { const [wx, wy] = at(x, y); put(p, Math.round(wx), Math.round(wy), color); },
+    line(x0, y0, x1, y1, color, thick = 1) { const a = at(x0, y0), b = at(x1, y1); line(p, a[0], a[1], b[0], b[1], color, thick); },
+    poly(pts, color) { poly(p, pts.map(([x, y]) => at(x, y)), color); },
+    // An affine (mirrored, squashed) ellipse is filled as a polygon so every frame keeps its shape.
+    ell(cx, cy, rx, ry, color) {
+      const pts: Point[] = [];
+      for (let k = 0; k < 24; k++) { const t = k / 24 * Math.PI * 2; pts.push(at(cx + Math.cos(t) * rx, cy + Math.sin(t) * ry)); }
+      poly(p, pts, color);
+    },
+  };
+}
+/** A flame-shaped tuft pointing along (dx, dy); `ink` draws the slightly fatter outline pass. */
+function tuft(p: Pix, x: number, y: number, dx: number, dy: number, len: number, spread: number, sway: number, color: string, ink: boolean): void {
+  const px = -dy, py = dx; const grow = ink ? 1 : 0;
+  const mx = x + dx * len * .55, my = y + dy * len * .55;
+  poly(p, [
+    [x + px * (spread + grow), y + py * (spread + grow)],
+    [mx + px * (spread * 1.9 + sway * .6 + grow), my + py * (spread * 1.9 + sway * .6 + grow)],
+    [x + dx * (len + grow * 1.5) + px * sway, y + dy * (len + grow * 1.5) + py * sway],
+    [mx - px * (spread * 1.9 - sway * .6 + grow), my - py * (spread * 1.9 - sway * .6 + grow)],
+    [x - px * (spread + grow), y - py * (spread + grow)],
+  ], ink ? DR_INK : color);
 }
 
+interface BodyFrame { x: number; y: number; z: number; tx: number; ty: number; nx: number; ny: number; ux: number; uy: number; r: number; }
+/** Per-node geometry: heading, raw normal and the belly-side normal the shading follows. */
+function bodyFrames(pose: DragonPose): BodyFrame[] {
+  const nodes = pose.nodes; const n = nodes.length;
+  return nodes.map((node, i) => {
+    const a = nodes[Math.max(0, i - 1)]!, b = nodes[Math.min(n - 1, i + 1)]!;
+    let tx = b.x - a.x, ty = b.y - a.y; const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    const nx = -ty, ny = tx;
+    // The belly faces down in open water and turns toward the pillar while wrapped around it.
+    const toward = pose.pillarX === null ? 0 : 1.6 * (pose.pillarX - node.x);
+    const side = nx * toward + ny >= 0 ? 1 : -1;
+    return { x: node.x, y: node.y, z: node.z, tx, ty, nx, ny, ux: nx * side, uy: ny * side, r: dragonRadius(n > 1 ? i / (n - 1) : 0) };
+  });
+}
+
+const HEAD_BOX = 104;
+const HEAD_SCALE = 1.35;
+/** The head: skull, long snout, antlers, mane, beard and the two long whiskers, authored facing +x. */
+function drawDragonHead(p: Pix, x: number, y: number, angle: number, time: number, facing = Math.cos(angle) >= 0): void {
+  const tmp = makePix(HEAD_BOX, HEAD_BOX);
+  // Antlers stay on top whichever way the dragon swims: the head mirrors across its own axis
+  // instead of rolling upside down (the caller's facing flag carries the usual hysteresis).
+  const roll = facing ? 1 : -1;
+  const pen = makePen(tmp, HEAD_BOX / 2, HEAD_BOX / 2, angle, HEAD_SCALE, roll);
+  const flow = Math.sin(time * 2.6) * 1.5, flow2 = Math.sin(time * 2.6 + 1.1) * 1.3, flow3 = Math.sin(time * 2.6 + 2.3) * 1.1;
+  /** A flame tuft rooted at a local point and streaming along a local direction. */
+  const flame = (lx: number, ly: number, dx: number, dy: number, len: number, spread: number, sway: number, color: string): void => {
+    const [wx, wy] = pen.at(lx, ly); const [ax, ay] = pen.at(0, 0); const [bx, by] = pen.at(dx, dy);
+    const dl = Math.hypot(bx - ax, by - ay) || 1;
+    for (const ink of [true, false]) tuft(tmp, wx, wy, (bx - ax) / dl, (by - ay) / dl, len * HEAD_SCALE, spread * HEAD_SCALE, sway, color, ink);
+  };
+
+  // mane: a fan of thin flame tongues streaming back off the skull
+  flame(-2.5, -3.6, -1, -.62, 12, 1.3, flow, DR_GOLD);
+  flame(-3.5, -1.8, -1, -.32, 13.5, 1.5, flow2, DR_FLAME);
+  flame(-4, .4, -1, -.06, 13, 1.4, flow, DR_HI);
+  flame(-3.5, 2.4, -1, .24, 11.5, 1.4, flow3, DR_GOLD);
+  flame(-2, 4.2, -1, .55, 10, 1.2, flow2, DR_FLAME);
+
+  // branching antlers (鹿角): ink first so the tines stay readable, then ivory
+  const antler = (segments: readonly (readonly [number, number, number, number, number])[], color: string): void => {
+    for (const ink of [true, false]) for (const [x0, y0, x1, y1, w] of segments) pen.line(x0, y0, x1, y1, ink ? DR_INK : color, ink ? w + 2 : w);
+  };
+  antler([[5.5, -4.2, 4, -12.6, 1], [4.8, -8.6, 8.6, -12.8, 1]], DR_GOLD);
+  antler([[2.5, -4.5, -2.5, -12.8, 2], [-.2, -8.6, 2.8, -13.2, 1], [-1.8, -11, -7.2, -13.4, 1]], DR_IVORY);
+
+  // ear behind the eye, cranium and cheek
+  pen.poly([[1.5, -3.4], [-4.5, -6.2 + flow3 * .4], [-1.5, -1.2]], DR_HI);
+  pen.ell(5, -.6, 6.3, 5.3, DR_GOLD);
+  pen.ell(4.2, 2.6, 5.6, 3.4, DR_GOLD);
+  // long tapering snout with a bulbous nose
+  pen.poly([[8.5, -3.4], [18.6, -2.2], [21.4, .2], [20.2, 2.8], [9, 3.6]], DR_GOLD);
+  pen.ell(19.4, .1, 2.7, 2.5, DR_GOLD);
+  // light on the brow and along the snout ridge, shade under the lip
+  pen.ell(6.2, -3.2, 4.2, 1.6, DR_HI);
+  pen.ell(4.4, -4.2, 2.2, .8, DR_SHINE);
+  pen.poly([[10, -2.6], [18.4, -1.7], [18.4, -.9], [10, -1.4]], DR_HI);
+  pen.poly([[10, 2.6], [20.4, 2.2], [20, 3.2], [10, 3.6]], DR_AMBER);
+  pen.dot(20.6, -.9, DR_DEEP); pen.dot(19.4, -1.3, DR_DEEP);
+  // open mouth: dark gape, lower jaw and fangs
+  pen.poly([[11.4, 3.2], [20.4, 2.8], [19.6, 4.6], [12, 5]], DR_INK);
+  pen.poly([[10.6, 4.4], [19.4, 4.6], [18.2, 6.6], [11.2, 6.8]], DR_GOLD);
+  pen.poly([[11.2, 6], [18.4, 5.9], [18.2, 6.6], [11.2, 6.8]], DR_AMBER);
+  pen.poly([[17.2, 3.1], [18.4, 3.1], [17.8, 4.7]], DR_IVORY);
+  pen.poly([[13.2, 3.3], [14.2, 3.3], [13.7, 4.4]], DR_IVORY);
+  pen.poly([[15.6, 4.7], [16.6, 4.7], [16.1, 3.6]], DR_IVORY);
+  // eye under a heavy, angled brow
+  pen.ell(8.2, -1.5, 2.8, 2.4, DR_IVORY);
+  pen.ell(9, -1.3, 1.4, 1.9, DR_EYE);
+  pen.dot(7.6, -2.5, '#ffffff');
+  pen.poly([[4.2, -4.4], [12.2, -2.6], [11.8, -1.4], [4.6, -3]], DR_DEEP);
+  pen.line(6.2, .4, 10.6, .2, DR_AMBER, 1);
+  // beard
+  flame(12.4, 6.6, -.25, 1, 6, 1.6, flow * .5, DR_HI);
+  flame(15.4, 6.4, .1, 1, 5, 1.4, flow2 * .5, DR_GOLD);
+  // long whiskers (龙须): out past the nose, then curling back along the cheek
+  const whisker = (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, sway: number, color: string): void => {
+    for (let k = 0; k <= 16; k++) {
+      const t = k / 16, u = 1 - t;
+      pen.dot(u * u * x0 + 2 * u * t * x1 + t * t * x2, u * u * y0 + 2 * u * t * y1 + t * t * y2 + sway * t * t, color);
+    }
+  };
+  whisker(20.4, 1.6, 27, 2.4, 25.5, 10, flow, DR_SHINE);
+  whisker(19.4, 2.4, 25, 6, 20.5, 12.5, flow2, DR_HI);
+  // a few scales on the skull
+  pen.dot(3, -1, DR_AMBER); pen.dot(1.4, .6, DR_AMBER); pen.dot(4.6, 1.4, DR_AMBER);
+
+  outline(tmp, DR_INK);
+  blit(p, tmp, Math.round(x - HEAD_BOX / 2), Math.round(y - HEAD_BOX / 2));
+}
+
+/** Rasterise the dragon into `out`, keeping only the nodes that belong to `layer`. */
+function rasterDragon(pose: DragonPose, layer: 'back' | 'front', out: Pix): void {
+  const frames = bodyFrames(pose); const n = frames.length;
+  if (n < 2) return;
+  const mine = (z: number): boolean => (layer === 'back' ? z < 0 : z >= 0);
+  const idx: number[] = [];
+  for (let i = n - 1; i >= 0; i--) if (mine(frames[i]!.z)) idx.push(i);
+  if (!idx.length && !mine(pose.headZ)) return;
+
+  // tail flame, flowing away from the last node
+  const tail = frames[n - 1]!;
+  if (mine(tail.z)) {
+    const dx = -tail.tx, dy = -tail.ty; const sway = Math.sin(pose.time * 3.1) * 1.3;
+    const side = (k: number): [number, number] => [tail.x + dy * k, tail.y - dx * k];
+    for (const pass of [true, false]) {
+      const [cx, cy] = side(1.8), [fx, fy] = side(-1.8);
+      tuft(out, tail.x, tail.y, dx, dy, pass ? 13 : 12, pass ? 3.4 : 2.4, sway, DR_GOLD, pass);
+      tuft(out, cx, cy, dx, dy, pass ? 10 : 9, pass ? 2.8 : 1.8, sway * .7, DR_HI, pass);
+      tuft(out, fx, fy, dx, dy, pass ? 10 : 9, pass ? 2.8 : 1.8, -sway * .7, DR_FLAME, pass);
+    }
+  }
+
+  // four clawed legs: a near and a far leg at the shoulder and at the hip
+  for (const [at, phase] of [[Math.round(n * .2), 0], [Math.round(n * .56), 1.7]] as const) {
+    const f = frames[at]!;
+    if (!mine(f.z)) continue;
+    for (const side of [1, -1]) {
+      const reach = side === 1 ? 1 : .82;
+      const swing = Math.sin(pose.time * 2.4 + phase + (side === 1 ? 0 : 1.4)) * .35;
+      let lx = f.nx * side - f.tx * .45, ly = f.ny * side - f.ty * .45;
+      const ll = Math.hypot(lx, ly) || 1; lx /= ll; ly /= ll;
+      const c = Math.cos(swing), s = Math.sin(swing);
+      const rx = lx * c - ly * s, ry = lx * s + ly * c;
+      const rootX = f.x + f.nx * side * f.r * .5, rootY = f.y + f.ny * side * f.r * .5;
+      const kneeX = rootX + rx * 5.6 * reach, kneeY = rootY + ry * 5.6 * reach;
+      let fx = rx * .6 + f.tx * .7, fy = ry * .6 + f.ty * .7; const fl = Math.hypot(fx, fy) || 1; fx /= fl; fy /= fl;
+      const footX = kneeX + fx * 3.4 * reach, footY = kneeY + fy * 3.4 * reach;
+      const toes = [-.85, 0, .85].map(k => [fx * Math.cos(k) - fy * Math.sin(k), fx * Math.sin(k) + fy * Math.cos(k)] as const);
+      // ink first, then fill, so the toes do not erase each other
+      line(out, rootX, rootY, kneeX, kneeY, DR_INK, 5);
+      line(out, kneeX, kneeY, footX, footY, DR_INK, 4);
+      for (const [cx, cy] of toes) line(out, footX, footY, footX + cx * 3.6 * reach, footY + cy * 3.6 * reach, DR_INK, 3);
+      line(out, rootX, rootY, kneeX, kneeY, side === 1 ? DR_GOLD : DR_AMBER, 3);
+      line(out, kneeX, kneeY, footX, footY, side === 1 ? DR_HI : DR_GOLD, 2);
+      for (const [cx, cy] of toes) line(out, footX, footY, footX + cx * 3.3 * reach, footY + cy * 3.3 * reach, DR_IVORY, 1);
+    }
+  }
+
+  // a mane of flame along the back
+  for (let i = 2; i < n - 5; i += 3) {
+    const f = frames[i]!;
+    if (!mine(f.z)) continue;
+    let dx = -f.ux - f.tx * .55, dy = -f.uy - f.ty * .55;
+    const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+    const sway = Math.sin(pose.time * 2.8 + i * .5) * .9;
+    const len = f.r > 2.2 ? 5.4 : 3.8;
+    const rootX = f.x - f.ux * (f.r - .9), rootY = f.y - f.uy * (f.r - .9);
+    const color = i % 6 === 2 ? DR_FLAME : DR_HI;
+    tuft(out, rootX, rootY, dx, dy, len, 1.2, sway, color, true);
+    tuft(out, rootX, rootY, dx, dy, len, 1.2, sway, color, false);
+  }
+
+  // serpentine body: bronze silhouette, then gold with a shaded belly, pale belly band and bright back
+  for (const i of idx) { const f = frames[i]!; dab(out, f.x, f.y, f.r + 1, DR_INK); }
+  for (const i of idx) {
+    const f = frames[i]!; const r = f.r;
+    dab(out, f.x, f.y, r, DR_GOLD);
+    if (r < 1.7) continue;
+    const rot = Math.atan2(f.ty, f.tx);
+    ellipseRot(out, f.x + f.ux * r * .42, f.y + f.uy * r * .42, r * .9, r * .52, rot, DR_AMBER);
+    ellipseRot(out, f.x + f.ux * r * .76, f.y + f.uy * r * .76, r * .95, r * .3, rot, DR_PALE);
+    ellipseRot(out, f.x - f.ux * r * .5, f.y - f.uy * r * .5, r * .9, r * .34, rot, DR_HI);
+    if (i % 2 === 0) put(out, Math.round(f.x - f.ux * r * .72), Math.round(f.y - f.uy * r * .72), DR_SHINE);
+    if (i % 3 === 0) {
+      put(out, Math.round(f.x + f.tx * .9), Math.round(f.y + f.ty * .9), DR_AMBER);
+      put(out, Math.round(f.x - f.tx * .9 - f.ux * r * .22), Math.round(f.y - f.ty * .9 - f.uy * r * .22), DR_AMBER);
+    } else if (i % 3 === 1) {
+      put(out, Math.round(f.x + f.ux * r * .1), Math.round(f.y + f.uy * r * .1), DR_DEEP);
+    }
+    if (i % 4 === 0) {
+      put(out, Math.round(f.x + f.ux * r * .82), Math.round(f.y + f.uy * r * .82), DR_DEEP);
+      put(out, Math.round(f.x + f.ux * r * .56 + f.tx * .6), Math.round(f.y + f.uy * r * .56 + f.ty * .6), DR_DEEP);
+    }
+  }
+
+  if (mine(pose.headZ)) drawDragonHead(out, frames[0]!.x, frames[0]!.y, pose.angle, pose.time, pose.facing ?? Math.cos(pose.angle) >= 0);
+}
+
+interface Box { x0: number; y0: number; x1: number; y1: number }
+/** The half of the dragon that is behind a column sits in shade, so the wrap reads as depth
+ *  instead of two identical gold ribbons crossing each other. */
+function shadeBehind(pix: Pix, box: Box): void {
+  for (let y = box.y0; y < box.y1; y++) {
+    for (let x = box.x0; x < box.x1; x++) {
+      const i = (y * pix.w + x) * 4;
+      if (!pix.data[i + 3]) continue;
+      pix.data[i] = pix.data[i]! * .84; pix.data[i + 1] = pix.data[i + 1]! * .86; pix.data[i + 2] = pix.data[i + 2]! * .93;
+    }
+  }
+}
+
+function dragonBounds(pose: DragonPose): Box {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const node of pose.nodes) { x0 = Math.min(x0, node.x); y0 = Math.min(y0, node.y); x1 = Math.max(x1, node.x); y1 = Math.max(y1, node.y); }
+  return {
+    // 44px of padding covers the head (horns, whiskers) and the tail flame beyond the spine nodes.
+    x0: Math.max(0, Math.floor(x0 - 44)), y0: Math.max(0, Math.floor(y0 - 44)),
+    x1: Math.min(LOGICAL_W, Math.ceil(x1 + 44)), y1: Math.min(LOGICAL_H, Math.ceil(y1 + 44)),
+  };
+}
+interface DragonLayer { pix: Pix | null; image: ImageData | null; canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null; box: Box | null }
+const dragonLayers: Record<'back' | 'front', DragonLayer> = {
+  back: { pix: null, image: null, canvas: null, ctx: null, box: null },
+  front: { pix: null, image: null, canvas: null, ctx: null, box: null },
+};
+function dragonLayer(key: 'back' | 'front'): DragonLayer {
+  const layer = dragonLayers[key];
+  if (!layer.pix) {
+    const canvas = document.createElement('canvas'); canvas.width = LOGICAL_W; canvas.height = LOGICAL_H;
+    const ctx = canvas.getContext('2d')!; const image = ctx.createImageData(LOGICAL_W, LOGICAL_H);
+    layer.canvas = canvas; layer.ctx = ctx; layer.image = image;
+    layer.pix = { w: LOGICAL_W, h: LOGICAL_H, data: image.data };
+  }
+  return layer;
+}
+
+/** Paint one depth layer of the dragon (call `back` before the pillars and `front` after them). */
+export function paintDragon(ctx: CanvasRenderingContext2D, pose: DragonPose, layer: 'back' | 'front'): void {
+  const target = dragonLayer(layer); const pix = target.pix!; const last = target.box;
+  if (last) for (let y = last.y0; y < last.y1; y++) pix.data.fill(0, (y * LOGICAL_W + last.x0) * 4, (y * LOGICAL_W + last.x1) * 4);
+  rasterDragon(pose, layer, pix);
+  const box = dragonBounds(pose); target.box = box;
+  if (layer === 'back') shadeBehind(pix, box);
+  const w = Math.max(0, box.x1 - box.x0), h = Math.max(0, box.y1 - box.y0);
+  if (!w || !h) return;
+  target.ctx!.putImageData(target.image!, 0, 0, box.x0, box.y0, w, h);
+  ctx.drawImage(target.canvas!, box.x0, box.y0, w, h, box.x0, box.y0, w, h);
+}
+
+/** Rasterise one dragon layer into a fresh buffer (previews and tests; paintDragon is the live path). */
+export function dragonLayerPix(pose: DragonPose, layer: 'back' | 'front'): Pix {
+  const pix = makePix(LOGICAL_W, LOGICAL_H);
+  rasterDragon(pose, layer, pix);
+  if (layer === 'back') shadeBehind(pix, dragonBounds(pose));
+  return pix;
+}
+
+/* Picker / asset-pack portrait: the same procedural dragon posed on one S-curve in three wave
+ * phases. It is rasterised on a scratch canvas and cropped to the union of the three phases,
+ * so no frame ever loses its horns, whiskers or tail flame to the frame edge. */
+let dragonPortraitBox: { x: number; y: number; w: number; h: number } | null = null;
+function dragonPortraitScratch(frame: number): Pix {
+  const p = makePix(240, 120);
+  const phase = frame * (Math.PI * 2 / 3);
+  const nodes: DragonNode[] = [];
+  for (let i = 0; i < 40; i++) {
+    const t = i / 39;
+    nodes.push({ x: 140 - t * 78, y: 60 + Math.sin(t * 7 - phase) * 7 * (.2 + .8 * t), z: 1 });
+  }
+  const head = nodes[0]!, neck = nodes[1]!;
+  rasterDragon({ nodes, angle: Math.atan2(head.y - neck.y, head.x - neck.x), headZ: 1, time: frame * .9, pillarX: null }, 'front', p);
+  return p;
+}
 function buildDragon(frame: number): Pix {
-  const p = makePix(52, 28);
-  const crimson = '#e0492b', light = '#ff8a52', hi = '#ffc490', deep = '#a52f1e', ink = '#43130f';
-  const gold = '#ffd15c', goldHi = '#fff2b4', goldDeep = '#d98f24', ivory = '#fff6d6', flame = '#ff9c3c';
-  const wave = frame === 0 ? -.7 : frame === 1 ? Math.PI - .7 : Math.PI * .5 - .7;
-  const amp = frame === 2 ? 2.1 : 4.1;
-  const flow = frame === 0 ? -1.2 : frame === 1 ? .5 : -.2;
-  const wx = frame === 0 ? -1.2 : frame === 1 ? .7 : 0;
-  const mid = (t: number): [number, number] => [
-    36.2 - 30.6 * t,
-    14.6 + amp * Math.sin(t * 7.2 + wave) * (.3 + .7 * t) - 1.0 * Math.sin(t * Math.PI),
-  ];
-  const rad = (t: number): number => 4.0 - 3.15 * Math.pow(t, .9);
-  const [tx, ty] = mid(1);
-
-  // tail flame tuft (sways with the tail tip)
-  poly(p, [[tx + 2.0, ty - 1.4], [tx - 1.0, ty - 3.0], [tx - 3.6, ty - 1.4], [tx - 2.2, ty + .2], [tx - 3.4, ty + 2.6], [tx + 1.0, ty + 1.8]], gold);
-  put(p, Math.round(tx - 2.2), Math.round(ty + 1.2), goldDeep); put(p, Math.round(tx - 1.4), Math.round(ty - 1.2), goldHi);
-
-  // dorsal spines along the back
-  for (const t of [.22, .4, .58, .76]) {
-    const [x, y] = mid(t); const r = rad(t);
-    poly(p, [[x - 1.4, y - r + 1.6], [x + 1.4, y - r + 1.6], [x - 2.2, y - r - 2.2]], t === .58 ? goldDeep : gold);
-    put(p, Math.round(x - 1.6), Math.round(y - r - 1.6), goldHi);
+  if (!dragonPortraitBox) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const f of [0, 1, 2]) {
+      const pix = dragonPortraitScratch(f);
+      for (let y = 0; y < pix.h; y++) for (let x = 0; x < pix.w; x++) {
+        if (!pix.data[(y * pix.w + x) * 4 + 3]) continue;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+    }
+    dragonPortraitBox = { x: Math.max(0, x0 - 1), y: Math.max(0, y0 - 1), w: x1 - x0 + 3, h: y1 - y0 + 3 };
   }
-
-  // serpentine body: ink silhouette → crimson → gold belly → sunlit back → sparse scales
-  for (let i = 44; i >= 0; i--) { const t = i / 44; const [x, y] = mid(t); dab(p, x, y, rad(t) + .85, ink); }
-  for (let i = 44; i >= 0; i--) { const t = i / 44; const [x, y] = mid(t); dab(p, x, y, rad(t), crimson); }
-  for (let i = 44; i >= 2; i--) {
-    const t = i / 44; const [x, y] = mid(t); const r = rad(t);
-    ellipse(p, x, y + r * .58, Math.max(.5, r * .64), Math.max(.4, r * .38), gold);
+  const box = dragonPortraitBox; const src = dragonPortraitScratch(frame);
+  const out = makePix(box.w, box.h);
+  for (let y = 0; y < box.h; y++) for (let x = 0; x < box.w; x++) {
+    const si = ((box.y + y) * src.w + box.x + x) * 4, di = (y * box.w + x) * 4;
+    out.data[di] = src.data[si]!; out.data[di + 1] = src.data[si + 1]!; out.data[di + 2] = src.data[si + 2]!; out.data[di + 3] = src.data[si + 3]!;
   }
-  for (let i = 44; i >= 3; i -= 3) {
-    const t = i / 44; const [x, y] = mid(t); const r = rad(t);
-    if (r < 1.1) continue;
-    put(p, Math.round(x), Math.round(y + r * .66), goldDeep);
-  }
-  for (let i = 38; i >= 2; i--) {
-    const t = i / 44; const [x, y] = mid(t); const r = rad(t);
-    ellipse(p, x, y - r * .52, Math.max(.4, r * .46), Math.max(.32, r * .24), light);
-  }
-  for (let i = 8; i <= 36; i += 6) {
-    const t = i / 44; const [x, y] = mid(t);
-    put(p, Math.round(x), Math.round(y + .4), deep); put(p, Math.round(x + 1), Math.round(y + 1.4), deep);
-  }
-
-  // small clawed limbs
-  line(p, 31.4, 16.4, 32.6, 19.0, crimson, 2);
-  ellipse(p, 33.6, 19.6, 1.8, 1.2, gold);
-  put(p, 35, 19, goldHi); put(p, 35, 20, goldDeep);
-  line(p, 17.2, 16.8, 15.8, 19.4, crimson, 2);
-  ellipse(p, 14.6, 19.8, 1.7, 1.1, gold);
-  put(p, 13, 19, goldHi); put(p, 13, 20, goldDeep);
-
-  // mane flames behind the head (tips flutter with the stroke)
-  poly(p, [[39.6, 8.0], [35.0 + flow, 3.8], [30.6 + flow, 4.8], [35.4, 9.4]], gold);
-  poly(p, [[38.2, 11.2], [32.2 + flow * .8, 9.2], [29.2 + flow * .8, 11.8], [36.2, 13.0]], flame);
-  poly(p, [[38.8, 13.8], [33.4 + flow * .7, 15.0], [32.0 + flow * .7, 18.0], [37.6, 16.6]], gold);
-  line(p, 34.2 + flow, 6.4, 32.4 + flow, 5.2, goldHi, 1);
-  line(p, 32.8 + flow * .8, 11.0, 30.8 + flow * .8, 11.4, goldHi, 1);
-  line(p, 33.8 + flow * .7, 15.4, 32.6 + flow * .7, 17.2, goldHi, 1);
-  line(p, 31.6 + flow, 12.4, 35.4, 12.8, goldDeep, 1);
-
-  // goatee under the chin
-  poly(p, [[43.2, 15.6], [41.8 + wx * .4, 18.8], [40.4 + wx * .6, 22.2], [42.8, 20.4], [44.8, 16.6]], gold);
-  put(p, Math.round(42.2 + wx * .3), 19, goldHi); put(p, Math.round(41.6 + wx * .4), 20, goldHi);
-
-  // head + snout
-  ellipse(p, 41.8, 11.6, 6.0, 5.3, crimson);
-  ellipse(p, 45.9, 13.3, 3.4, 2.7, crimson);
-  ellipse(p, 40.8, 9.2, 4.2, 1.9, light);
-  ellipse(p, 39.6, 8.2, 2.2, .8, hi);
-  ellipse(p, 46.2, 12.3, 2.2, .9, light);
-  put(p, 48.6, 12, deep);
-  // open smiling mouth with tiny fangs and a golden lower jaw
-  ellipse(p, 45.8, 15.8, 2.8, 1.1, gold);
-  ellipse(p, 46.4, 14.7, 2.0, .8, ink);
-  put(p, 45.8, 14, ivory); put(p, 47, 14, ivory);
-  put(p, 44.8, 16.4, goldHi);
-  // big eye with golden brow
-  ellipse(p, 42.4, 10.9, 2.0, 2.5, '#fff8ea');
-  ellipse(p, 43.2, 11.1, 1.2, 1.8, ink);
-  put(p, 42, 9, '#ffffff'); put(p, 44, 12, '#ffffff');
-  poly(p, [[40.0, 7.6], [45.2, 8.4], [44.8, 9.4], [40.2, 8.8]], goldDeep);
-  put(p, 39, 12, gold); put(p, 40, 13, hi);
-
-  // antlers (鹿角)
-  line(p, 39.8, 7.2, 36.8, 2.8, gold, 2);
-  line(p, 39.4, 6.3, 37.0, 3.2, goldHi, 1);
-  line(p, 38.0, 4.6, 34.2, 3.0, gold, 2);
-  put(p, 34, 3, ivory);
-  line(p, 37.0, 3.2, 37.6, .8, gold, 2);
-  put(p, 38, 1, ivory);
-  line(p, 44.2, 6.6, 43.6, 2.4, goldDeep, 2);
-  line(p, 43.6, 3.8, 46.0, 2.0, gold, 1);
-  put(p, 46, 1, ivory);
-
-  // long whiskers (龙须)
-  line(p, 48.4, 12.0, 50.0, 10.0, gold, 1);
-  line(p, 50.0, 10.0, 49.4 + wx, 7.6, gold, 1);
-  line(p, 49.4 + wx, 7.6, 47.6 + wx, 6.2, gold, 1);
-  put(p, Math.round(47.3 + wx), 5.8, goldHi);
-  line(p, 48.6, 15.0, 50.2, 16.4, gold, 1);
-  line(p, 50.2, 16.4, 49.4 + wx, 19.2, gold, 1);
-  line(p, 49.4 + wx, 19.2, 47.4 + wx, 20.6, gold, 1);
-  put(p, Math.round(47.1 + wx), 21, goldHi);
-
-  outline(p, ink);
-  return offsetPix(p, 0, 3);
+  return out;
 }
 
 function buildTurtle(frame: number, amber: boolean): Pix {
@@ -779,12 +1018,163 @@ function buildSwimmer(frame: number, variant: 'blue' | 'sun' | 'rose'): Pix {
   return p;
 }
 
+/**
+ * Whale-maid swimmer 小鲸 — the tank's chibi whale maid, 48×36, facing right.
+ * The three frames are evenly spaced phases of ONE travelling wave (0→1→2→0):
+ * the whale tail sweeps, the long hair, ahoge and skirt frills follow a beat later,
+ * the legs flutter and the arm paddles, so pond.ts plays them cyclically as a
+ * continuous stroke rather than three unrelated up/down/neutral poses.
+ */
+function buildWhaleSwimmer(frame: number): Pix {
+  const W = 48, H = 36;
+  const p = makePix(W, H);
+  const phase = frame * (Math.PI * 2 / 3);
+  const ink = '#1b2144';
+  const hair = '#3f5fae', hairL = '#6f95e0', hairD = '#2a3f82', hairTip = '#66c4f2';
+  const skin = '#ffe3cf', skinL = '#fff3e6', skinD = '#efb8a0';
+  const eyeW = '#f8fbff', iris = '#3f86e0', irisD = '#1f3f8c', pupil = '#121a36';
+  const blush = '#ff9fb2', mouth = '#d96a78';
+  const white = '#fbfbff', whiteShade = '#c9d2ea';
+  const dress = '#2a315e', dressL = '#3d487c', dressD = '#1b2044', gold = '#e0b96c';
+  const bow = '#5fa8e8', bowL = '#9bd6ff', finPale = '#b9c8ea';
+
+  /** Travelling wave: parts further back trail the phase by a larger lag. */
+  const wave = (lag: number, amp: number): number => Math.sin(phase - lag) * amp;
+  /** Tapered hair ribbon: ink casing, hair core, highlight, and a thin cyan tip on the last segment. */
+  const strand = (pts: readonly Point[], thick: number, fill: string, hi: string): void => {
+    for (let i = 0; i + 1 < pts.length; i++) line(p, pts[i]![0], pts[i]![1], pts[i + 1]![0], pts[i + 1]![1], ink, thick + 2.2);
+    for (let i = 0; i + 1 < pts.length; i++) line(p, pts[i]![0], pts[i]![1], pts[i + 1]![0], pts[i + 1]![1], fill, thick);
+    for (let i = 0; i + 1 < pts.length - 1; i++) line(p, pts[i]![0], pts[i]![1] - 1, pts[i + 1]![0], pts[i + 1]![1] - 1, hi, 1);
+    const a = pts[pts.length - 2]!, b = pts[pts.length - 1]!;
+    const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+    const tip = 3.2;
+    line(p, b[0] - dx / len * tip, b[1] - dy / len * tip, b[0], b[1], hairTip, Math.max(1.6, thick - 1.5));
+  };
+
+  // ---- whale tail: glossy navy tail sweeping low below the legs into a two-lobed fluke ----
+  const sw = Math.sin(phase - .4);
+  const t1: Point = [15.6, 30.0 + sw * .4];
+  const t2: Point = [10.8, 30.2 + sw * 1.2];
+  const t3: Point = [7.6, 28.4 + sw * 2.0];
+  const upper: Point = [3.2, 24.6 + sw * 2.2];
+  const notch: Point = [5.4, 29.0 + sw * 2.1];
+  const lower: Point = [4.2, 31.6 + sw * 1.8];
+  poly(p, [t3, [2.4, 24.2 + sw * 2.2], [4.6, 29.0 + sw * 2.1], [3.2, 32.4 + sw * 1.8]], ink);
+  poly(p, [t3, upper, notch], dressL);
+  poly(p, [t3, notch, lower], dressL);
+  poly(p, [notch, lower, [4.8, 30.0 + sw * 1.9], [5.8, 28.6 + sw * 2.05]], finPale);
+  line(p, 20.4, 27.6, t1[0], t1[1], ink, 7.4); line(p, t1[0], t1[1], t2[0], t2[1], ink, 6.4); line(p, t2[0], t2[1], t3[0], t3[1], ink, 5.4);
+  line(p, 20.4, 27.6, t1[0], t1[1], dressL, 5.0); line(p, t1[0], t1[1], t2[0], t2[1], dressL, 4.2); line(p, t2[0], t2[1], t3[0], t3[1], dressL, 3.4);
+  line(p, 19.0, 26.2, 15.2, 28.2 + sw * .4, finPale, 1);
+  line(p, 13.6, 28.6 + sw * .8, 10.8, 28.8 + sw * 1.3, finPale, 1);
+
+  // ---- long wavy hair streaming behind the head (roots hidden by the head/body) ----
+  ellipse(p, 31.8, 14.8, 4.2, 6.2, hairD);
+  strand([[31.2, 9.8], [26.4, 7.4 + wave(.4, 1.0)], [21.4, 9.0 + wave(.9, 1.4)], [16.4, 7.2 + wave(1.4, 1.8)], [11.8, 8.8 + wave(1.9, 2.2)]], 3.8, hair, hairL);
+  strand([[31.0, 14.4], [26.2, 14.0 + wave(.6, .9)], [21.6, 15.6 + wave(1.1, 1.3)], [17.4, 14.8 + wave(1.6, 1.5)]], 2.6, hairD, hair);
+  strand([[31.4, 18.6], [26.6, 20.6 + wave(.5, .8)], [21.6, 19.6 + wave(1.0, 1.2)], [16.6, 21.6 + wave(1.5, 1.6)], [12.2, 20.0 + wave(2.0, 2.0)]], 3.8, hair, hairL);
+
+  // ---- whale-fin ear behind the head (pale scalloped underside, sways with the stroke) ----
+  const earSway = Math.sin(phase - .3) * .8;
+  poly(p, [[32.6, 9.2], [26.8, 5.8 + earSway], [21.8, 7.4 + earSway], [24.2, 10.4 + earSway], [30.4, 12.8]], ink);
+  poly(p, [[31.6, 9.6], [27.0, 7.0 + earSway], [23.4, 8.1 + earSway], [25.0, 9.9 + earSway], [30.2, 12.0]], dress);
+  poly(p, [[26.2, 9.9 + earSway], [30.2, 11.6], [29.2, 12.4], [25.2, 10.9 + earSway]], finPale);
+
+  // ---- legs: alternating flutter kick trailing behind the skirt, above the tail ----
+  const kick = Math.sin(phase + Math.PI / 2);
+  const farKneeY = 25.2 - kick * .8, farFootY = 25.6 - kick * 1.1;
+  line(p, 17.6, 24.6, 13.2, farKneeY, ink, 4.2); line(p, 13.2, farKneeY, 10.6, farFootY, ink, 4.0);
+  line(p, 17.6, 24.6, 13.2, farKneeY, skinD, 2.4); line(p, 13.2, farKneeY, 10.6, farFootY, skinD, 2.2);
+  ellipse(p, 9.2, farFootY + .4, 2.2, 1.3, dressD);
+  const nearKneeY = 25.6 + kick * .9, nearFootY = 26.0 + kick * 1.2;
+  line(p, 17.2, 25.2, 12.8, nearKneeY, ink, 4.4); line(p, 12.8, nearKneeY, 10.2, nearFootY, ink, 4.2);
+  line(p, 17.2, 25.2, 12.8, nearKneeY, skin, 2.6); line(p, 12.8, nearKneeY, 10.2, nearFootY, skin, 2.4);
+  rect(p, 9, Math.round(nearFootY) - 1, 2, 2, white);
+  ellipse(p, 8.0, nearFootY + .5, 2.4, 1.4, dress);
+  put(p, 7, Math.round(nearFootY + .2), dressL);
+
+  // ---- neck + maid dress: navy bodice, skirt flaring back, white frilled hem, gold trim, apron ----
+  ellipse(p, 33.6, 21.0, 2.0, 1.6, skinD);
+  poly(p, [[32.6, 19.4], [28.6, 19.0], [22.0, 20.4], [16.2, 23.0], [13.8, 25.8], [15.6, 28.2], [21.6, 27.6], [27.8, 25.8], [33.2, 22.6]], dress);
+  line(p, 30.2, 20.2, 23.0, 21.6, dressL, 1);
+  line(p, 17.2, 24.8, 24.0, 25.4, dressD, 1);
+  for (const [hx, hy, hr] of [[14.8, 26.2, 1.2], [16.8, 27.5, 1.25], [19.2, 28.0, 1.2], [21.4, 27.8, 1.1]] as const) {
+    ellipse(p, hx, hy, hr, hr * .8, white);
+    put(p, Math.round(hx), Math.round(hy + 1), whiteShade);
+  }
+  line(p, 15.6, 24.6, 22.8, 25.6, gold, 1); put(p, 17.2, 23.8, gold);
+  poly(p, [[24.6, 21.0], [31.2, 20.2], [31.8, 24.4], [25.6, 25.6], [23.4, 23.2]], white);
+  line(p, 23.8, 23.0, 25.6, 25.2, whiteShade, 1); line(p, 25.6, 25.2, 31.6, 23.8, whiteShade, 1);
+  // tiny whale emblem on the apron: navy body + tail, pale spout
+  put(p, 26, 23, dress); put(p, 27, 23, dress); put(p, 28, 23, dress);
+  put(p, 25, 22, dress); put(p, 25, 24, dress); put(p, 26, 22, dress); put(p, 26, 24, dress);
+  put(p, 27, 22, bowL); put(p, 28, 22, bowL);
+  // chest bow with a bright gem
+  put(p, 31, 20, ink); put(p, 33, 20, ink); put(p, 31, 21, ink); put(p, 33, 21, ink); put(p, 32, 20, bowL); put(p, 32, 21, dressL);
+
+  // ---- chibi head: big skin oval, two sparkling eyes, blush and an open smile ----
+  ellipse(p, 38.0, 14.6, 7.2, 7.2, skin);
+  ellipse(p, 42.4, 18.0, 1.5, 1.2, skinL);
+  // far eye
+  ellipse(p, 35.9, 15.8, 1.8, 2.2, eyeW); ellipse(p, 36.2, 16.1, 1.2, 1.75, iris); ellipse(p, 36.2, 16.8, .85, .85, irisD); ellipse(p, 36.3, 16.2, .6, .95, pupil);
+  put(p, 35, 14, eyeW); put(p, 36, 17, eyeW);
+  // near eye
+  ellipse(p, 41.4, 15.6, 2.2, 2.6, eyeW); ellipse(p, 41.8, 15.9, 1.45, 2.0, iris); ellipse(p, 41.8, 16.7, 1.0, 1.0, irisD); ellipse(p, 41.9, 16.1, .7, 1.05, pupil);
+  put(p, 41, 14, eyeW); put(p, 42, 17, eyeW); put(p, 40, 13, eyeW);
+  // blush + open smiling mouth
+  put(p, 33, 18, blush); put(p, 34, 18, blush); put(p, 44, 18, blush); put(p, 45, 17, blush);
+  ellipse(p, 38.6, 19.9, 1.7, 1.35, ink); ellipse(p, 38.6, 19.9, 1.25, 1.0, mouth); put(p, 38, 20, blush);
+
+  // ---- hair cap with jagged fringe over the forehead, side locks ----
+  poly(p, [[30.4, 13.4], [31.0, 9.4], [33.8, 5.8], [37.8, 4.2], [41.8, 4.4], [45.0, 6.4], [46.8, 9.8], [46.6, 12.6], [45.4, 12.0], [44.4, 12.6], [43.2, 11.0], [41.8, 12.4], [40.4, 10.8], [38.8, 12.2], [37.2, 10.6], [35.6, 12.4], [34.0, 10.8], [32.4, 12.8], [31.2, 12.0]], hair);
+  ellipse(p, 36.6, 6.8, 3.4, 1.0, hairL);
+  put(p, 38, 5, hairL); put(p, 39, 5, hairL); put(p, 40, 6, hairL); put(p, 35, 8, hairL); put(p, 34, 8, hairL);
+  put(p, 43, 8, hairL); put(p, 44, 9, hairL); put(p, 42, 9, hairL); put(p, 37, 10, hairL);
+  poly(p, [[31.2, 11.6], [33.4, 11.8], [33.0, 15.6], [32.2, 19.2], [30.8, 21.4], [30.2, 17.6], [30.4, 13.6]], hairD);
+  line(p, 31.8, 12.6, 31.6, 16.6, hairL, 1);
+  ellipse(p, 30.8, 21.0, .8, 1.0, hairTip);
+  poly(p, [[45.6, 10.6], [47.0, 11.6], [46.6, 15.0], [45.8, 13.2]], hairD);
+  put(p, 46, 12, hairL);
+
+  // ---- ahoge bouncing on top of the head ----
+  const ahoge: Point[] = [[34.8, 5.6], [33.2, 3.0 + wave(.2, .3)], [29.4, 2.2 + wave(.4, .5)], [25.6, 3.4 + wave(.6, .8)]];
+  for (let i = 0; i + 1 < ahoge.length; i++) line(p, ahoge[i]![0], ahoge[i]![1], ahoge[i + 1]![0], ahoge[i + 1]![1], ink, 3.0);
+  for (let i = 0; i + 1 < ahoge.length; i++) line(p, ahoge[i]![0], ahoge[i]![1], ahoge[i + 1]![0], ahoge[i + 1]![1], hair, 1.7);
+  line(p, ahoge[3]![0] - 1.6, ahoge[3]![1] + .5, ahoge[3]![0], ahoge[3]![1], hairTip, 1.3);
+
+  // ---- white frilled maid headdress arcing over the hair ----
+  const arcPt = (deg: number, rx: number, ry: number): Point => { const a = deg * Math.PI / 180; return [37.0 + Math.cos(a) * rx, 11.6 + Math.sin(a) * ry]; };
+  for (let i = 0; i < 7; i++) { const [fx, fy] = arcPt(201 + i * 22.5, 8.5, 7.9); ellipse(p, fx, fy, 2.2, 2.0, ink); }
+  for (let i = 0; i < 7; i++) { const [fx, fy] = arcPt(201 + i * 22.5, 8.5, 7.9); ellipse(p, fx, fy, 1.8, 1.6, white); put(p, Math.round(fx), Math.round(fy + 1.1), whiteShade); put(p, Math.round(fx - .8), Math.round(fy + .6), whiteShade); }
+  for (let i = 0; i < 14; i++) { const [x0, y0] = arcPt(203 + i * 10, 7.3, 6.7); const [x1, y1] = arcPt(213 + i * 10, 7.3, 6.7); line(p, x0, y0, x1, y1, white, 2.2); }
+  for (let i = 0; i < 14; i++) { const [x0, y0] = arcPt(203 + i * 10, 6.2, 5.7); const [x1, y1] = arcPt(213 + i * 10, 6.2, 5.7); line(p, x0, y0, x1, y1, hairD, 1); }
+
+  // ---- blue ribbon bow pinned at the fin root, left of the headdress ----
+  poly(p, [[26.2, 8.8], [21.2, 6.0], [21.8, 9.4]], ink);
+  poly(p, [[26.2, 9.2], [21.4, 12.2], [22.0, 9.4]], ink);
+  poly(p, [[26.0, 8.8], [22.2, 6.8], [22.6, 9.2]], bow);
+  poly(p, [[26.0, 9.2], [22.4, 11.6], [22.8, 9.4]], bow);
+  ellipse(p, 26.2, 9.1, 1.6, 1.5, ink); ellipse(p, 26.2, 9.1, 1.1, 1.0, bowL);
+
+  // ---- near arm with white puff sleeve and paddling hand (in front of the apron) ----
+  const paddle = Math.sin(phase + 1.4);
+  const handX = 36.0 + Math.cos(phase + 1.4) * 1.0, handY = 26.6 + paddle * 1.3;
+  line(p, 33.0, 24.4, 34.4, 25.2, ink, 4.6); line(p, 34.4, 25.2, handX, handY, ink, 4.0);
+  ellipse(p, 32.0, 24.0, 2.8, 2.6, ink); ellipse(p, 32.0, 24.0, 2.1, 1.9, white); put(p, 31, 24, whiteShade); put(p, 32, 25, whiteShade);
+  line(p, 34.4, 25.2, handX, handY, skin, 2.2);
+  ellipse(p, handX + .4, handY, 1.6, 1.3, skinL);
+
+  outline(p, ink);
+  return p;
+}
+
 const fishBuilders: Record<CreatureKind, (frame: number) => Pix> = {
   clown: buildClown, tangblue: buildTangBlue, tangyellow: buildTangYellow, puffer: buildPuffer, angel: buildAngel,
   dragon: buildDragon,
   'turtle-green': frame => buildTurtle(frame, false), 'turtle-amber': frame => buildTurtle(frame, true),
   'octo-coral': frame => buildOctopus(frame, 'coral'), 'octo-violet': frame => buildOctopus(frame, 'violet'), 'octo-jade': frame => buildOctopus(frame, 'jade'),
   'swimmer-blue': frame => buildSwimmer(frame, 'blue'), 'swimmer-sun': frame => buildSwimmer(frame, 'sun'), 'swimmer-rose': frame => buildSwimmer(frame, 'rose'),
+  'swimmer-whale': buildWhaleSwimmer,
 };
 const fishCache = new Map<string, Pix>();
 /** Every creature sheet has 3 frames: 0 up-stroke, 1 down-stroke, 2 neutral glide. */
@@ -1093,9 +1483,96 @@ export function paintReefBase(ctx: CanvasRenderingContext2D): void {
   drawSprite(ctx, reefCanvas(), 0, 0);
 }
 
-/** Seaweed, clam and seahorse: small stepped pixel motions. */
-export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number): void {
-  // --- seaweed blades on the left, swaying in quantised steps ---
+/* ------------------------------------------------------------------ *
+ * Dragon pillars — jade columns with gold bands, standing on the sand
+ * ------------------------------------------------------------------ */
+const JADE_HI = '#e6f5ee', JADE = '#bfdfd1', JADE_M = '#93c0ae', JADE_D = '#5f9482', JADE_INK = '#23443b';
+const BAND = '#ffd15c', BAND_D = '#c98a1e';
+
+function buildPillar(def: PillarDef): Pix {
+  const hw = def.halfWidth;
+  const w = (hw + 8) * 2, h = def.bottom - def.top + 6;
+  const p = makePix(w, h);
+  const cx = w / 2;
+  const shaftTop = 12, shaftBottom = h - 12;
+  // shaft: lit left edge, fluted middle, shaded right flank
+  for (let x = cx - hw; x < cx + hw; x++) {
+    const k = x - (cx - hw);
+    const color = k < 2 ? JADE_HI : k >= hw * 2 - 2 ? JADE_D : k % 3 === 2 ? JADE_M : JADE;
+    rect(p, x, shaftTop, 1, shaftBottom - shaftTop, color);
+  }
+  // gold bands every few spans, overhanging the shaft by a pixel
+  for (let y = shaftTop + 20; y < shaftBottom - 12; y += 26) {
+    rect(p, cx - hw - 1, y, hw * 2 + 2, 2, BAND);
+    rect(p, cx - hw - 1, y + 1, hw * 2 + 2, 1, BAND_D);
+  }
+  // carved capital: two overhanging slabs, a cloud-scroll notch and a gold collar
+  rect(p, cx - hw - 5, 3, hw * 2 + 10, 4, JADE_M);
+  rect(p, cx - hw - 5, 3, hw * 2 + 10, 1, JADE_HI);
+  rect(p, cx - hw - 5, 6, hw * 2 + 10, 1, JADE_D);
+  rect(p, cx - hw - 3, 7, hw * 2 + 6, 3, JADE);
+  rect(p, cx - hw - 3, 7, hw * 2 + 6, 1, JADE_HI);
+  for (const dx of [-4, 0, 4]) { put(p, cx + dx - 1, 4, JADE_D); put(p, cx + dx, 5, JADE_D); }
+  rect(p, cx - hw - 1, 10, hw * 2 + 2, 2, BAND);
+  rect(p, cx - hw - 1, 11, hw * 2 + 2, 1, BAND_D);
+  // plinth: a step, a gold ring and a wide foot
+  rect(p, cx - hw - 3, shaftBottom, hw * 2 + 6, 4, JADE_M);
+  rect(p, cx - hw - 3, shaftBottom, hw * 2 + 6, 1, JADE_HI);
+  rect(p, cx - hw - 1, shaftBottom + 4, hw * 2 + 2, 2, BAND);
+  rect(p, cx - hw - 1, shaftBottom + 5, hw * 2 + 2, 1, BAND_D);
+  rect(p, cx - hw - 6, shaftBottom + 6, hw * 2 + 12, 6, JADE_D);
+  rect(p, cx - hw - 6, shaftBottom + 6, hw * 2 + 12, 1, JADE_M);
+  // a little reef life creeping up the foot
+  put(p, cx - hw - 5, shaftBottom + 8, PINK_L); put(p, cx - hw - 4, shaftBottom + 9, PINK); put(p, cx - hw - 6, shaftBottom + 10, PINK_L);
+  put(p, cx + hw + 3, shaftBottom + 7, GREEN); put(p, cx + hw + 4, shaftBottom + 8, GREEN_L); put(p, cx + hw + 5, shaftBottom + 9, GREEN_D);
+  put(p, cx - 2, shaftBottom + 10, GREEN_D); put(p, cx - 1, shaftBottom + 9, GREEN);
+  outline(p, JADE_INK);
+  return p;
+}
+
+/** The pillars, drawn between the dragon's back layer and its front layer. */
+export function paintPillars(ctx: CanvasRenderingContext2D): void {
+  for (const pillar of PILLARS) {
+    const sprite = pixCanvas(`pillar:${pillar.id}`, () => buildPillar(pillar));
+    drawSprite(ctx, sprite, pillar.x - sprite.width / 2, pillar.top - 3);
+  }
+}
+
+/** One pillar as a standalone buffer (previews and tests). */
+export function pillarPix(def: PillarDef): Pix { return buildPillar(def); }
+
+/** Ambient state the scenery motion reacts to (all optional so old callers keep the calm daytime look). */
+export interface ReefMotionOptions {
+  tempo?: 'calm' | 'busy' | 'surge';
+  reduced?: boolean;
+  /** 0..1 night mix: the water settles down after dark. */
+  night?: number;
+  /** 0..1 decaying plant disturbance after a tap or a resident slipping into the kelp. */
+  rustle?: number;
+  /** A resident is tucked in the kelp: blades lean in and close over it. */
+  kelpHidden?: boolean;
+  /** 0..1 peek pulse of the kelp hider: the blades twitch around it. */
+  kelpPeek?: number;
+  /** A resident is perched on the pink coral: a couple of tips catch the light. */
+  coralPerched?: boolean;
+  /** A resident is hidden in the cave mouth. */
+  caveHidden?: boolean;
+}
+
+/** Seaweed, short grass, clam and seahorse: small stepped pixel motions. */
+export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number, opts: ReefMotionOptions = {}): void {
+  const tempo = opts.tempo ?? 'calm';
+  const reduced = opts.reduced ?? false;
+  const night = Math.max(0, Math.min(1, opts.night ?? 0));
+  const rustle = Math.max(0, Math.min(1, opts.rustle ?? 0));
+  const kelpPeek = Math.max(0, Math.min(1, opts.kelpPeek ?? 0));
+  // Water energy: a busy machine stirs the tank, night calms it, reduced motion keeps it barely moving.
+  const energy = reduced ? .25 : (tempo === 'surge' ? 1.5 : tempo === 'busy' ? 1.22 : 1) * (1 - night * .25);
+  const amp = energy * (1 + rustle * .9);
+  const stepHz = 2.4 + rustle * 2.4;
+  const swayT = Math.floor(t * stepHz) / stepHz;
+
+  // --- tall kelp blades on the left, swaying in quantised steps ---
   const blades: readonly [number, number, number, number, number, string, string, string][] = [
     [47, 242, 70, 0.4, 4, '#2f6b48', GREEN_D, GREEN],
     [56, 243, 92, 1.9, 5, GREEN_D, GREEN, GREEN_L],
@@ -1104,11 +1581,16 @@ export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number): void 
     [83, 242, 66, 5.3, 5, GREEN, GREEN_L, GREEN_HI],
     [92, 243, 54, 2.6, 4, GREEN_D, GREEN, GREEN_L],
   ];
-  const swayT = Math.floor(t * 2.4) / 2.4;
   for (const [bx, by, height, phase, width, dark, mid, light] of blades) {
     for (let y = 0; y < height; y += 2) {
       const k = y / height; // 0 rooted, 1 tip
-      const bend = Math.sin(k * 3.1 + phase + swayT * 1.35) * 6.5 * k + Math.sin(swayT * .85 + phase * 1.7) * 2.4 * k;
+      let bend = (Math.sin(k * 3.1 + phase + swayT * 1.35) * 6.5 * k + Math.sin(swayT * .85 + phase * 1.7) * 2.4 * k) * amp;
+      if (opts.kelpHidden) {
+        // blades around the occupant lean toward it and shiver when it peeks out
+        const near = Math.max(0, 1 - Math.abs(bx - 64) / 36);
+        bend += (64 - bx) * .24 * near * (.55 + .45 * k);
+        bend += Math.sin(t * 8.4 + phase) * 1.5 * near * kelpPeek;
+      }
       const x = Math.round(bx + bend);
       const yy = by - height + y;
       const w = k > .84 ? 2 : k > .5 ? width - 1 : width;
@@ -1119,12 +1601,43 @@ export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number): void 
       if (k > .9) { ctx.fillStyle = GREEN_HI; ctx.fillRect(x, yy, 2, 2); }
     }
   }
+  // --- short foreground grass tufts between the tubes and the cave, and beside the cave's right foot ---
+  const tufts: readonly [number, number, number, number, number][] = [
+    [131, 244, 20, 0.7, 2],
+    [135, 245, 28, 2.2, 3],
+    [139, 244, 18, 3.9, 2],
+    [143, 245, 24, 5.1, 2],
+    [187, 243, 18, 1.3, 2],
+    [191, 244, 24, 3.1, 3],
+    [195, 243, 16, 4.7, 2],
+  ];
+  for (const [bx, by, height, phase, width] of tufts) {
+    for (let y = 0; y < height; y += 2) {
+      const k = y / height;
+      const bend = (Math.sin(k * 2.8 + phase + swayT * 1.5) * 5.2 * k + Math.sin(swayT * .9 + phase * 1.4) * 1.8 * k) * amp;
+      const x = Math.round(bx + bend);
+      const yy = by - height + y;
+      const w = k > .84 ? 1 : k > .5 ? width - 1 : width;
+      ctx.fillStyle = GREEN_D; ctx.fillRect(x, yy, w, 2);
+      ctx.fillStyle = GREEN; ctx.fillRect(x, yy, Math.max(1, w - 1), 1);
+      if (k > .35) { ctx.fillStyle = GREEN_L; ctx.fillRect(x, yy, 1, 2); }
+      if (k > .9) { ctx.fillStyle = GREEN_HI; ctx.fillRect(x, yy, 1, 2); }
+    }
+  }
+  // --- a perched resident makes the coral tips catch the light ---
+  if (opts.coralPerched) {
+    const tw = Math.floor(t * 3) % 3;
+    ctx.fillStyle = 'rgba(255,241,214,.78)';
+    ctx.fillRect(247 + (tw - 1) * 6, 193 - (tw === 1 ? 5 : 2), 1, 1);
+    ctx.fillStyle = 'rgba(255,209,220,.7)';
+    ctx.fillRect(259, 206 + (tw === 2 ? 1 : 0), 1, 1);
+  }
   // --- seahorse bobbing near the left reeds ---
-  const seaFrame = Math.floor(t * 2.4) % 2;
-  const bob = Math.floor(t * 1.6) % 2;
+  const seaFrame = Math.floor(t * (reduced ? 1 : 2.4)) % 2;
+  const bob = Math.floor(t * (reduced ? .5 : 1.6)) % 2;
   drawSprite(ctx, spriteCanvas('seahorse', seaFrame), 42, 146 + bob);
   // --- clam gently breathing ---
-  const clamOpen = Math.floor(t * 1.1) % 2;
+  const clamOpen = Math.floor(t * (reduced ? .35 : 1.1 + energy * .18)) % 2;
   const clamPix = clamPixCache[clamOpen]!;
   drawSprite(ctx, pixCanvas(`clam:${clamOpen}`, () => clamPix), 210, 220);
 }

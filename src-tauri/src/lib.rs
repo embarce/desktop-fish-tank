@@ -208,6 +208,33 @@ fn apply_tank_layer(app: &AppHandle, layer: Layer) -> Result<LayerState, String>
 #[tauri::command]
 fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { apply_tank_layer(&app, layer) }
 
+#[tauri::command]
+async fn set_shelf_open(app: AppHandle, open: bool) -> Result<(), String> {
+    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
+    window::present_shelf(&tank, open).map_err(|_| "无法切换潮汐匣窗口".to_string())?;
+    if !open {
+        // The compact tray is temporarily normal level; restore the user's
+        // normal/floating choice when they return to the aquarium.
+        let current = tank_layer_state(app.clone()).await?;
+        if current.effective == Layer::Normal {
+            if let Ok(layer) = apply_tank_layer(&app, Layer::Floating) { let _ = app.emit("tank-layer", layer); }
+        }
+    }
+    Ok(())
+}
+
+/// Start a native drag of the frameless tank window from the grab handle or brand badge.
+#[tauri::command]
+fn begin_tank_drag(app: AppHandle) -> Result<(), String> {
+    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
+    #[cfg(target_os = "macos")]
+    if let Ok(ptr) = tank.ns_window() {
+        unsafe { window::native_begin_drag(ptr as *mut std::ffi::c_void); }
+        return Ok(());
+    }
+    tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
+}
+
 /// Resize the tank window to a scale of its full 640×560 layout and re-park it in
 /// the bottom-right corner. The tank window owns the matching CSS scale, so the
 /// clamped value is echoed back as an event instead of being applied twice.
@@ -215,7 +242,7 @@ fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { 
 fn set_tank_scale(app: AppHandle, scale: f64) -> Result<f64, String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     let clamped = window::clamp_scale(scale);
-    window::place(&tank, clamped).map_err(|_| "无法调整鱼缸窗口大小")?;
+    window::resize(&tank, clamped, false).map_err(|_| "无法调整鱼缸窗口大小")?;
     let _ = app.emit("tank-scale", clamped);
     Ok(clamped)
 }
@@ -285,13 +312,6 @@ fn porter_pick(app: AppHandle, state: State<'_, AppState>, origin: ShelfOrigin) 
     Ok(ShelfUpdate { shelf, skipped })
 }
 
-/// Background auto-pick: a file copy in the system pasteboard lands in the shelf
-/// without a click. Text copies are already handled by the clipboard watcher.
-fn auto_pick_file(app: &AppHandle) {
-    let Some(state) = app.try_state::<AppState>() else { return; };
-    let _ = take_shelf_entries(app, &state, ShelfOrigin::Bulk);
-}
-
 #[tauri::command]
 fn porter_stage(app: AppHandle, state: State<'_, AppState>, id: u64) -> Result<(), String> {
     let mut ledger = state.worker.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -319,6 +339,40 @@ fn porter_stage(app: AppHandle, state: State<'_, AppState>, id: u64) -> Result<(
 
 impl AppState { fn worker_dir(&self) -> &std::path::Path { &self.porter_dir } }
 
+/// Remove a failed export only before the OS accepts ownership of it.
+fn cleanup_exports(exports: &[std::path::PathBuf]) {
+    for path in exports {
+        let _ = fs::remove_file(path);
+        if let Some(dir) = path.parent() { let _ = fs::remove_dir(dir); }
+    }
+}
+
+#[tauri::command]
+async fn porter_copy(app: AppHandle, state: State<'_, AppState>, ids: Vec<u64>) -> Result<(), String> {
+    let clipboard = state.clipboard.clone();
+    let worker = state.worker.clone();
+    let cache = state.worker_dir().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _gate = clipboard.gate_for_writer();
+        let ledger = worker.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if ids.is_empty() || ids.len() > 32 { return Err("请选择 1–32 个文件复制".into()); }
+        let mut exports = Vec::with_capacity(ids.len());
+        for id in ids {
+            let name = ledger.files.iter().find(|(file, _)| file.id == id).map(|(file, _)| file.name.clone()).ok_or("文件不在潮汐匣内")?;
+            match porter::export(&ledger, id, &cache, &name) {
+                Ok(path) => exports.push(path),
+                Err(error) => { cleanup_exports(&exports); return Err(error); }
+            }
+        }
+        if let Err(error) = native::set_clipboard(&exports) { cleanup_exports(&exports); return Err(error); }
+        clipboard.mark_own_write();
+        drop(ledger);
+        let copied = app.state::<AppState>().worker.inner.lock().unwrap_or_else(|p| p.into_inner()).public();
+        let _ = app.emit("porter-shelf", &copied);
+        Ok(())
+    }).await.map_err(|_| "文件复制任务异常结束".to_string())?
+}
+
 #[tauri::command]
 fn porter_remove(app: AppHandle, state: State<'_, AppState>, id: u64) -> Result<(), String> {
     let mut ledger = state.worker.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -330,6 +384,10 @@ fn porter_remove(app: AppHandle, state: State<'_, AppState>, id: u64) -> Result<
     ledger.files.retain(|(file, _)| file.id != id);
     ledger.staged.remove(&id);
     ledger.reserved = ledger.reserved.saturating_sub(staged_bytes);
+    // Recent named exports may be in use by pasted apps. Clean only exports
+    // belonging to this shelf item, leaving other files intact.
+    let exchange = porter::export_dir(state.worker_dir()).join(format!("f{id}-{}", std::process::id()));
+    if exchange.is_dir() { let _ = fs::remove_dir_all(&exchange); }
     if staged.exists() { fs::remove_file(&staged).map_err(|_| "文件正被占用，暂未删除")?; }
     let shelf = ledger.public();
     drop(ledger);
@@ -358,10 +416,13 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, set_tank_scale, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
+            let export_dir = porter::export_dir(&cache_dir);
+            fs::create_dir_all(&export_dir)?;
+            clipboard::register_export_root(fs::canonicalize(&export_dir)?);
             let data_dir = app.path().app_data_dir()?;
             fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("lantern-tide.sqlite3");
@@ -379,9 +440,7 @@ pub fn run() {
                 db: database.clone(), db_path, clipboard: clipboard_runtime.clone(),
                 memory_busy: Arc::new(AtomicBool::new(false)), sampler_stop: sampler_stop.clone(),
             });
-            clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime, move |handle| {
-                auto_pick_file(handle);
-            });
+            clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime);
             spawn_sampler(app.handle().clone(), sampler_stop);
             Ok(())
         }).on_window_event(window::on_window_event);

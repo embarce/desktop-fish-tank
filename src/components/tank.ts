@@ -1,12 +1,13 @@
 import { Pond } from '../app/domain/pond';
-import { tide } from '../app/domain/tide';
+import { SPOT_BY_ID } from '../app/domain/scenery';
+import { tide, viewScale } from '../app/domain/tide';
 import { fixed } from '../app/domain/tide';
 import { clampResidentSelection, residentSelectionKey, type ClipboardEntry, type Environment, type LayerState, type Mode, type ResidentSelection, type Settings, type ShelvedFile, type Snapshot } from '../app/domain/model';
 import { layerControl } from '../app/domain/ponder';
 import * as bridge from '../app/domain/bridge';
 import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
-import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintClock, paintNightLights, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
+import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintClock, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
@@ -19,13 +20,20 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const top = el('div', { class: 'tank-top' });
   const brandMark = el('span', { class: 'monogram', 'aria-hidden': 'true' }); brandMark.innerHTML = emblemSvg(32);
   const brand = el('div', { class: 'plate' }, [brandMark, el('span', {}, [el('span', { class: 'brand-kicker' }, ['LANTERN TIDE']), el('span', { class: 'brand-name' }, ['潮汐窗'])])]);
-  const dragHandle = el('div', { class: 'drag-grip', 'aria-hidden': 'true' });
-  const stateLine = el('span', { class: 'state-read' });
-  top.append(el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), stateLine]), brand, dragHandle);
+  const dragHandle = el('div', { class: 'drag-grip', 'aria-hidden': 'true', title: '按住拖动鱼缸' });
   dragHandle.innerHTML = '<i></i><i></i><i></i><i></i><i></i><i></i>';
+  const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' });
+  railToggle.innerHTML = ICON('collapse');
+  const topControls = el('div', { class: 'top-controls' }, [railToggle, dragHandle]);
+  const stateLine = el('span', { class: 'state-read' });
+  top.append(el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), stateLine]), brand, topControls);
   top.addEventListener('pointerdown', event => {
     const target = event.target as Node;
-    if (event.target === top || event.target === dragHandle || brand.contains(target)) void bridge.windowAction('drag').catch(() => {});
+    if (railToggle.contains(target)) return;
+    if (event.target === top || topControls.contains(target) || brand.contains(target)) {
+      event.preventDefault();
+      void bridge.beginTankDrag().catch(e => bridge.reportUiIssue('settings', e));
+    }
   });
 
   const description = el('p', { class: 'tide-line', 'aria-live': 'polite' });
@@ -50,15 +58,16 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   // without leaving the tank, alongside file references picked from the pasteboard.
   const clipCount = el('span', { class: 'clip-count' });
   const clipRows = el('ul', { class: 'clip-rows', 'aria-label': '匣内剪贴板' });
-  const clipboardSection = el('section', { class: 'clip-section', 'aria-label': '剪贴板预览' }, [
-    el('div', { class: 'clip-head' }, [el('span', { class: 'clip-title' }, ['剪贴板']), clipCount]),
+  const clipboardToggle = el('button', { type: 'button', class: 'clip-toggle', 'aria-label': '展开剪贴板', 'aria-expanded': 'false', 'aria-controls': 'shelf-clipboard' });
+  const clipboardSection = el('section', { class: 'clip-section', id: 'shelf-clipboard', 'aria-label': '剪贴板预览' }, [
+    el('div', { class: 'clip-head' }, [el('span', { class: 'clip-title' }, ['剪贴板']), el('div', { class: 'clip-heading-end' }, [clipCount, clipboardToggle])]),
     clipRows,
   ]);
   const rows = el('ul', { class: 'shelf-rows', 'aria-label': '匣内文件' });
   const shelfActions = el('div', { class: 'shelf-actions' });
   const pasteButton = el('button', { type: 'button', class: 'ink-btn' }, [el('span', {}, ['从剪贴板拾取'])]);
   const stageButton = el('button', { type: 'button', class: 'ink-btn solidify-btn' });
-  const allCopy = el('button', { type: 'button', class: 'quiet-text-btn' }, ['复制读取结果']);
+  const allCopy = el('button', { type: 'button', class: 'quiet-text-btn' }, ['复制清单']);
   const back = el('button', { type: 'button', class: 'drawer-back' }); back.innerHTML = ICON('back'); back.setAttribute('aria-label', '合上匣子 · 回到鱼缸'); back.title = '合上匣子（Esc）';
   shelfActions.append(pasteButton, stageButton);
   drawer.append(el('div', { class: 'drawer-head' }, [el('span', { class: 'drawer-symbol' }, ['潮', el('small', {}, ['COLLECT'])]), el('div', { class: 'drawer-heading' }, [el('div', { class: 'drawer-title-line' }, [shelfTitle, count]), el('span', { class: 'drawer-english' }, [el('b', {}, ['PORTER']), ' / 拾起的片刻'])])]), shelfNote, clipboardSection, rows, el('div', { class: 'drawer-foot' }, [shelfActions, allCopy]), back);
@@ -76,21 +85,34 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let petScale = bridge.TANK_SCALE_DEFAULT;
   // Which residents swim here (single fish or a school, single/mixed species, optional guardian dragon); settings can change them live without reloading.
   let residents: ResidentSelection = clampResidentSelection(settings.tankResidents);
-  // The drawer resize echoes back through `tank-scale`; remember what we asked
-  // for so that echo updates the window but not the persisted preference.
-  let expectedEcho: number | null = null;
-  const applyScale = (scale: number, resize: boolean): void => {
-    const next = bridge.clampTankScale(scale);
+  // The outer native window stays at the user's preset; the inner tray is clipped
+  // to its 0.5× footprint. Do not emit a persisted tank-scale event for the tray.
+  const applyScale = (): void => {
+    const next = viewScale(mode, bridge.clampTankScale(petScale), bridge.SHELF_SCALE);
     shell.style.setProperty('--tank-scale', String(next));
-    shell.dataset['size'] = next >= 1 ? 'full' : 'pet';
-    if (resize) {
-      expectedEcho = next;
-      void bridge.setTankScale(next).catch(e => { if (expectedEcho === next) expectedEcho = null; bridge.reportUiIssue('settings', e); });
-    }
+    shell.dataset['size'] = mode === 'shelved' || next < 1 ? 'pet' : 'full';
   };
-  // The shelf drawer is authored for the full 640×560 layout, so it always runs full size.
-  const syncScale = (resize: boolean): void => applyScale(mode === 'shelved' ? 1 : petScale, resize);
+  const syncScale = (_resize: boolean): void => applyScale();
   syncScale(false);
+  let railCollapsed = false;
+  const applyRail = (collapsed: boolean): void => {
+    railCollapsed = collapsed;
+    shell.dataset['rail'] = collapsed ? 'collapsed' : 'open';
+    railToggle.innerHTML = ICON(collapsed ? 'expand' : 'collapse');
+    const label = collapsed ? '展开工具栏' : '收起工具栏';
+    railToggle.setAttribute('aria-label', label);
+    railToggle.dataset['tip'] = label;
+    railToggle.title = label;
+    railToggle.setAttribute('aria-pressed', String(collapsed));
+  };
+  applyRail(settings.railCollapsed);
+  railToggle.addEventListener('click', () => {
+    const next = !railCollapsed;
+    applyRail(next);
+    settings = { ...settings, railCollapsed: next };
+    void bridge.saveSettings(settings);
+    notify(next ? '工具栏已收起，点右上角箭头展开。' : '工具栏已展开。');
+  });
   let selected = new Set<number>();
   const pond = new Pond(); const audio = new PondAudio();
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
@@ -112,8 +134,18 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+    // Draw order: static reef → the dragon's far side → pillars → residents tucked behind the
+    // scenery (cave mouth / kelp) → swaying plants & clam → free-swimming residents, the
+    // dragon's near side, food, ripples and bubbles.
     paintReefBase(ctx);
-    paintReefMotion(ctx, time);
+    pond.paintDragonBack(ctx);
+    paintPillars(ctx);
+    pond.paintTucked(ctx);
+    paintReefMotion(ctx, time, {
+      tempo: tide(snapshot).stress, reduced: reduced(), night: nightMix, rustle: pond.rustle,
+      kelpHidden: !!pond.spotOccupant('kelp'), kelpPeek: pond.peekAt('kelp'),
+      coralPerched: !!pond.spotOccupant('coral'), caveHidden: !!pond.spotOccupant('cave'),
+    });
     pond.paint(ctx);
     if (nightMix > .02) {
       ctx.save(); ctx.globalCompositeOperation = 'source-atop';
@@ -159,20 +191,32 @@ export async function mountTank(root: HTMLElement): Promise<void> {
       const text = el('div', { class: 'file-text' }, [el('strong', { title: file.name }, [file.name]), el('span', {}, [`${file.needsPermission ? '已暂存副本' : '仅引用 · 等待存入'} · ${fixed(file.size ?? -1)}`])]);
       const act = el('button', { type: 'button', class: file.needsPermission ? 'copy-file' : 'remove-file', 'aria-label': file.needsPermission ? `复制${file.name}` : `移除${file.name}` });
       act.innerHTML = ICON(file.needsPermission ? 'clip' : 'close');
-      act.addEventListener('click', () => void (file.needsPermission ? bridge.copyText(`${file.name} (${fixed(file.size ?? -1)})`) : bridge.removeShelfFile(file.id).then(bridge.readShelf).then(setShelf).catch(e => notify(String(e)))));
+      act.addEventListener('click', () => void (file.needsPermission ? bridge.copyShelfFiles([file.id]).then(() => notify(`已复制文件「${file.name}」，可粘贴到访达或聊天窗口。`)).catch(e => notify(String(e))) : bridge.removeShelfFile(file.id).then(bridge.readShelf).then(setShelf).catch(e => notify(String(e)))));
       row.append(tick, box, text, act); rows.append(row);
     }
     pasteButton.disabled = shelf.length >= 24;
     stageButton.disabled = selected.size === 0; stageButton.innerHTML = `<span>存入副本</span><small>${selected.size || ''}</small>`; stageButton.title = '只复制所选普通文件，不移动、不上传、不覆盖。';
     allCopy.disabled = shelf.length === 0;
+    allCopy.title = '只复制文件名称和大小，不复制文件内容。';
     shell.dataset['shelfCount'] = String(shelf.length);
   };
   // Clipboard preview in the drawer: newest copies first, bounded to six so the
   // file list keeps its room. Full text never crosses into the tank renderer.
   const CLIP_PREVIEW_LIMIT = 6;
+  let clipboardExpanded = false;
+  const setClipboardExpanded = (open: boolean) => {
+    clipboardExpanded = open;
+    clipboardSection.classList.toggle('expanded', open);
+    clipboardToggle.setAttribute('aria-expanded', String(open));
+    clipboardToggle.setAttribute('aria-label', open ? '收起剪贴板' : '展开剪贴板');
+    clipboardToggle.textContent = open ? '收起' : '展开';
+  };
+  setClipboardExpanded(false);
+  clipboardToggle.addEventListener('click', () => setClipboardExpanded(!clipboardExpanded));
   const refreshClipboard = (entries: ClipboardEntry[], state?: { paused: boolean; watching: boolean }) => {
-    clipRows.replaceChildren();
     clipCount.textContent = state && !state.watching ? '仅此设备' : state?.paused ? `${entries.length} · 已暂停` : `${entries.length} 条`;
+    if (!clipboardExpanded) return;
+    clipRows.replaceChildren();
     if (!entries.length) {
       clipRows.append(el('li', { class: 'clip-empty' }, ['还没有文字复制。复制一段文字，它会出现在这里。']));
       return;
@@ -208,6 +252,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const setMode = (next: Mode) => {
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
     syncScale(true);
+    void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
     if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); lastFrame = 0; }
     else nextFrame();
     if (mode === 'shelved') { void bridge.readShelf().then(setShelf).catch(e => notify(String(e))); void loadClipboard(); }
@@ -285,12 +330,30 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   }, { passive: true });
   pasteButton.addEventListener('click', () => { pasteButton.disabled = true; pasteButton.classList.add('loading'); void bridge.pasteFiles('bulk').then(async result => { setShelf(await bridge.readShelf()); notify(result.skipped ? `拾取完成，跳过 ${result.skipped} 项` : result.shelf.length ? '已选择文件；存入副本需要你点一下。' : '剪贴板里还没有可用的文件引用。'); }).catch(e => { if (!bridge.isTauri()) notify('浏览器预览只展示示例文件。使用桌面版可以读取文件引用。'); else notify(String(e)); }).finally(() => { pasteButton.disabled = false; pasteButton.classList.remove('loading'); }); });
   stageButton.addEventListener('click', () => { const pendingStage = [...selected]; if (!pendingStage.length) return; stageButton.disabled = true; void (async () => { for (const id of pendingStage) { try { await bridge.stageFiles([id]); } catch (e) { notify(String(e)); } } setShelf(await bridge.readShelf()); await audio.tone('soft'); refreshShelf(); })(); });
-  allCopy.addEventListener('click', () => void bridge.copyText(shelf.map(file => `${file.name} (${fixed(file.size ?? -1)})`).join('\n')).then(() => notify('已复制文件名称和大小，不含文件内容。')).catch(e => notify(String(e))));
+  allCopy.addEventListener('click', () => void bridge.copyText(shelf.map(file => `${file.name} (${fixed(file.size ?? -1)})`).join('\n')).then(() => notify('已复制文件清单（名称和大小），不含文件内容。')).catch(e => notify(String(e))));
   scene.addEventListener('pointerdown', event => {
     if (event.target !== canvas) return;
     const p = toLogical(event);
     if (p.x < 8 || p.x > 312 || p.y < 57 || p.y > 264) return;
-    pond.tap(p.x, p.y); void audio.tone('ripple'); nextFrame();
+    const outcome = pond.tap(p.x, p.y);
+    if (outcome.kind === 'pillar') {
+      if (outcome.action === 'summoned') notify('阿曜听见了，朝盘龙柱游去，绕着它盘旋而上。');
+      else if (outcome.action === 'sleeping') notify('夜深了，阿曜已经歇下，等天亮再请它盘柱吧。');
+      else notify('缸里还没有守护龙；到设置里请出「阿曜」，它就会来盘这根柱子。');
+    } else if (outcome.kind === 'spot') {
+      const label = SPOT_BY_ID[outcome.spot].label;
+      const who = outcome.occupant;
+      if (outcome.action === 'called' && who) notify(`${who}听见了，朝「${label}」游去。`);
+      else if (outcome.action === 'poke' && who) notify(`${who}从「${label}」里游了出来。`);
+      else if (outcome.action === 'sleeping' && who) notify(`${who}在「${label}」里睡着了，只轻轻吐了个泡泡。`);
+      else if (outcome.action === 'wait' && who) notify(`${who}正朝「${label}」游过去。`);
+      else if (outcome.action === 'leaving' && who) notify(`${who}正从「${label}」里游出来。`);
+      else if (outcome.blocked) notify(`${outcome.blocked}个头太大，「${label}」装不下它。`);
+      else notify(asleepHour() ? '夜深了，居民们都歇下了，等天亮再叫它们吧。' : `「${label}」空着，稍后再叫一位居民来。`);
+    } else if (outcome.hid) {
+      notify(`${outcome.hid.name}吓了一跳，一头钻进了「${SPOT_BY_ID[outcome.hid.spot].label}」。`);
+    }
+    void audio.tone('ripple'); nextFrame();
   });
   const keyHandle = (event: KeyboardEvent) => { if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLInputElement) return; if (event.key.toLowerCase() === 'f') feed(); else if (event.key.toLowerCase() === 'm') amp(); else if (event.key === 'Escape') setMode('float'); };
   window.addEventListener('keydown', keyHandle);
@@ -298,16 +361,16 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('pointermove', pointerIdle, { passive: true });
   const tema = window.setInterval(() => { stateLine.textContent = `${tide(snapshot).notice.slice(0, 4)} · ${clock()}`; }, 20000);
   const unlisten: (() => void | Promise<void>)[] = [];
-  unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(setShelf));
+  unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
   // A copy lands in the drawer live; the tank stays in whatever view it was in.
   unlisten.push(await bridge.onClipboardHistory(rows => { refreshClipboard(rows, clipStateCache); if (rows.length) notify(mode === 'shelved' ? '文字已复制，匣顶已更新。' : '文字已复制，打开潮汐匣查看。'); }));
   unlisten.push(await bridge.onTankScale(scale => {
-    if (expectedEcho !== null && Math.abs(scale - expectedEcho) < 1e-6) { expectedEcho = null; return; }
     petScale = bridge.clampTankScale(scale); syncScale(false);
   }));
   unlisten.push(await bridge.onSettingsChanged(next => {
     const selection = clampResidentSelection(next.tankResidents);
     settings = { ...settings, tankResidents: selection };
+    if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
     applyResidents(selection);
   }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
@@ -316,15 +379,19 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
   window.addEventListener('beforeunload', () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); window.clearInterval(tema); window.clearTimeout(noticeTimer); window.clearTimeout(feedTimer); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); for (const stop of unlisten) void stop(); }, { once: true });
   try { snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings(); bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`); } catch (e) { bridge.reportUiIssue('boot', e); notify(`暂时未读到系统数据：${String(e)}`); }
+  applyRail(settings.railCollapsed);
   applyResidents(settings.tankResidents, false);
-  petScale = bridge.clampTankScale(settings.tankScale); syncScale(true);
+  // The native window is already sized and placed by configure(); startup only
+  // syncs CSS here so a reload never moves a manually positioned tank.
+  setClipboardExpanded(false);
+  syncScale(false);
   updateHeader(); nextFrame(); void bridge.sampleNow().catch(e => notify(String(e)));
   const currentLayerCheck = ++layerOperation;
   void bridge.currentLayer().then(state => { if (currentLayerCheck === layerOperation) showLayer(state); }).catch(() => { if (currentLayerCheck === layerOperation) showLayer({ effective: 'unknown', requested: true, detail: 'error' }); });
 }
 
 const tankCSS = `
-.tide-root { position: relative; width: 640px; height: 560px; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
+.tide-root { position: relative; width: 640px; height: 560px; overflow: hidden; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
 .tide-root button { appearance: none; border: 0; color: inherit; }
 .aquarium { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
@@ -338,7 +405,12 @@ const tankCSS = `
 .brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
 .state-plate { position: absolute; left: 10px; top: 62px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .84); border: 1px solid #3d7f88aa; border-radius: 0; }
 .led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
-.drag-grip { position: absolute; top: 10px; right: 10px; display: grid; grid-template-columns: repeat(3, 3px); grid-template-rows: repeat(2, 3px); gap: 3px; padding: 8px; border-radius: 0; background: rgba(6, 25, 31, .8); border: 2px solid #3d7f88; pointer-events: auto; cursor: grab; }
+.top-controls { position: absolute; top: 10px; right: 10px; display: flex; align-items: flex-start; gap: 4px; pointer-events: none; }
+.rail-toggle { pointer-events: auto; width: 35px; height: 35px; padding: 9px; display: grid; place-items: center; background: rgba(6, 25, 31, .8); border: 2px solid #3d7f88; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, border-color .1s; }
+.rail-toggle .icon { width: 16px; height: 16px; display: block; }
+.rail-toggle:hover { background: rgba(15, 47, 56, .96); border-color: var(--gold-300, #f2ca84); color: var(--gold-200, #ffe6ab); }
+.tide-root[data-rail='collapsed'] .rail-toggle { border-color: var(--gold-300, #f2ca84); color: var(--gold-200, #ffe6ab); background: rgba(12, 40, 48, .94); }
+.drag-grip { position: relative; display: grid; grid-template-columns: repeat(3, 3px); grid-template-rows: repeat(2, 3px); gap: 3px; padding: 8px; border-radius: 0; background: rgba(6, 25, 31, .8); border: 2px solid #3d7f88; pointer-events: auto; cursor: grab; }
 .drag-grip i { width: 3px; height: 3px; display: block; background: var(--gold-300, #f2ca84); opacity: .9; }
 .drag-grip:hover { background: rgba(12, 40, 48, .94); border-color: var(--gold-300, #f2ca84); }
 .aquarium-caption { position: absolute; left: 10px; top: 94px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .86); border: 2px solid #3d7f88aa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
@@ -348,7 +420,8 @@ const tankCSS = `
 .weather-tag::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; background: var(--gold-300, #f2ca84); box-shadow: 2px -2px 0 0 #f2ca8480; }
 .weather-tag:hover { background: rgba(15, 47, 56, .96); border-color: var(--gold-300, #f2ca84); }
 
-.tank-rail { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px; background: rgba(6, 25, 31, .9); border: 2px solid #3d7f88aa; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); }
+.tank-rail { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px; background: rgba(6, 25, 31, .9); border: 2px solid #3d7f88aa; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
+.tide-root[data-rail='collapsed'] .tank-rail { translate: calc(100% + 12px) 0; opacity: 0; pointer-events: none; }
 .ivory-btn { appearance: none; width: 32px; height: 32px; padding: 8px; background: transparent; border-radius: 0; display: grid; place-items: center; transition: background .1s, color .1s; color: #f1e3c2; }
 .ivory-btn .icon { width: 16px; height: 16px; display: block; }
 .ivory-btn:hover { background: #f0dd9d1f; color: var(--gold-200, #ffe6ab); }
@@ -361,22 +434,35 @@ const tankCSS = `
 .tank-tip.show { opacity: 1; }
 
 /* ---- Tide shelf drawer ---- */
-.shelf-drawer { display: none; position: absolute; inset: 0; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 4px #071a20, inset 0 0 0 6px var(--sea-700, #1d4c57); padding: 26px 30px 24px 34px; flex-direction: column; overflow: hidden; }
+.shelf-drawer { display: none; position: absolute; inset: 16px 14px 12px 14px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px 16px; flex-direction: column; overflow: hidden; }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
-.drawer-head { display: flex; align-items: center; gap: 14px; }
-.drawer-symbol { display: grid; place-items: center; align-content: center; width: 52px; height: 54px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 3px 3px 0 var(--sea-950, #04161b); font: 600 21px/1.1 "Noto Serif SC Variable", serif; }
+.tide-root[data-size='pet'] .shelf-rows { flex: 1 1 0; min-height: 0; }
+.tide-root[data-size='pet'] .shelf-row { min-height: 34px; padding: 4px 6px; gap: 5px; }
+.tide-root[data-size='pet'] .file-text strong { font-size: 11px; }
+.tide-root[data-size='pet'] .file-text span { font-size: 8px; }
+.tide-root[data-size='pet'] .file-glyph { width: 16px; height: 16px; }
+.tide-root[data-size='pet'] .shelf-actions { gap: 6px; }
+.tide-root[data-size='pet'] .ink-btn { padding: 5px 8px; font-size: 10px; }
+.tide-root[data-size='pet'] .quiet-text-btn { font-size: 10px; }
+.drawer-head { display: flex; align-items: center; gap: 10px; padding-right: 44px; flex-shrink: 0; }
+.drawer-symbol { display: grid; place-items: center; align-content: center; width: 36px; height: 38px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 3px 3px 0 var(--sea-950, #04161b); font: 600 18px/1.1 "Noto Serif SC Variable", serif; }
 .drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
 .drawer-title-line { display: flex; align-items: center; gap: 11px; }
-.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 22px; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 3px; }
+.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 18px; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 3px; }
 .drawer-count { font: 400 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; color: var(--gold-300, #f2ca84); padding: 4px 7px; border: 1px solid #f2ca8455; background: #f2ca8412; border-radius: 0; letter-spacing: 1px; }
 .drawer-english { display: block; font: 10px/1.4 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); margin-top: 5px; letter-spacing: .5px; }
 .drawer-english b { font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.5px; color: var(--mint-300, #93e6cd); margin-right: 3px; }
-.drawer-back { position: absolute; right: 25px; top: 26px; background: #0f2c35 !important; border: 2px solid #3d7f88aa !important; border-radius: 0; width: 32px; height: 32px; display: grid; place-items: center; padding: 6px; color: var(--gold-300, #f2ca84); box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
+.drawer-back { position: absolute; right: 10px; top: 10px; background: #0f2c35 !important; border: 2px solid #3d7f88aa !important; border-radius: 0; width: 32px; height: 32px; display: grid; place-items: center; padding: 6px; color: var(--gold-300, #f2ca84); box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
 .drawer-back:hover { background: var(--gold-300, #f2ca84) !important; border-color: var(--gold-200, #ffe6ab) !important; color: var(--sea-900, #0a2128); }
 .drawer-back .icon { width: 16px; height: 16px; display: block; }
-.shelf-note { margin: 19px 0 10px; font: 11px/1.7 "Noto Serif SC Variable", serif; letter-spacing: .3px; color: var(--mist-300, #a9c8be); padding: 7px 10px; background: #04161b59; border: 1px solid #f2ca8433; }
+.shelf-note { margin: 8px 0; font: 11px/1.7 "Noto Serif SC Variable", serif; letter-spacing: .3px; color: var(--mist-300, #a9c8be); padding: 7px 10px; background: #04161b59; border: 1px solid #f2ca8433; }
 /* ---- Clipboard preview inside the drawer ---- */
-.clip-section { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
+.clip-section { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; flex-shrink: 0; }
+.clip-heading-end { display: flex; align-items: center; gap: 8px; }
+.clip-toggle { background: #0a2128; border: 1px solid #3d7f88 !important; color: var(--gold-200, #ffe6ab); padding: 3px 6px; font: 10px/1.4 "Noto Serif SC Variable", serif; cursor: pointer; }
+.clip-toggle[aria-expanded='true'] { border-color: var(--gold-300, #f2ca84) !important; }
+.clip-section:not(.expanded) .clip-rows { display: none; }
+.clip-section.expanded .clip-rows { max-height: 112px; flex-shrink: 1; }
 .clip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .clip-title { font: 600 12px/1.5 "Noto Serif SC Variable", serif; letter-spacing: 1px; color: var(--gold-200, #ffe6ab); }
 .clip-count { font: 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; color: var(--mist-400, #7fa39a); }
@@ -412,7 +498,7 @@ const tankCSS = `
 .shelf-empty .empty-glyph { width: 44px; height: 44px; display: grid; place-items: center; border: 2px dashed var(--sea-500, #3f8a93); background: var(--sea-950, #04161b); border-radius: 0; font: 26px/1 "Noto Serif SC Variable", serif; color: var(--gold-300, #f2ca84); }
 .shelf-empty p { margin: 0; font: 18px "Noto Serif SC Variable", serif; color: var(--cream-200, #e4d9be); letter-spacing: 1px; }
 .shelf-empty > span:last-child { font-size: 10px; line-height: 1.85; letter-spacing: .15px; }
-.drawer-foot { display: flex; align-items: center; gap: 18px; }
+.drawer-foot { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .shelf-actions { display: flex; gap: 8px; align-items: center; }
 .ink-btn { background: transparent !important; color: var(--gold-300, #f2ca84); border: 2px solid #3d7f88 !important; padding: 8px 12px; border-radius: 0; font: 11px "Noto Serif SC Variable", serif; letter-spacing: .6px; box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
 .ink-btn:hover { background: #f2ca841a !important; border-color: var(--gold-300, #f2ca84) !important; }
@@ -430,12 +516,15 @@ const tankCSS = `
 .tide-root[data-size='pet'] .weather-tag { left: calc(10px / var(--tank-scale)); bottom: calc(10px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
 .tide-root[data-size='pet'] .weather-tag::before { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(-2px / var(--tank-scale)) 0 0 #f2ca8480; }
 .tide-root[data-size='pet']:hover .weather-tag { opacity: 1; pointer-events: auto; }
-.tide-root[data-size='pet'] .drag-grip { top: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); padding: calc(7px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .top-controls { top: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(3px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-toggle { width: calc(35px / var(--tank-scale)); height: calc(35px / var(--tank-scale)); padding: calc(9px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-toggle .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .drag-grip { grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); padding: calc(7px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .drag-grip i { width: calc(3px / var(--tank-scale)); height: calc(3px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-rail { right: calc(8px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); gap: calc(1px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; border-top-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle { transition: none; } }
 `;

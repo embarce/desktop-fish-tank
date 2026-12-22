@@ -16,26 +16,24 @@ const copy = {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-/** Crisp 2× strip of creature sprites for the species picker (no smoothing). */
-function spriteStrip(kinds: readonly ResidentSpecies[], scale = 2, frame = 2): HTMLCanvasElement {
-  const pixes = kinds.map(kind => creaturePix(kind, frame));
-  const gap = 1;
-  const w = pixes.reduce((sum, pix) => sum + pix.w, 0) + gap * (pixes.length - 1);
-  const h = Math.max(...pixes.map(pix => pix.h));
-  const canvas = document.createElement('canvas');
-  canvas.width = w * scale; canvas.height = h * scale;
-  canvas.setAttribute('aria-hidden', 'true');
-  const ctx = canvas.getContext('2d')!;
-  ctx.imageSmoothingEnabled = false;
-  let x = 0;
-  for (const pix of pixes) {
+/** Crisp 2× sprites for the species picker (no smoothing). One canvas per species so a long
+ *  mixed selection wraps onto the next line instead of pushing the settings body sideways. */
+function spriteRow(kinds: readonly ResidentSpecies[], scale = 2, frame = 2): HTMLElement {
+  const row = el('span', { class: 'art-row', 'aria-hidden': 'true' });
+  for (const kind of kinds) {
+    const pix = creaturePix(kind, frame);
+    const canvas = document.createElement('canvas');
+    canvas.width = pix.w * scale; canvas.height = pix.h * scale;
+    canvas.setAttribute('aria-hidden', 'true');
+    const ctx = canvas.getContext('2d')!;
+    ctx.imageSmoothingEnabled = false;
     const tmp = document.createElement('canvas'); tmp.width = pix.w; tmp.height = pix.h;
     const tctx = tmp.getContext('2d')!;
     const image = tctx.createImageData(pix.w, pix.h); image.data.set(pix.data); tctx.putImageData(image, 0, 0);
-    ctx.drawImage(tmp, x * scale, (h - pix.h) * scale, pix.w * scale, pix.h * scale);
-    x += pix.w + gap;
+    ctx.drawImage(tmp, 0, 0, pix.w * scale, pix.h * scale);
+    row.append(canvas);
   }
-  return canvas;
+  return row;
 }
 
 export async function mountSettings(root: HTMLElement): Promise<void> {
@@ -133,7 +131,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
       speciesChips.push({ kind, input });
       chips.append(el('label', { class: 'species-chip' }, [
         input,
-        el('span', { class: 'chip-art', 'aria-hidden': 'true' }, [spriteStrip([kind], 2, 2)]),
+        el('span', { class: 'chip-art', 'aria-hidden': 'true' }, [spriteRow([kind], 2, 2)]),
         el('span', { class: 'chip-copy' }, [el('strong', {}, [label]), el('small', {}, [design.name])]),
       ]));
     }
@@ -153,7 +151,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     }
     document.documentElement.dataset['residents'] = sel.mode;
     document.documentElement.dataset['species'] = sel.species.join(',');
-    previewArt.replaceChildren(spriteStrip(sel.species, 2, 2));
+    previewArt.replaceChildren(spriteRow(sel.species, 2, 2));
     previewTitle.textContent = describeResidentSelection(sel);
     const roster = residentRoster(sel);
     const dragonOnly = sel.species.length === 1 && sel.species[0] === 'dragon';
@@ -439,8 +437,9 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .chip-copy strong { font: 550 11px var(--font-ui); color: var(--cream-100); white-space: nowrap; }
 .chip-copy small { display: block; font: 9px var(--font-ui); color: var(--mist-400); white-space: nowrap; }
 .resident-preview { margin-top: 12px; padding: 9px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; background: var(--sea-950); border: 2px solid var(--sea-700); border-radius: 0; box-shadow: inset 0 0 0 2px #04151a; }
-.preview-art { display: flex; align-items: center; flex-shrink: 0; line-height: 0; }
-.preview-art canvas { display: block; image-rendering: pixelated; }
+.preview-art { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; line-height: 0; }
+.art-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; line-height: 0; }
+.art-row canvas, .preview-art canvas { display: block; image-rendering: pixelated; }
 .resident-preview-copy { flex: 1 1 190px; min-width: 190px; }
 .preview-title { display: block; font: 600 12px/1.5 var(--font-ui); color: var(--cream-100); letter-spacing: .2px; overflow-wrap: anywhere; }
 .preview-note { display: block; margin-top: 2px; font: 10px/1.6 var(--font-ui); color: var(--mist-300); }

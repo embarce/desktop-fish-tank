@@ -19,6 +19,18 @@ test('opens the real drawer, picks a file, and returns to the tank', async ({ pa
   await page.locator('.drawer-back').click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-mode', 'float');
 });
+test('staged files copy through the native file command, not the plain-text action', async ({ page }) => {
+  // Exercise the Tauri branch only when a real IPC surface is present, never
+  // replace the bridge with a fake result that could pass without native wiring.
+  const hasTauri = await page.evaluate(() => '__TAURI_INTERNALS__' in window);
+  test.skip(!hasTauri, 'browser preview has no native IPC');
+  await page.locator('.scoop-btn').click();
+  await expect(page.locator('.copy-file')).toHaveCount(3);
+  await expect(page.locator('.copy-file + .remove-file')).toHaveCount(0);
+  await expect(page.locator('.quiet-text-btn')).toHaveText('复制清单');
+  await expect(page.getByRole('button', { name: /复制.*周末茶会/ })).toBeVisible();
+});
+
 test('keyboard feeding, sound, and all control buttons have accessible names', async ({ page }) => {
   await page.keyboard.press('f'); await page.keyboard.press('m');
   const unlabeled = await page.locator('button:visible').evaluateAll(nodes => nodes.filter(el => !(el.getAttribute('aria-label') ?? el.textContent ?? '').trim()).length);
@@ -26,6 +38,20 @@ test('keyboard feeding, sound, and all control buttons have accessible names', a
   const rects = await page.locator('button').evaluateAll(nodes => nodes.map(el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; }));
   for (const [i, a] of rects.entries()) for (const [j, b] of rects.entries()) if (i !== j) expect(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y).toBe(false);
   await page.screenshot({ path: '.qa/tank.png' }); // Generated QA only, ignored in git.
+});
+test('the care rail folds away and restores without losing the drag grip', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
+  await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
+  await page.getByRole('button', { name: '收起工具栏' }).click();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
+  await expect(page.locator('.tank-rail')).toHaveCSS('pointer-events', 'none');
+  await expect(page.locator('.drag-grip')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
+  await page.getByRole('button', { name: '展开工具栏' }).click();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
+  await expect(page.locator('.feed-btn')).toBeVisible();
 });
 test('feeding has a cooldown so the feeding animation can finish', async ({ page }) => {
   const feed = page.locator('.feed-btn');
@@ -223,4 +249,79 @@ test('settings show SQLite-backed system status, memory tidy, clipboard history,
   await page.locator('.clip-card').scrollIntoViewIfNeeded();
   await page.screenshot({ path: '.qa/settings-system.png' });
   await context.close();
+});
+
+test('scenery spots answer hover and taps: invite, wait, poke out, then free again', async ({ page }) => {
+  const box = await page.locator('.aquarium canvas').boundingBox();
+  expect(box).not.toBeNull();
+  const at = (lx: number, ly: number) => ({ x: box!.x + lx / 320 * box!.width, y: box!.y + ly / 280 * box!.height });
+  const tag = page.locator('.weather-tag'); const tip = page.locator('.tank-tip');
+  const cave = at(164, 224);
+  // hover the cave mouth: the name tag describes the scenery, not a passing fish
+  await page.mouse.move(cave.x, cave.y);
+  await expect(tag).toHaveText('石洞 · TIDE CAVE');
+  // tap to invite the nearest eligible resident; a second tap only asks it to wait
+  await page.mouse.click(cave.x, cave.y);
+  await expect(tip).toContainText('朝「石洞」游去');
+  const called = (await tip.textContent())!.match(/^(.+?)听见了/)![1]!;
+  await page.mouse.move(cave.x, cave.y);
+  await expect(tag).toContainText(`石洞 · ${called}`);
+  await page.mouse.click(cave.x, cave.y);
+  await expect(tip).toContainText('石洞');
+  // the occupant is released (or finishes its visit) and the cave reads as empty again
+  await expect.poll(async () => {
+    await page.mouse.move(200, 240); await page.mouse.move(cave.x, cave.y);
+    return (await tag.textContent())?.trim();
+  }, { timeout: 15000 }).toBe('石洞 · TIDE CAVE');
+  await page.screenshot({ path: '.qa/scenery-cave.png' });
+  // kelp and coral are interactive too
+  const kelp = at(64, 184);
+  await page.mouse.move(kelp.x, kelp.y);
+  await expect(tag).toHaveText('海草 · KELP GROVE');
+  await page.mouse.click(kelp.x, kelp.y);
+  await expect(tip).toContainText('海草');
+  const coral = at(247, 196);
+  await page.mouse.move(coral.x, coral.y);
+  await expect(tag).toHaveText('粉珊瑚 · PINK CORAL');
+  await page.mouse.click(coral.x, coral.y);
+  await expect(tip).toContainText('粉珊瑚');
+});
+
+test('whale-maid swimmer 小鲸 is selectable in settings and lives in the tank', async ({ context }) => {
+  const tank = await context.newPage(); await tank.goto('/');
+  const settings = await context.newPage(); await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
+  // The swimmer group now offers the whale maid alongside the three original swimmers.
+  const swimmerGroup = settings.getByRole('group', { name: '泳者' });
+  await expect(swimmerGroup.locator('.species-chip')).toHaveCount(4);
+  await expect(swimmerGroup.locator('.species-chip').last()).toContainText('鲸鱼女仆');
+  await expect(swimmerGroup.locator('.species-chip').last()).toContainText('小鲸');
+  // Single whale maid.
+  await settings.getByRole('radio', { name: '单条' }).check();
+  await settings.getByRole('radio', { name: /鲸鱼女仆/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'single');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale');
+  await expect(tank.locator('.tank-tip')).toContainText('单条「小鲸」鲸鱼女仆');
+  await expect(settings.locator('.resident-preview')).toContainText('单条「小鲸」鲸鱼女仆');
+  // A school of six whale maids, then a mixed school with clownfish.
+  await settings.getByRole('radio', { name: '多条' }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale');
+  await expect(settings.locator('.resident-preview')).toContainText('6 条鲸鱼女仆');
+  await settings.getByRole('checkbox', { name: /小丑鱼/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale,clown');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
+  await expect(settings.locator('.resident-preview')).toContainText('鲸鱼女仆 ×5');
+  // The taller 48×36 sprite does not push the settings page or the preview strip sideways.
+  const overflow = await settings.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
+  expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
+  const preview = await settings.locator('.resident-preview').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
+  expect(preview.scroll).toBeLessThanOrEqual(preview.client);
+  await settings.locator('.species-section').evaluate(node => node.scrollIntoView({ block: 'start' }));
+  await settings.screenshot({ path: '.qa/settings-whale.png' });
+  // Back to a single whale for the tank screenshot.
+  await settings.getByRole('radio', { name: '单条' }).check();
+  await settings.getByRole('radio', { name: /鲸鱼女仆/ }).check();
+  await tank.bringToFront();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale');
+  await tank.waitForTimeout(600);
+  await tank.screenshot({ path: '.qa/tank-whale.png' });
 });

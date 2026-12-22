@@ -2,6 +2,8 @@
 use crate::contract::{ShelvedFile, TransferProgress, TransferState};
 use std::{collections::VecDeque, fs, path::{Path, PathBuf}, sync::Mutex};
 
+/// Named exports live under the app-private cache. They never enter the shelf.
+
 pub const COPY_LIMIT: u64 = 1024 * 1024 * 1024;
 #[derive(Default, Debug)]
 pub struct Ledger {
@@ -65,6 +67,67 @@ impl Ledger {
         self.pending.push_back(TransferProgress { id, done: fs::metadata(target).map(|m| m.len()).unwrap_or(0), total: fs::metadata(target).map(|m| m.len()).unwrap_or(0), state: TransferState::Done });
         Ok(())
     }
+}
+
+pub const EXPORT_MARKER: &str = "exchanges";
+// Cached directory for immutable named exports; native capture excludes its
+// canonical path so long-pasted files cannot re-enter the shelf. Not a backup.
+pub fn export_dir(cache: &Path) -> PathBuf { cache.join(EXPORT_MARKER) }
+
+/// Export the exact staged copy under its original file name. This is a
+/// read-only, private snapshot for clipboard consumers; the original and the
+/// durable .bin backup are never modified. `out_cache` is the app's private dir.
+pub fn export(ledger: &Ledger, id: u64, out_cache: &Path, target: &str) -> Result<PathBuf, String> {
+    let (_, _) = ledger.files.iter().find(|(item, _)| item.id == id).ok_or("文件不在潮汐匣内")?;
+    let staged = out_cache.join(format!("shelf-{id}.bin"));
+    if !ledger.staged.contains_key(&id) || !fs::symlink_metadata(&staged).map(|m| m.is_file()).unwrap_or(false) {
+        return Err("没有可用副本，请先存入副本或重新存入".into());
+    }
+    let expected = ledger.files.iter().find(|(f, _)| f.id == id).and_then(|(f, _)| f.size).unwrap_or(0);
+    if expected > COPY_LIMIT { return Err("文件大小不可用".into()); }
+    validate_name(target)?;
+    if !target.chars().any(|c| c == '.') || target.ends_with('.') || target.contains('/') || target.contains('\\') || target.contains(':') {
+        return Err("无法保留可用的文件名和扩展名，原文件保持不变".into());
+    }
+    // IDs are process-unique and monotonic. Export dir stays private to this app.
+    let root = export_dir(out_cache);
+    if root.exists() && fs::symlink_metadata(&root).map(|m| m.is_dir() || m.file_type().is_symlink()).unwrap_or(true) && !root.is_dir() { return Err("无法准备文件复制目录".into()); }
+    fs::create_dir_all(&root).map_err(|_| "无法准备文件复制目录".to_string())?;
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o700)); }
+    // A unique immutable directory per publication: Finder/WeChat may finish
+    // asynchronously after the button returns. Do not replace a pasted snapshot.
+    let dir = root.join(format!("f{id}-{}", std::process::id()));
+    // The cache directory is kept private by the host. Never trust a pre-existing
+    // directory or link at the snapshot path (and never query another user's).
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o700)); }
+    if fs::symlink_metadata(&dir).is_ok() { return Err("文件复制目录不可用，请重启后重试".into()); }
+    fs::create_dir(&dir).map_err(|_| "无法准备文件复制目录")?;
+    let dest = dir.join(target);
+    let mut input = fs::File::open(&staged).map_err(|_| "副本不再可用，请重新存入")?;
+    if !input.metadata().map(|m| m.is_file() && m.len() == expected).unwrap_or(false) { return Err("副本内容已改变，请重新存入".into()); }
+    let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&dest).map_err(|_| "无法准备复制文件")?;
+    let copied = std::io::copy(&mut input, &mut output).map_err(|_| "复制文件失败");
+    if copied.as_ref().ok() != Some(&expected) || output.sync_all().is_err() {
+        drop(output);
+        let _ = fs::remove_dir_all(&dir);
+        return Err("复制文件未完成，系统剪贴板未更改".into());
+    }
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o500)); }
+    drop(output);
+    Ok(dest)
+}
+
+/// Strict cross-platform filename validation, without reserved Windows names.
+/// Keep extensions, reject separators and device names which destinations cannot open.
+fn validate_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 192 || name == "." || name == ".." ||
+        name.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c)) ||
+        name.ends_with([' ', '.']) || name.contains(['\n', '\r']) { return Err("文件名不适合作业系统剪贴板，请重命名原件后存入".into()); }
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    if ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"].contains(&stem.as_str()) {
+        return Err("文件名是 Windows 保留名称，请重命名原件后存入".into());
+    }
+    Ok(())
 }
 
 pub struct Worker { pub inner: Mutex<Ledger> }
@@ -169,4 +232,47 @@ mod transfer_tests {
         let mut ledger = ledger_for(&source); fs::write(&source, "changed size").unwrap(); assert!(copy_file(&mut ledger, 11, &dest).is_err());
         assert!(!dest.exists()); assert!(!dir.join(".porter-11.pending").exists()); fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn export_retains_name_data_and_independent_backup() {
+        let root = std::env::temp_dir().join(format!("lantern-export-{}-f", std::process::id()));
+        let src = root.join("原始 照片.png"); fs::create_dir_all(&root).unwrap(); fs::write(&src, [0u8, 1, 2, 255, 7]).unwrap();
+        let mut ledger = ledger_for(&src); let staged = root.join("shelf-11.bin");
+        copy_file(&mut ledger, 11, &staged).unwrap();
+        ledger.reserved = 0;
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let staged = cache.join("shelf-11.bin");
+        fs::rename(root.join("shelf-11.bin"), &staged).unwrap();
+        ledger.files[0].0.name = "原始 照片.png".into();
+        let out = export(&ledger, 11, &cache, &ledger.files[0].0.name).unwrap();
+        assert_eq!(out.file_name().unwrap(), "原始 照片.png");
+        assert_eq!(fs::read(&out).unwrap(), [0u8, 1, 2, 255, 7]);
+        assert_eq!(fs::read(&staged).unwrap(), [0u8, 1, 2, 255, 7]);
+        assert_eq!(fs::read(&src).unwrap(), [0u8, 1, 2, 255, 7]);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o500);
+            fs::set_permissions(&out, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::write(&out, b"changed by destination").unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), [0u8, 1, 2, 255, 7]);
+        assert_eq!(fs::read(&src).unwrap(), [0u8, 1, 2, 255, 7]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn export_rejects_missing_stage_bad_name_and_keeps_bytes_near_limit_contract() {
+        let root = std::env::temp_dir().join(format!("lantern-export-{}-g", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let src = root.join("a.txt"); fs::write(&src, b"a").unwrap();
+        let mut ledger = ledger_for(&src);
+        assert!(export(&ledger, 11, &root, "a.txt").is_err());
+        let staged = root.join("shelf-11.bin"); copy_file(&mut ledger, 11, &staged).unwrap();
+        for bad in ["", "..", "a/b.txt", "a\\b.txt", "a:b.txt", "CON.txt", "x.png:", "final.txt ", "final.txt."] {
+            assert!(export(&ledger, 11, &root, bad).is_err(), "accepted {bad:?}");
+        }
+        let renamed = root.join("new.txt"); fs::rename(&staged, renamed).unwrap();
+        assert!(export(&ledger, 11, &root, "new.txt").is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
 }

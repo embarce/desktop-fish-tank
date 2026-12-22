@@ -19,7 +19,9 @@ const SPEC = {
   'fish-tangyellow': { role: 'fish', w: 30, h: 22, frames: 3, maxColors: 16 },
   'fish-puffer': { role: 'fish', w: 28, h: 24, frames: 3, maxColors: 16 },
   'fish-angel': { role: 'fish', w: 30, h: 24, frames: 3, maxColors: 16 },
-  'dragon': { role: 'life', w: 52, h: 28, frames: 3, maxColors: 16 },
+  'dragon': { role: 'life', w: 121, h: 45, frames: 3, maxColors: 20 },
+  'pillar-west': { role: 'scenery', w: 28, h: 180, frames: 1, maxColors: 24 },
+  'pillar-east': { role: 'scenery', w: 28, h: 152, frames: 1, maxColors: 24 },
   'turtle-green': { role: 'life', w: 34, h: 24, frames: 3, maxColors: 16 },
   'turtle-amber': { role: 'life', w: 34, h: 24, frames: 3, maxColors: 16 },
   'octo-coral': { role: 'life', w: 28, h: 24, frames: 3, maxColors: 16 },
@@ -28,6 +30,7 @@ const SPEC = {
   'swimmer-blue': { role: 'life', w: 30, h: 22, frames: 3, maxColors: 20 },
   'swimmer-sun': { role: 'life', w: 30, h: 22, frames: 3, maxColors: 20 },
   'swimmer-rose': { role: 'life', w: 30, h: 22, frames: 3, maxColors: 20 },
+  'swimmer-whale': { role: 'life', w: 48, h: 36, frames: 3, maxColors: 24 },
   'food-pellet': { role: 'food', w: 5, h: 4, frames: 1, maxColors: 8 },
 };
 const EXPECTED = Object.entries(SPEC).map(([id, spec]) => ({ id, ...spec }));

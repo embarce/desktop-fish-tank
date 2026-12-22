@@ -1,7 +1,7 @@
 {
   "pack": "studio.lanterntide.pixel-v2",
   "role": "vendor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "assets": [
     {
       "id": "reef-base",
@@ -14,6 +14,18 @@
       "file": "assets/art/scenery/clam.webp",
       "role": "scenery",
       "frames": 2
+    },
+    {
+      "id": "pillar-west",
+      "file": "assets/art/scenery/pillar-west.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "pillar-east",
+      "file": "assets/art/scenery/pillar-east.webp",
+      "role": "scenery",
+      "frames": 1
     },
     {
       "id": "seahorse",
@@ -102,6 +114,12 @@
     {
       "id": "swimmer-rose",
       "file": "assets/art/life/swimmer-rose.webp",
+      "role": "life",
+      "frames": 3
+    },
+    {
+      "id": "swimmer-whale",
+      "file": "assets/art/life/swimmer-whale.webp",
       "role": "life",
       "frames": 3
     },

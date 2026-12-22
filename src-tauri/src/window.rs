@@ -1,6 +1,17 @@
 //! Frameless window placement, native material clipping, and lifecycle. No transparent hit-test hack.
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_store::StoreExt;
+
+/// Last user-chosen top-left corner in physical pixels, captured from real
+/// `Moved` events (dragging) and ignored while we resize/re-park the window.
+/// Resizing keeps this position so opening the drawer or a startup sync never
+/// yanks a manually placed tank back to the default corner.
+static USER_POSITION: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+static RECORD_MOVES: AtomicBool = AtomicBool::new(true);
+
+/// The compact tray uses the 320×280 desktop-pet footprint, never enlarging it.
+pub const SHELF_SCALE: f64 = MIN_TANK_SCALE;
 
 /// Unscaled tank size in logical points (a 2× backing for the 320×280 pixel grid).
 /// Must stay equal to `tauri.conf.json` (`windows[0].width/height`) and to
@@ -27,6 +38,10 @@ mod native_tank {
     use std::ffi::c_void;
     pub const TANK_LEVEL: NSWindowLevel = NSStatusWindowLevel + 1;
 
+    pub fn set_shelf_level(ptr: *mut c_void) {
+        let window = unsafe { &*ptr.cast::<NSWindow>() };
+        window.setLevel(objc2_app_kit::NSNormalWindowLevel);
+    }
     pub fn is_above_dock(ptr: *mut c_void) -> bool {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
         window.isVisible() && window.level() == TANK_LEVEL
@@ -45,6 +60,85 @@ mod native_tank {
         let _: () = msg_send![window, setAcceptsMouseMovedEvents: true];
         window.setLevel(TANK_LEVEL);
         window.orderFrontRegardless();
+        install_drag_monitor(window);
+    }
+    /// Intercept mouseDown on the grab handle / brand badge before the webview
+    /// sees it, handing AppKit the real NSEvent so the Window Server starts a
+    /// genuine drag. Async IPC with a synthesized event produced
+    /// "Window move completed without beginning" and an inconsistent feel.
+    unsafe fn install_drag_monitor(window: &NSWindow) {
+        use block2::RcBlock;
+        use objc2::rc::Retained;
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+        use std::ptr::NonNull;
+
+        let target_number = window.windowNumber();
+        let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            let event = event.as_ref();
+            let ptr = NonNull::from(event).as_ptr();
+            if event.r#type() != NSEventType::LeftMouseDown { return ptr; }
+            let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
+            let Some(win) = win else { return ptr; };
+            if win.windowNumber() != target_number { return ptr; }
+            let loc = event.locationInWindow();
+            let frame = win.frame();
+            // AppKit's locationInWindow has a bottom-left origin; UI uses top-left.
+            let x = loc.x;
+            let y = frame.size.height - loc.y;
+            let w = frame.size.width;
+            // Right-hand grip sits 6–10px from the edge at both 0.5× and 1×;
+            // the fold button sits just to its left and stays clickable.
+            let in_grip = if w >= 500.0 {
+                x >= w - 46.0 && x <= w - 6.0 && y >= 6.0 && y <= 48.0
+            } else {
+                x >= w - 43.0 && x <= w - 6.0 && y >= 6.0 && y <= 48.0
+            };
+            // The brand badge is only visible at full 1× size.
+            let in_brand = w >= 500.0 && x >= 6.0 && x <= 180.0 && y >= 6.0 && y <= 52.0;
+            if in_grip || in_brand {
+                win.performWindowDragWithEvent(event);
+                return std::ptr::null_mut();
+            }
+            ptr
+        });
+        let mask = NSEventMask::from_bits_retain(1 << NSEventType::LeftMouseDown.0);
+        let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
+        // Lives for the desktop pet's lifetime; leaking the handle avoids a
+        // window <-> block retain cycle and Send/Sync wrappers on AppKit objects.
+        std::mem::forget(monitor);
+    }
+    /// Start a native drag from the grab handle. Tauri's `startDragging` crosses
+    /// IPC asynchronously, so by the time AppKit runs it `currentEvent` is often
+    /// nil or no longer a mouseDown, and `performWindowDragWithEvent` silently
+    /// does nothing. Hand AppKit the real mouseDown while it is still current,
+    /// otherwise synthesize an equivalent one at the cursor position.
+    pub unsafe fn begin_drag(ptr: *mut c_void) {
+        use objc2::rc::Retained;
+        use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+        use objc2_foundation::NSDate;
+
+        let window = &*ptr.cast::<NSWindow>();
+        let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let (flags, timestamp, event_number) = match app.currentEvent() {
+            Some(event) if event.r#type() == NSEventType::LeftMouseDown => {
+                window.performWindowDragWithEvent(&event);
+                return;
+            }
+            Some(event) => (event.modifierFlags(), event.timestamp(), event.eventNumber()),
+            None => (NSEventModifierFlags::empty(), NSDate::timeIntervalSinceReferenceDate_class(), 1),
+        };
+        let Some(down) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::LeftMouseDown,
+            NSEvent::mouseLocation(),
+            flags,
+            timestamp,
+            window.windowNumber(),
+            None,
+            event_number,
+            1,
+            1.0,
+        ) else { return; };
+        window.performWindowDragWithEvent(&down);
     }
 }
 
@@ -52,12 +146,11 @@ mod native_tank {
 pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::is_above_dock(ptr) }
 #[cfg(target_os = "macos")]
 pub unsafe fn native_surface_front(ptr: *mut std::ffi::c_void) { native_tank::raise_above_dock(ptr); }
+#[cfg(target_os = "macos")]
+pub unsafe fn native_begin_drag(ptr: *mut std::ffi::c_void) { native_tank::begin_drag(ptr); }
 
-/// Size the tank window to `scale` and park it in the bottom-right corner of the
-/// work area. The work area already excludes the menu bar and the Dock on macOS,
-/// and needs no screen recording grant. It is reported in physical pixels, so
-/// convert before mixing it with the logical point size.
-pub fn place(tank: &WebviewWindow, scale: f64) -> Result<(), Box<dyn std::error::Error>> {
+/// Size the window to a scale of its full 640×560 layout, respecting the user's position.
+pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<(), Box<dyn std::error::Error>> {
     let Some(monitor) = tank.primary_monitor()? else { return Ok(()); };
     let factor = monitor.scale_factor();
     let work = monitor.work_area();
@@ -67,26 +160,62 @@ pub fn place(tank: &WebviewWindow, scale: f64) -> Result<(), Box<dyn std::error:
     let work_height = work.size.height as f64 / factor;
     let width = TANK_WIDTH * scale;
     let height = TANK_HEIGHT * scale;
-    let x = work_x + (work_width - width - TANK_MARGIN).max(0.0);
-    let y = work_y + (work_height - height - TANK_MARGIN).max(0.0);
-    // Size first: a resize keeps the top-left corner, so placing afterwards
-    // makes the final position independent of the previous window size.
-    tank.set_size(tauri::LogicalSize::new(width, height))?;
-    tank.set_position(tauri::LogicalPosition::new(x, y))?;
+    let current = tank.inner_size()?.to_logical::<f64>(factor);
+    let same_size = (current.width - width).abs() < 1.0 && (current.height - height).abs() < 1.0;
+    if same_size && !initial_park { return Ok(()); }
+    let user_pos = *USER_POSITION.lock().unwrap_or_else(|p| p.into_inner());
+    let (x, y) = match user_pos {
+        Some((px, py)) => {
+            let pos_x = px as f64 / factor;
+            let pos_y = py as f64 / factor;
+            (pos_x.clamp(work_x, (work_x + work_width - width).max(work_x)),
+             pos_y.clamp(work_y, (work_y + work_height - height).max(work_y)))
+        }
+        None => (work_x + (work_width - width - TANK_MARGIN).max(0.0),
+                 work_y + (work_height - height - TANK_MARGIN).max(0.0)),
+    };
+    // Our own set_position must not overwrite the remembered user corner.
+    RECORD_MOVES.store(false, Ordering::SeqCst);
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        // Size first: a resize keeps the top-left corner, so placing afterwards
+        // makes the final position independent of the previous window size.
+        if !same_size { tank.set_size(tauri::LogicalSize::new(width, height))?; }
+        tank.set_position(tauri::LogicalPosition::new(x, y))?;
+        Ok(())
+    })();
+    RECORD_MOVES.store(true, Ordering::SeqCst);
+    result
+}
+
+/// Switch between the compact tray and saved aquarium size without changing the
+/// saved setting. Lower the tray's window level while it is open so unrelated
+/// dialogs aren't hidden; pane showing/dismissing restores the layer.
+pub fn present_shelf(tank: &WebviewWindow, open: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if !open {
+        // Do not reposition the aquarium when restoring from the tray. The saved
+        // preset is the user's size, not the tray's temporary compact size.
+        let scale = stored_scale(&tank.app_handle());
+        tank.set_size(tauri::LogicalSize::new(TANK_WIDTH * scale, TANK_HEIGHT * scale))?;
+        return Ok(());
+    }
+    resize(tank, SHELF_SCALE, false)?;
+    tank.set_always_on_top(false)?;
+    #[cfg(target_os = "macos")]
+    if let Ok(ptr) = tank.ns_window() { native_tank::set_shelf_level(ptr); }
     Ok(())
 }
 
 /// The persisted scale lives in the same `settings` object the settings window writes.
 fn stored_scale(app: &AppHandle) -> f64 {
-    let stored = app.store("aquarium.json").ok()
+    app.store("aquarium.json").ok()
         .and_then(|store| store.get("settings"))
-        .and_then(|settings| settings.get("tankScale").and_then(|v| v.as_f64()));
-    stored.map(clamp_scale).unwrap_or(DEFAULT_TANK_SCALE)
+        .and_then(|settings| settings.get("tankScale").and_then(|v| v.as_f64()))
+        .map(clamp_scale).unwrap_or(DEFAULT_TANK_SCALE)
 }
 
 pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let tank = app.get_webview_window("tank").ok_or("缺少鱼缸窗口")?;
-    place(&tank, stored_scale(app))?;
+    resize(&tank, stored_scale(app), true)?;
     tank.show()?;
     // Generic always-on-top uses floating level 3 on macOS; that alone is below
     // the Dock. Apply the higher level last so the generic setter can't undo it.
@@ -98,6 +227,9 @@ pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     match (window.label(), event) {
         ("tank", WindowEvent::CloseRequested { .. }) => { let _ = window.app_handle().exit(0); }
+        ("tank", WindowEvent::Moved(position)) if RECORD_MOVES.load(Ordering::SeqCst) => {
+            *USER_POSITION.lock().unwrap_or_else(|p| p.into_inner()) = Some((position.x, position.y));
+        }
         // Closing settings only hides it: the tank reopens the same webview, and a
         // destroyed window would be missing from `getAllWindows()` on the next click.
         ("settings", WindowEvent::CloseRequested { api, .. }) => {

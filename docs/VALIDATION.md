@@ -78,6 +78,12 @@ Rust 是此次会话补装到用户目录的，临时 `PATH` 没写进用户 she
 - 同日追加（游动自然化）：修复 `tank.ts` 动画循环首帧 `dt=0` 后不再排下一帧、导致预览/原生鱼缸实际静止的问题；`pond.ts` 改为航点巡游（3 候选取最远、地形内异步换点）+ 有限转向率 + 航向滞回（避免竖直抖动翻面）+ 三帧尾鳍（尾上/尾下/中性滑行，转向时保持中性帧 0.13s）+ 爆发-滑行速度包络 + 同种松群 + 双轮位置松弛防重叠 + 每粒鱼食按最近距离认领、近食减速啄食；夜间游向礁石睡眠点并减速。鱼精灵包升级为 3 帧水平条，`npm run art:pack` 重新导出、`npm run check:art` 通过；`vitest` 21/21（新增平滑转角、滑行/摆尾占比、吃食加速、夜间靠礁四项）。连续帧联系表见 `.qa/motion-sheet.png` / `.qa/feedseq-sheet.png`（本地 QA，不入库）。
 
 
+## 2026-12-22：复制真实文件剪贴板
+
+- 潮汐匣中已存入且有扩展名的文件：逐项复制改为原生 `porter_copy`，在私有缓存创建带原名称的只读导出快照，macOS 写 `public.file-url` 文件项，Windows 写 Unicode `CF_HDROP`；不再把“文件名（大小）”当作文件写回。「复制清单」仍明确作为纯文本复制。仅引用、无扩展名或非法文件名会报错并保留原剪贴板。
+- macOS 真实系统剪贴板 opt-in 测试通过（`clipboard::tests::file_roundtrip_exports_aliases_and_multiple_files -- --ignored`）：导出文件 URL、中文与二进制/常规文件数据、独立备份、UTF‑16 编解码；Rust 单元测试 18 pass / 4 ignored（真实剪贴板/临时授权/系统内存操作按原分类未默认执行）。
+- Windows 文件剪贴板模块仅有 GNU 目标离线编译检查（`cargo check`，未链接）；Windows 实机读取仍未接入，此改动也不扩展纯文本历史。未在真实桌面窗口执行未来版本点击后的访达/微信粘贴；Windows 实机尚未验证。
+
 ## 2026-12-21：居民主题（鱼/海龟/章鱼/泳者）+ 守护龙「阿曜」
 
 - 美术：`art.ts` 新增 9 种 3 帧原创像素精灵（均面朝右、与鱼共用上摆/下摆/中性滑行帧律）：守护龙 `dragon` 52×28（赤鳞金鬃、鹿角长须、金腹背棘、尾焰，12 色）；海龟 `turtle-green`/`turtle-amber` 34×24（六边甲片、大眼、前鳍划水，13 色）；章鱼 `octo-coral`/`octo-violet`/`octo-jade` 28×24（圆头耳鳍、大眼腮红、四条卷腕与吸盘，11 色）；原创二次元泳者 `swimmer-blue`（小汐）/`swimmer-sun`（阿橙）/`swimmer-rose`（桃桃）30×22（发尾/泳镜/泳衣配色区分，远侧腿压暗，16 色）。泳者为原创造型，不描摹任何既有动漫 IP。
@@ -102,3 +108,21 @@ Rust 是此次会话补装到用户目录的，临时 `PATH` 没写进用户 she
 - 应用内：鱼缸品牌徽章 `.monogram` 从金色「潮」字方块改为 32px（2×）徽标，plate 高度 36→44px，状态徽章/描述徽章随之下移到 62/94px 不重叠；设置标题栏 `.set-mark` 从 38px 金色方块改为 48px（3×）徽标；`public/icon.svg` favicon 改为 16×16 网格 `crispEdges` SVG。
 - 导出：新增 `scripts/gen-logo.mjs`（`npm run art:logo`）输出 `public/icon.svg`、`public/icon.png`(128)、16 个桌面 PNG（32/64/128/256/512/1024 与 Windows Square*/StoreLogo）、`icon.icns`（iconutil，10 个尺寸槽）、`icon.ico`（手写 ICO 容器，16/32/64/128/256）、同步重写 android/ios 生成目录 33 个 PNG 以及 `docs/art/logo.png` 品牌板；全部最近邻缩放。新增 `scripts/check-logo.mjs`（`npm run check:logo`）逐像素核对导出物与母版、favicon 链接、tauri.conf.json 图标与 ico/icns 容器；移除失效的 `check:app-icon` 命令。
 - 验证：`npx tsc --noEmit` 通过；`npm run check` 通过（构建 + vitest 24/24 + Rust 几何 4 项）；`npm run test:browser` 9/9（新增「鱼缸与设置标题栏使用像素鱼徽标、32/48px 整数尺寸、不遮挡状态徽章、favicon 可取」回归）；`npm run check:logo` 通过（16 桌面 PNG + favicon SVG/PNG + ico/icns 与母版一致）；`npm run check:art` 18 槽不受影响。已查看品牌板、鱼缸与设置页截图、favicon 渲染及 ico/icns 回读尺寸。仍未在真实 Tauri 原生窗口与 Dock/安装包里目视确认新图标；替换系统缓存中的旧图标可能需要清理图标缓存或重新构建。
+
+## 2026-12-22：造景交互（栖位 / 躲藏 / 水草 / 石洞）
+
+- 设计文档：`docs/SCENERY.md`（栖位表、占位状态机、六种进入/两种离开方式、绘制分层、交互文案、未做项）。
+- 实现：新增 `src/app/domain/scenery.ts`（石洞/海草/粉珊瑚三栖位的锚点、门洞、命中圈、`maxSize`、文案、`CAVE_CLIP`）；`pond.ts` 新增 `Fish.hide`（`hide/visit/sleep × to/inside/out`）、`Pond.tap()` 返回 `TapOutcome`、`spotOccupant/peekAt/rustle`、`paintTucked()`，受惊躲藏、邀请占位、请出、夜间归栖、食物诱出、开缸 80s 后的自主串门；`art.ts` 的 `paintReefMotion(ctx, t, opts?)` 支持节奏/夜色/减少动态/沙沙响/海草合拢/珊瑚高光，并加两簇前景短草；`tank.ts` 调整绘制顺序并接入悬停标签与点击提示。
+- 自动验证：`npx tsc --noEmit` 通过；`npm run check` 通过（构建 + vitest 32/32 + Rust 几何 4 项）；`npx playwright test` 12/12（新增「悬停/点击栖位：邀请、等待、请出、恢复为空」回归，使用真实画布坐标）；本次未改动 `src/assets/art` 与 18 槽契约（校验时 `check:art` 报 `dragon.webp` 为 216×28 而非 156×28，该文件在 22:03 被并行会话改写，不属本次改动，未回滚）。
+- 截图审稿（本地 `.qa/`，不入库）：`scenery-day-a/b.png`、`scenery-zoom-day-*.png` 实看白天三栖位被占（团子缩在石洞洞口裁切压暗、蓝吊藏于海草后、蓝吊停在粉珊瑚顶、两簇前景短草可见），`scenery-night.png` 实看夜间睡眠者、夜色叠层与月夜微光；`scenery-day-b.png` 悬停标签显示「石洞 · 团子 · TIDE CAVE」。第一版短草放在右侧肩部，截图发现会被右侧竖栏 HUD（逻辑 x 272–312、y 43–237）遮住，已移到管珊瑚与石洞之间及石洞右脚。
+- 未验证：真实 Tauri 原生窗口内的悬停/点击与 0.5× 桌宠模式手感；仅浏览器预览（含 640×560 下自动 0.5× 与 520×640 设置页）实测。
+
+## 2026-12-22：新泳者物种「鲸鱼女仆 · 小鲸」（`swimmer-whale`）
+
+- 造型：按用户提供的蓝发鲸尾女仆形象手写像素精灵 `buildWhaleSwimmer()`（48×36，面朝右，23 色）：蓝色长卷发与青蓝发梢、白色荷叶边女仆头饰与呆毛、鳍状耳与浅蓝蝴蝶结、大眼腮红笑脸、海军蓝女仆裙 + 绣小鲸的白围裙 + 金色滚边、白泡泡袖、白袜深蓝鞋、深蓝鲸尾与双叶尾鳍。三帧是同一条行进波的均匀相位（0→1→2→0）：鲸尾扫动、长发/呆毛/裙边/腿/手臂按相位差依次摆动。
+- 动作连贯：`pond.ts` 抽出 `creatureFrame(kind, beat, intensity, turnHold)`（保留并行会话的守护龙连续循环逻辑），`swimmer-whale` 按 `floor(beat*3)%3` 连续循环 0→1→2→0，滑行/转身时停在划水中帧，不再套用「上摆/下摆/中性」跳帧。
+- 物种接入：`art.ts`（`SwimmerKind`、`residents` 设计元数据/简介、`SPECIES_LABELS`、`fishBuilders`）、`model.ts`（`RESIDENT_SPECIES`、`SPECIES_GROUPS` 泳者组第 4 位）。设置页自动出现第 4 张泳者卡（单条可选「单条『小鲸』鲸鱼女仆」，多条单选 6 条、混养 9 条）。
+- 美术包：`gen-pixel-pack.mjs` 增导 `swimmer-whale` 并把包版本升到 `0.4.0`（19 槽）；`check-art.mjs` 增规格 `48×36 / 3 帧 / ≤24 色`；`manifest.schema.json`、交付模板、美术交付任务书、README、ARCHITECTURE 同步 19 槽/15 物种。`gen-pixel-pack.mjs` 改为经 Vite `ssrLoadModule` 加载 `art.ts`，修复 Node 22 下无扩展名 TS 导入报 `ERR_MODULE_NOT_FOUND` 的问题；`npm run art:pack` 重导出，`npm run check:art` 19 槽通过（守护龙 72×28 的并行改动一并保留并重新导出）。
+- 自动验证：`npx tsc --noEmit` 通过；`npm run check` 通过（构建 + vitest 34/34，新增 2 项鲸鱼女仆测试：三帧互异/≤24 色/轮廓体量相近/0→1→2→0 连续帧序/龙帧序未变；单条/6 条/混养 9 条游动、受惊、进食）；`npx playwright test` 13/13（新增「设置页泳者组 4 张卡、单条小鲸、6 条鲸鱼女仆、混养 9 条、预览条与设置页无横向溢出」回归）。
+- 截图审稿（本地 `.qa/`）：`whale-dark.png` / `whale-light.png`（8× 三帧联系表）、`tank-whale-single.png`、`whale-intank-zoom.png`、`tank-whale-seq.png` / `whale-seq-crop.png`（1× 缸内 6 连拍，可见尾巴/长发/腿/手臂相位连续变化）、`tank-whale-school.png`（6 条鲸鱼女仆群游）、`settings-whale-swimmer.png`（泳者组新卡片，48×36 卡面比原泳者大且自动换行，无溢出）。
+- 未验证：真实 Tauri 原生窗口与 0.5× 桌宠模式下的实际观感；仅浏览器预览（1× 与 0.5× 自动缩放）实测。

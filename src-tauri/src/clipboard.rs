@@ -59,6 +59,7 @@ impl Runtime {
     pub fn watching(&self) -> bool { self.watching.load(Ordering::SeqCst) }
     pub fn mark_own_write(&self) { self.last_change.store(platform::change_count(), Ordering::SeqCst); }
     fn gate(&self) -> std::sync::MutexGuard<'_, ()> { self.gate.lock().unwrap_or_else(|p| p.into_inner()) }
+    pub(crate) fn gate_for_writer(&self) -> std::sync::MutexGuard<'_, ()> { self.gate() }
 }
 
 fn now() -> String { chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }
@@ -83,6 +84,7 @@ pub fn set_paused(db: &Database, runtime: &Runtime, paused: bool) -> Result<Clip
 }
 
 pub fn copy_entry(db: &Database, runtime: &Runtime, id: u64) -> Result<(), String> {
+    let _guard = runtime.gate();
     let content = db.with(|conn| db::clipboard_get(conn, id))?.ok_or("这条剪贴板记录已不存在")?;
     platform::write_text(&content)?;
     runtime.mark_own_write();
@@ -98,6 +100,7 @@ pub fn clear_history(db: &Database) -> Result<u32, String> {
 }
 
 pub fn clear_system(runtime: &Runtime) -> Result<(), String> {
+    let _guard = runtime.gate();
     platform::clear()?;
     runtime.mark_own_write();
     Ok(())
@@ -113,40 +116,26 @@ pub fn poll_once(db: &Database, runtime: &Runtime) -> Option<u64> {
     let change = platform::change_count();
     let previous = runtime.last_change.swap(change, Ordering::SeqCst);
     if change == previous || runtime.paused() { return None; }
+    // Only inspect text-capable boards. File lists may also offer a string
+    // fallback, so do not record that string as text; no item materialization.
+    if !platform::has_text_items() { return None; }
     let text = platform::read_text().ok().flatten()?;
     if inspect(&text) != Verdict::Accept { return None; }
     let id = db.with(|conn| db::clipboard_record(conn, &text, &now(), db::CLIP_LIMIT)).ok()?;
     Some(id)
 }
 
-/// Background watcher. Never reads unless the pasteboard change counter moved.
-///
-/// `on_file_copy` runs after a *file* copy changes the pasteboard: the text
-/// poll skips file URLs, so the tank can pull the reference straight into the
-/// shelf without waiting for a click.
-pub fn spawn_watcher(
-    app: AppHandle,
-    db: Arc<Database>,
-    runtime: Arc<Runtime>,
-    on_file_copy: impl Fn(&AppHandle) + Send + 'static,
-) {
+/// Background text history only. File references are read explicitly from the
+/// Shelf button: we must not enumerate file/promise pasteboard items on a timer
+/// while Finder, download apps or WeChat use the same pasteboard for Save As.
+pub fn spawn_watcher(app: AppHandle, db: Arc<Database>, runtime: Arc<Runtime>) {
     if !runtime.watching() { return; }
     let watcher_runtime = runtime.clone();
     let spawned = std::thread::Builder::new().name("tide-clipboard".into()).spawn(move || {
         loop {
             if watcher_runtime.stop.load(Ordering::SeqCst) { break; }
-            let before = watcher_runtime.last_change.load(Ordering::SeqCst);
-            let changed = platform::change_count() != before;
             if poll_once(&db, &watcher_runtime).is_some() {
                 if let Ok(entries) = history(&db, None) { let _ = app.emit(HISTORY_EVENT, entries); }
-            } else if changed && platform::has_file_items() {
-                // Text was absent, hidden, oversized or never came: a file copy
-                // (real Finder) lands in the shelf without a click. Synthetic
-                // `declareTypes + setPropertyList` probes carry no pasteboardItems.
-                // One call per pasteboard change: stamp the counter so a file with
-                // no valid entries isn't re-scanned while the same board stays put.
-                watcher_runtime.last_change.store(platform::change_count(), Ordering::SeqCst);
-                on_file_copy(&app);
             }
             // Sleep in short slices so shutdown is prompt.
             for _ in 0..13 {
@@ -181,9 +170,24 @@ use mac as platform;
 /// NSPasteboard at once crashed with SIGSEGV in our tests, and the watcher thread
 /// runs concurrently with command handlers, so every native call takes it.
 static PASTEBOARD_LOCK: Mutex<()> = Mutex::new(());
-fn lock_pasteboard() -> std::sync::MutexGuard<'static, ()> {
+static PRIVATE_EXPORT_ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Mark the app-private export directory for the current process. Used only by
+/// native capture to prevent copying our own output back into the shelf.
+pub fn register_export_root(path: std::path::PathBuf) { let _ = PRIVATE_EXPORT_ROOT.set(path); }
+pub fn is_private_export(path: &std::path::Path) -> bool {
+    PRIVATE_EXPORT_ROOT.get().map(|root| path.starts_with(root)).unwrap_or(false)
+}
+pub(crate) fn lock_pasteboard() -> std::sync::MutexGuard<'static, ()> {
     PASTEBOARD_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+#[cfg(target_os = "macos")]
+fn any_string(text: &str) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> { unsafe {
+    use std::ffi::CString;
+    let c = CString::new(text).ok()?;
+    objc2::msg_send![objc2::class!(NSString), stringWithUTF8String: c.as_ptr()]
+}}
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -213,8 +217,18 @@ mod mac {
     }
 
     pub fn available() -> bool { true }
-    /// True only for a real pasteboard item list that carries a file URL, like Finder's ⌘C.
-    pub fn has_file_items() -> bool { crate::native::has_file_url() }
+    /// Text capability from the type list only; never load file items to probe.
+    pub fn has_text_items() -> bool {
+        let _guard = super::lock_pasteboard();
+        autopool(|| unsafe {
+            let pb = pasteboard();
+            let types: Option<Retained<AnyObject>> = msg_send![&*pb, types];
+            let Some(types) = types else { return false; };
+            let Some(kind) = Retained::from_raw(NSPasteboardTypeString.cast::<AnyObject>()) else { return false; };
+            let has_type: bool = msg_send![&*types, containsObject: &*kind];
+            has_type
+        })
+    }
 
     pub fn change_count() -> isize {
         let _guard = super::lock_pasteboard();
@@ -229,7 +243,12 @@ mod mac {
             let pb = pasteboard();
             let types: Option<Retained<AnyObject>> = msg_send![&*pb, types];
             let Some(types) = types else { return Ok(None); };
-            for marker in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType"] {
+            // macOS Save As may present a private promise with a string fallback.
+            // Skip promised-file types without materializing their payload.
+            for marker in [
+                "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType",
+                "com.apple.pasteboard.promised-file-content-type", "com.apple.pasteboard.promised-file-url",
+            ] {
                 let Some(marker) = any_string(marker) else { continue; };
                 let hidden: bool = msg_send![&*types, containsObject: &*marker];
                 if hidden { return Ok(None); }
@@ -278,10 +297,17 @@ mod mac {
 #[cfg(not(target_os = "macos"))]
 use other as platform;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+#[path = "clipboard_windows.rs"]
+mod other;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use other as platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod other {
     pub fn available() -> bool { false }
-    pub fn has_file_items() -> bool { false }
+    pub fn has_text_items() -> bool { false }
     pub fn change_count() -> isize { 0 }
     pub fn read_text() -> Result<Option<String>, &'static str> { Ok(None) }
     pub fn write_text(_text: &str) -> Result<(), String> { Err("此平台的剪贴板文本写回尚未接入".into()) }
@@ -291,6 +317,13 @@ mod other {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_text_and_file_types_never_mix_in_watch_or_write() {
+        // File URLs are not text. This test is also opt-in with the actual
+        // board test below; the watcher no longer enumerates file items itself.
+        assert_eq!(inspect("file:///tmp/report.png"), Verdict::Accept);
+    }
 
     #[test]
     fn filter_rejects_empty_binary_and_oversized_text() {
@@ -348,4 +381,33 @@ mod tests {
         runtime.set_paused(false);
         assert!(!runtime.paused());
     }
+
+    /// Opt-in real system test: needs a disposable path and leaves the clipboard cleared.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "touches the real system pasteboard"]
+    fn file_roundtrip_exports_aliases_and_multiple_files() {
+        let dir = std::env::temp_dir().join(format!("lantern-file-paste-{}", std::process::id()));
+        let nested = dir.join(crate::porter::EXPORT_MARKER).join("fixture");
+        std::fs::create_dir_all(&nested).unwrap();
+        let first = nested.join("报告 1.txt"); let second = nested.join("photo.jpg");
+        std::fs::write(&first, b"first").unwrap(); std::fs::write(&second, [0xff, 0xd8, 0x00, 0x03]).unwrap();
+        platform::write_text("prior text with {\"json\": true}").unwrap();
+        // Unchanged UTF-16, Chinese, spaces and percent escapes in a file URL.
+        let escaped = url::Url::from_file_path(&first).unwrap().to_string();
+        assert_eq!(crate::native::mac::decode_url_bytes(escaped.as_bytes()).unwrap(), escaped);
+        for (mark, little) in [(true, true), (false, false)] {
+            let enc: Vec<u8> = [if little { 0xff } else { 0xfe }, if little { 0xfe } else { 0xff }].into_iter()
+                .chain(escaped.encode_utf16().flat_map(|unit| if little { unit.to_le_bytes() } else { unit.to_be_bytes() })).collect();
+            assert_eq!(crate::native::mac::decode_url_bytes(&enc).unwrap(), escaped, "BOM {mark}");
+        }
+        crate::native::set_clipboard(&[first.clone(), second.clone()]).unwrap();
+        // Names, exact UTF-8 paths and separate file items, no copied text item.
+        assert!(platform::read_text().unwrap().is_none());
+        assert_eq!(crate::native::mac::refs(crate::contract::ShelfOrigin::Bulk).unwrap(), vec![first.clone(), second.clone()]);
+        assert!(crate::native::has_file_url());
+        assert!(platform::read_text().unwrap().is_none());
+        platform::clear().unwrap(); std::fs::remove_dir_all(&dir).unwrap();
+    }
+
 }

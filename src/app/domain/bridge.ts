@@ -12,7 +12,7 @@ let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail:
 export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, memoryPercent: 46,
   diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
-  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5,
+  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5, railCollapsed: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
@@ -29,6 +29,8 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
  * and 1 (640×560); in-between persisted values snap to the nearest preset. */
 export const TANK_SCALE_DEFAULT = 0.5, TANK_SCALE_MIN = 0.5, TANK_SCALE_MAX = 1;
+/** Compact tray uses the same logical square as the pet preset; the user's tank preset is preserved. */
+export const SHELF_SCALE = 0.5;
 export function clampTankScale(scale: number): number {
   if (!Number.isFinite(scale)) return TANK_SCALE_DEFAULT;
   return scale >= 0.75 ? TANK_SCALE_MAX : TANK_SCALE_MIN;
@@ -159,6 +161,13 @@ export async function onSettingsChanged(callback: (settings: Partial<Settings>) 
 export async function onSnapshot(callback: (s: Snapshot) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<Snapshot>('snapshot', event => callback(event.payload)) : async () => {};
 }
+/** Notify the native window when the compact shelf is shown or dismissed. */
+export async function presentShelf(open: boolean): Promise<void> {
+  if (isTauri()) await invoke('set_shelf_open', { open });
+}
+export async function onTankLayer(callback: (state: LayerState) => void): Promise<UnlistenFn> {
+  return isTauri() ? listen<LayerState>('tank-layer', event => callback(event.payload)) : async () => {};
+}
 export async function onShelf(callback: (s: ShelvedFile[]) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<ShelvedFile[]>('porter-shelf', event => callback(event.payload)) : async () => {};
 }
@@ -187,6 +196,11 @@ export async function stageFiles(ids: number[]): Promise<void> {
   if (isTauri()) { for (const id of ids) await invoke('porter_stage', { id }); return; }
   for (const id of ids) { const file = mockFiles.find(f => f.id === id); if (file) { file.needsPermission = true; window.dispatchEvent(new CustomEvent('lantern-mock-stage', { detail: id })); } }
 }
+/** Copy staged files as real system files, preserving extensions. */
+export async function copyShelfFiles(ids: number[]): Promise<void> {
+  if (isTauri()) { await invoke('porter_copy', { ids }); return; }
+  throw new Error('浏览器预览无法发布文件到系统剪贴板，请使用桌面版。');
+}
 export async function removeShelfFile(id: number): Promise<void> {
   if (isTauri()) { await invoke('porter_remove', { id }); return; }
   const index = mockFiles.findIndex(file => file.id === id);
@@ -200,6 +214,27 @@ export async function getWeather(city: string | null): Promise<Environment> {
   if (isTauri()) return invoke<Environment>('set_weather', { city });
   return { weather: city ? 'rain' : null, hint: city ? `${city} · 22°C` : null, updatedAt: '' };
 }
+
+export async function beginTankDrag(): Promise<void> {
+  if (isTauri()) await invoke('begin_tank_drag');
+}
+export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings'): Promise<void> {
+  if (!isTauri()) return;
+  const current = getCurrentWindow();
+  if (action === 'drag') { await current.startDragging(); return; }
+  if (action === 'minimize') { await current.minimize(); return; }
+  if (action === 'close') {
+    if (current.label === 'settings') { await current.close(); return; }
+    const settings = (await getAllWindows()).find(w => w.label === 'settings');
+    if (settings && await settings.isVisible()) { await settings.setFocus(); return; }
+    await current.close();
+  }
+  if (action === 'openSettings') {
+    const settings = (await getAllWindows()).find(w => w.label === 'settings');
+    if (settings) { if (await settings.isMinimized()) await settings.unminimize(); await settings.show(); await settings.setFocus(); }
+  }
+}
+
 export async function currentLayer(): Promise<LayerState> {
   if ((window as unknown as { __forceLayerRejected?: boolean }).__forceLayerRejected) throw new Error('layer permission denied');
   if (!isTauri()) return { ...previewLayer };
@@ -217,20 +252,4 @@ export async function setTankScale(scale: number): Promise<number> {
 /** The settings window can change the size; the tank window follows through this event. */
 export async function onTankScale(callback: (scale: number) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<number>('tank-scale', event => callback(event.payload)) : async () => {};
-}
-export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings'): Promise<void> {
-  if (!isTauri()) return;
-  const current = getCurrentWindow();
-  if (action === 'drag') { await current.startDragging(); return; }
-  if (action === 'minimize') { await current.minimize(); return; }
-  if (action === 'close') {
-    if (current.label === 'settings') { await current.close(); return; }
-    const settings = (await getAllWindows()).find(w => w.label === 'settings');
-    if (settings && await settings.isVisible()) { await settings.setFocus(); return; }
-    await current.close();
-  }
-  if (action === 'openSettings') {
-    const settings = (await getAllWindows()).find(w => w.label === 'settings');
-    if (settings) { if (await settings.isMinimized()) await settings.unminimize(); await settings.show(); await settings.setFocus(); }
-  }
 }
