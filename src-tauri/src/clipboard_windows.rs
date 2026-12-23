@@ -322,6 +322,12 @@ pub fn available() -> bool {
 pub fn change_count() -> isize {
     unsafe { GetClipboardSequenceNumber() as isize }
 }
+pub fn has_text_items() -> bool {
+    unsafe {
+        DataExchange::IsClipboardFormatAvailable(windows::Win32::System::Ole::CF_UNICODETEXT.0 as u32)
+            .is_ok()
+    }
+}
 pub fn has_file_items() -> bool {
     let is_file = unsafe { DataExchange::IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok() };
     is_file && !is_own_current_write()
