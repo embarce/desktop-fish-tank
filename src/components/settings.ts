@@ -1,9 +1,11 @@
-import { clampResidentSelection, MAX_MIXED_SPECIES, residentRoster, SPECIES_GROUPS, type ClipboardEntry, type ClipboardState, type MemoryRelief, type MetricPoint, type ResidentSelection, type ResidentSpecies, type Settings } from '../app/domain/model';
+import { clampResidentSelection, MAX_MIXED_SPECIES, residentRoster, SPECIES_GROUPS, type ClipboardEntry, type ClipboardState, type KoiState, type MemoryRelief, type MetricPoint, type ResidentSelection, type ResidentSpecies, type Settings } from '../app/domain/model';
 import * as bridge from '../app/domain/bridge';
 import { describeResidentSelection, SPECIES_LABELS, creatureDesign, creaturePix } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
 import { el, ICON } from '../app/lib/dom';
 import { clipTime, describeRelief, formatBytes, percentText, sparklinePath } from '../app/domain/status';
+import { KOI_STAGE_LABELS, koiCountdownText, koiQualified, koiStage, type KoiStage } from '../app/domain/ascension';
+import { formatDuration, localDay, type CompanionState } from '../app/domain/companion';
 
 const copy = {
   sound: ['细小的水声', '喂食时的一粒气泡，和一点轻轻的水流。', '仅在开启后播放，默认静音。'],
@@ -18,10 +20,10 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** Crisp 2× sprites for the species picker (no smoothing). One canvas per species so a long
  *  mixed selection wraps onto the next line instead of pushing the settings body sideways. */
-function spriteRow(kinds: readonly ResidentSpecies[], scale = 2, frame = 2): HTMLElement {
+function spriteRow(kinds: readonly ResidentSpecies[], scale = 2, frame = 2, koiVariant?: KoiStage): HTMLElement {
   const row = el('span', { class: 'art-row', 'aria-hidden': 'true' });
   for (const kind of kinds) {
-    const pix = creaturePix(kind, frame);
+    const pix = creaturePix(kind, frame, kind === 'koi' ? koiVariant : undefined);
     const canvas = document.createElement('canvas');
     canvas.width = pix.w * scale; canvas.height = pix.h * scale;
     canvas.setAttribute('aria-hidden', 'true');
@@ -40,6 +42,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   document.documentElement.dataset['view'] = 'settings';
   root.innerHTML = '<style>' + css + '</style>';
   let settings = await bridge.readSettings();
+  let koi: KoiState = await bridge.koiState().catch(() => ({ seconds: 0, unlocked: false }));
   document.documentElement.dataset['residents'] = settings.tankResidents.mode;
   document.documentElement.dataset['species'] = settings.tankResidents.species.join(',');
   const env = await bridge.getEnvironment();
@@ -48,7 +51,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   titlebar.append(el('div', { class: 'set-lockup' }, [mark, el('div', {}, [el('span', { class: 'eyebrow' }, ['LANTERN TIDE  /  YOUR LITTLE TIDE']), el('strong', {}, ['日常与设置'])])]), el('span', { class: 'layers' }));
   const close = el('button', { class: 'set-x', type: 'button', 'aria-label': '保存在本次变更并关闭设置' }); close.innerHTML = ICON('close'); close.title = '关闭设置'; close.addEventListener('click', () => void bridge.windowAction('close')); titlebar.append(close);
   const content = el('div', { class: 'set-body' });
-  const intro = el('section', { class: 'set-intro' }, [el('span', { class: 'intro-index' }, [el('b', {}, ['01']), ' / 呼吸之间']), el('h1', {}, ['给水里的伙伴留个位置，', el('br'), '也给自己的注意力留一点。']), el('p', {}, ['一片放在窗角的桌面水域。养一条鱼，或养一小群同种、混养的伙伴，也可以请守护龙「阿曜」加入，然后看看窗外今天的样子。'])]);
+  const intro = el('section', { class: 'set-intro' }, [el('span', { class: 'intro-index' }, [el('b', {}, ['01']), ' / 呼吸之间']), el('h1', {}, ['给水里的伙伴留个位置，', el('br'), '也给自己的注意力留一点。']), el('p', {}, ['一片放在窗角的桌面水域。养一条鱼，或养一小群同种、混养的伙伴；龙鲤养满 1 小时跃过龙门，守护龙「阿曜」才会来。然后看看窗外今天的样子。'])]);
   content.append(intro);
   const saveState = el('span', { class: 'save-state', role: 'status' }, ['偏好只保存在这台电脑。']);
   const commit = (change?: () => void) => { change?.(); saveState.textContent = '已记下，下一次打开时仍在这里。'; void bridge.saveSettings(settings); };
@@ -75,6 +78,21 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const sizeCard = el('div', { class: 'set-card' }, [el('div', { class: 'set-line' }, [
     el('div', {}, [el('span', { class: 'set-label' }, ['放在桌角的大小']), el('small', {}, ['桌宠最省地方；标准是完整的一扇窗。'])]), sizeChoices])]);
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['鱼缸大小']), el('span', { class: 'kicker-count' }, ['SIZE'])]), sizeCard]));
+  // ---- Interface: what stays out of the way in the tank window ----
+  const interfaceCard = el('div', { class: 'set-card' });
+  interfaceCard.append(
+    switchFor('收起右侧照料竖栏', 'railCollapsed', '鱼缸右侧的喂食与设置按钮先收起来。'),
+    switchFor('隐藏右上角工具栏', 'topBarHidden', '右上角的收起按钮和拖拽点先收起来；鼠标移到右上角时会出现。'),
+  );
+  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['界面']), el('span', { class: 'kicker-count' }, ['INTERFACE'])]), interfaceCard]));
+  // ---- Companion: how long the tank has been open, and on how many days ----
+  const companionLine = el('p', { class: 'companion-line', role: 'status' }, ['正在读取陪伴记录……']);
+  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['陪伴']), el('span', { class: 'kicker-count' }, ['COMPANION'])]), el('div', { class: 'set-card' }, [companionLine, el('p', { class: 'micro' }, ['只统计鱼缸开着、看得见水面的时候。'])])]));
+  void bridge.companionState().then((state: CompanionState) => {
+    const first = new Date(state.firstLaunchAt);
+    const span = (seconds: number): string => seconds < 60 ? '不足 1 分钟' : ` ${formatDuration(seconds)}`;
+    companionLine.textContent = `初次相遇 ${Number.isNaN(first.getTime()) ? '—' : localDay(first)} · 陪伴 ${state.openDays} 天 · 累计运行${span(state.runSeconds)} · 今日${span(state.todaySeconds)}`;
+  }).catch(() => { companionLine.textContent = '暂时读不到陪伴记录。'; });
   // ---- Residents: one resident or a school (single species or mixed); the guardian dragon 阿曜 is an optional species ----
   const residentsCard = el('div', { class: 'residents-card' });
   const modeInputs: HTMLInputElement[] = [];
@@ -95,11 +113,12 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const previewNote = el('small', { class: 'preview-note' });
   residentsCard.append(
     el('div', { class: 'resident-mode-row' }, [
-      el('div', {}, [el('span', { class: 'set-label' }, ['养几条']), el('small', {}, [`单条只留一位居民；多条可以只养一种，也可以混养（最多 ${MAX_MIXED_SPECIES} 种，含守护龙）。`])]),
+      el('div', {}, [el('span', { class: 'set-label' }, ['养几条']), el('small', {}, [`单条只留一位居民；多条可以只养一种，也可以混养（最多 ${MAX_MIXED_SPECIES} 种，含守护龙；龙鲤不占名额）。`])]),
       modeChoices,
     ]),
   );
   const speciesChips: { kind: ResidentSpecies; input: HTMLInputElement }[] = [];
+  const koiNote = el('p', { class: 'species-note' }), dragonNote = el('p', { class: 'species-note' });
   for (const group of SPECIES_GROUPS) {
     const chips = el('div', { class: 'species-chips' });
     for (const kind of group.species) {
@@ -113,7 +132,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
           return;
         }
         if (input.checked) {
-          if (!cur.species.includes(kind) && cur.species.length >= MAX_MIXED_SPECIES) {
+          if (!cur.species.includes(kind) && kind !== 'koi' && cur.species.filter(k => k !== 'koi').length >= MAX_MIXED_SPECIES) {
             input.checked = false;
             previewNote.textContent = `最多混养 ${MAX_MIXED_SPECIES} 种；先取消一种再添加。`;
             return;
@@ -135,25 +154,30 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
         el('span', { class: 'chip-copy' }, [el('strong', {}, [label]), el('small', {}, [design.name])]),
       ]));
     }
-    residentsCard.append(el('div', { class: 'species-group', role: 'group', 'aria-label': group.label }, [
+    const groupNode = el('div', { class: 'species-group', role: 'group', 'aria-label': group.label }, [
       el('span', { class: 'species-group-label' }, [group.label, el('em', {}, [group.caption])]),
       chips,
-    ]));
+    ]);
+    if (group.category === 'koi') groupNode.append(koiNote);
+    if (group.category === 'dragon') groupNode.append(dragonNote);
+    residentsCard.append(groupNode);
   }
   residentsCard.append(el('div', { class: 'resident-preview', role: 'status' }, [previewArt, el('div', { class: 'resident-preview-copy' }, [previewTitle, previewNote])]));
   const syncResidentPicker = (): void => {
     const sel = settings.tankResidents;
+    const unlocked = koi.unlocked;
     for (const input of modeInputs) input.checked = input.value === sel.mode;
     for (const { kind, input } of speciesChips) {
       input.type = sel.mode === 'single' ? 'radio' : 'checkbox';
       input.name = sel.mode === 'single' ? 'resident-single' : 'resident-school';
       input.checked = sel.species.includes(kind);
+      input.disabled = kind === 'dragon' && !unlocked;
     }
     document.documentElement.dataset['residents'] = sel.mode;
     document.documentElement.dataset['species'] = sel.species.join(',');
-    previewArt.replaceChildren(spriteRow(sel.species, 2, 2));
-    previewTitle.textContent = describeResidentSelection(sel);
-    const roster = residentRoster(sel);
+    previewArt.replaceChildren(spriteRow(sel.species, 2, 2, koiStage(koi.seconds)));
+    previewTitle.textContent = describeResidentSelection(sel, unlocked);
+    const roster = residentRoster(sel, unlocked);
     const dragonOnly = sel.species.length === 1 && sel.species[0] === 'dragon';
     previewNote.textContent = sel.mode === 'single'
       ? dragonOnly
@@ -163,7 +187,14 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
         ? '只养守护龙「阿曜」一位（龙只有一位）；继续勾选其它物种就会变成混养。'
         : sel.species.length === 1
           ? `单鱼种 · ${roster.length} 条同种小伙伴；继续勾选其它物种就会变成混合鱼种。`
-          : `混合鱼种 · 已选 ${sel.species.length} 种，共 ${roster.length} 条；最多混养 ${MAX_MIXED_SPECIES} 种（含守护龙）。`;
+          : `混合鱼种 · 已选 ${sel.species.length} 种，共 ${roster.length} 条；最多混养 ${MAX_MIXED_SPECIES} 种（含守护龙；龙鲤不占名额）。`;
+    koiNote.textContent = sel.species.includes('koi')
+      ? `${KOI_STAGE_LABELS[koiStage(koi.seconds)]}，${koiCountdownText(koi.seconds)}。开着鱼缸才算时间。`
+      : '龙种鲤鱼：开着鱼缸陪它满 1 小时，它就能跃过龙门，化作守护龙。';
+    dragonNote.textContent = unlocked ? '已解锁，最多养一位。'
+      : sel.species.includes('koi')
+        ? (koiQualified(koi.seconds) ? '未解锁：龙鲤已经可以跃龙门了，跃过去就解锁。' : `未解锁：龙鲤${koiCountdownText(koi.seconds)}，跃过去就解锁。`)
+        : '未解锁：养一条龙鲤，开着鱼缸满 1 小时解锁。';
   };
   const applyResidentSelection = (next: ResidentSelection): void => {
     settings = { ...settings, tankResidents: clampResidentSelection(next) };
@@ -174,7 +205,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   content.append(el('section', { class: 'set-section species-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['缸里的居民']), el('span', { class: 'kicker-count' }, ['RESIDENTS'])]),
     residentsCard,
-    el('p', { class: 'micro' }, ['单条与多条会立刻重建缸里的居民，喂食、点水和夜间作息照常。守护龙「阿曜」也在物种列表里按需勾选，最多只养一位。']),
+    el('p', { class: 'micro' }, ['单条与多条会立刻重建缸里的居民，喂食、点水和夜间作息照常。守护龙「阿曜」要先靠龙鲤跃龙门解锁；龙鲤不占混养名额。']),
   ]));
   const future = el('div', { class: 'future-card' });
   for (const key of ['contextHint', 'keepAwake', 'autoStart'] as const) {
@@ -253,6 +284,8 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.layers')) void bridge.windowAction('drag'); });
 
   // ---- Live wiring ----
+  // A koi ascending in the tank unlocks the guardian dragon here too.
+  void bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; syncResidentPicker(); }).catch(() => {}); });
   let history: MetricPoint[] = [];
   const renderMetrics = () => {
     const latest = history[history.length - 1];
@@ -425,6 +458,8 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .species-group + .species-group { border-top: 1px solid #245561; }
 .species-group-label { display: inline-flex; align-items: baseline; gap: 7px; font: 600 11px var(--font-ui); color: var(--mint-300); letter-spacing: .5px; }
 .species-group-label em { font: 400 8px/1 var(--font-pixel); color: var(--gold-300); letter-spacing: 1.2px; }
+.species-note { margin: 6px 0 2px; font: 10.5px/1.6 var(--font-ui); color: var(--mist-300); }
+.species-chip:has(input:disabled) { opacity: .55; cursor: not-allowed; }
 .species-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .species-chip { position: relative; display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 5px; background: var(--sea-950); border: 2px solid var(--sea-700); border-radius: 0; cursor: pointer; transition: border-color .1s, background .1s; }
 .species-chip:hover { background: var(--sea-800); border-color: var(--sea-500); }
@@ -503,6 +538,7 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 
 .storage-card { padding: 14px 16px; }
 .storage-line { margin: 0; font: 11.5px/1.7 var(--font-ui); color: var(--cream-200); overflow-wrap: anywhere; }
+.companion-line { margin: 12px 0; font: 11.5px/1.7 var(--font-ui); color: var(--cream-200); overflow-wrap: anywhere; }
 .storage-note { margin: 7px 0 0; }
 .set-footer { padding: 20px 0 24px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 2px solid var(--sea-700); margin-top: 26px; }
 .save-state { font: 10px var(--font-ui); color: var(--mist-300); }

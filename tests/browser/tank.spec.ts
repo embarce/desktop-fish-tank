@@ -79,6 +79,37 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
     expect(boxes.controls.y + boxes.controls.height).toBeLessThan(boxes.rail.y);
     expect(boxes.toggle.height).toBeCloseTo(boxes.grip.height, 1);
     expect(boxes.grip.x).toBeCloseTo(boxes.toggle.x + boxes.toggle.width, 1);
+    if (setup.size === 'pet') {
+      // The companion readout is a transparent footer inside the clock plaque, not a detached floating badge.
+      const stats = page.locator('.clock-plate .pet-stats');
+      await expect(stats).toBeVisible();
+      await expect(stats).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      const statsBox = (await stats.boundingBox())!;
+      expect(statsBox.x).toBeGreaterThanOrEqual(boxes.clock.x - .01);
+      expect(statsBox.x + statsBox.width).toBeLessThanOrEqual(boxes.clock.x + boxes.clock.width + .01);
+      expect(statsBox.y).toBeGreaterThan(boxes.clock.y);
+      expect(statsBox.y + statsBox.height).toBeLessThanOrEqual(boxes.clock.y + boxes.clock.height + .01);
+      // It hangs below the clock face and still clears the reef's tallest pillar.
+      expect(statsBox.y + statsBox.height).toBeLessThan(72);
+      await expect(stats).toContainText('已运行');
+      await expect(stats).toContainText('陪伴');
+      await expect(page.locator('.clock-time')).toBeVisible();
+      await expect(page.locator('.clock-plate .pet-stats')).toBeVisible();
+      expect(boxes.clock.y + boxes.clock.height).toBeLessThan(72);
+      // With the Dragon Gate up (a koi in the tank) the clock face steps aside while the companion
+      // footer survives as a compact plaque underneath the gate.
+      const gatePage = await page.context().newPage();
+      await gatePage.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 0.5, tankResidents: { mode: 'single', species: ['koi'] } })));
+      await gatePage.goto('/'); await gatePage.evaluate(() => document.fonts.ready);
+      await expect(gatePage.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+      await expect(gatePage.locator('.clock-time')).toBeHidden();
+      const gateStats = gatePage.locator('.clock-plate .pet-stats');
+      await expect(gateStats).toBeVisible();
+      const gateBox = (await gateStats.boundingBox())!;
+      expect(gateBox.y).toBeGreaterThanOrEqual(30);
+      expect(gateBox.y + gateBox.height).toBeLessThan(72);
+      await gatePage.close();
+    }
     const toggle = page.locator('.rail-toggle');
     const resting = await toggle.evaluate(node => getComputedStyle(node).backgroundColor);
     await toggle.hover(); await expect.poll(() => toggle.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(resting);
@@ -154,65 +185,68 @@ test('uses the pixel fish emblem as the brand mark in the tank and settings titl
   expect(await favicon.text()).toContain('shape-rendering="crispEdges"');
 });
 
-test('picks single fish or a school (single species or mixed) live, with the guardian dragon as a selectable species', async ({ context }) => {
+test('picks single fish or a school (single species or mixed) live; the koi comes along and the dragon stays locked', async ({ context }) => {
   const tank = await context.newPage(); await tank.goto('/');
   const settings = await context.newPage(); await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
-  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,dragon');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
   await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
-  await expect(settings.getByRole('switch', { name: '养一条龙' })).toHaveCount(0);
   await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
-  await expect(settings.locator('.resident-preview')).toContainText('守护龙 ×1');
+  await expect(settings.locator('.resident-preview')).toContainText('龙鲤 ×1');
   await expect(settings.locator('.resident-preview')).toContainText('混合鱼种');
-  // The dragon is just a species: unchecking it leaves the nine-fish school, checking it brings 阿曜 back.
+  // The guardian dragon is locked until a koi leaps the gate: its chip cannot be ticked.
   const dragonBox = settings.getByRole('checkbox', { name: /守护龙/ });
-  await expect(dragonBox).toBeChecked();
-  await dragonBox.uncheck();
+  await expect(dragonBox).toBeDisabled();
+  await expect(settings.locator('.species-note').last()).toContainText('未解锁');
+  // The koi is a species like any other: unchecking it leaves the nine-fish school and takes the gate away.
+  const koiBox = settings.getByRole('checkbox', { name: /龙鲤/ });
+  await koiBox.uncheck();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
   await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
-  await expect(settings.locator('.resident-preview')).not.toContainText('守护龙 ×');
-  await dragonBox.check();
-  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,dragon');
+  await koiBox.check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
   // Single fish: keeps the first species, then switches to the blue tang alone.
   await settings.getByRole('radio', { name: '单条' }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'single');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown');
   await expect(tank.locator('.tank-tip')).toContainText('单条');
   await expect(settings.locator('.resident-preview')).toContainText('单条「栗子」小丑鱼');
-  // Single dragon: 阿曜 lives alone.
-  await settings.getByRole('radio', { name: /守护龙/ }).check();
-  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'dragon');
-  await expect(tank.locator('.tank-tip')).toContainText('单条「阿曜」守护龙');
-  await expect(settings.locator('.resident-preview')).toContainText('单条「阿曜」守护龙');
-  await expect(settings.locator('.resident-preview')).toContainText('只养守护龙「阿曜」一位');
+  // A locked dragon cannot be the single resident; the koi can.
+  await expect(settings.getByRole('radio', { name: /守护龙/ })).toBeDisabled();
+  await settings.getByRole('radio', { name: /龙鲤/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'koi');
+  await expect(settings.locator('.resident-preview')).toContainText('单条「阿鲤」龙鲤');
   await settings.getByRole('radio', { name: /蓝吊/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
   await expect(tank.locator('.tank-tip')).toContainText('蓝吊');
   await expect(settings.locator('.resident-preview')).toContainText('单条「涟漪」蓝吊');
-  // School of a single species: six blue tangs and no dragon.
+  // School of a single species: six blue tangs, no koi, no dragon.
   await settings.getByRole('radio', { name: '多条' }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
   await expect(settings.locator('.resident-preview')).toContainText('6 条蓝吊');
   await expect(settings.locator('.resident-preview')).toContainText('单鱼种');
-  // Mixed species: adding the puffer yields nine fish, then adding the dragon makes ten with 阿曜.
+  // Mixed species: adding the puffer yields nine fish, then the koi makes ten (it does not count toward the cap).
   await settings.getByRole('checkbox', { name: /河豚/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer');
   await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
   await expect(settings.locator('.resident-preview')).toContainText('河豚 ×4');
-  await settings.getByRole('checkbox', { name: /守护龙/ }).check();
-  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,dragon');
+  await settings.getByRole('checkbox', { name: /龙鲤/ }).check();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,koi');
   await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
-  await expect(settings.locator('.resident-preview')).toContainText('守护龙 ×1');
+  await expect(settings.locator('.resident-preview')).toContainText('龙鲤 ×1');
   // Persisted through reload of both windows.
   await tank.reload();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
-  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,dragon');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,koi');
   await settings.reload(); await settings.evaluate(() => document.fonts.ready);
   await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
   await expect(settings.getByRole('checkbox', { name: /蓝吊/ })).toBeChecked();
   await expect(settings.getByRole('checkbox', { name: /河豚/ })).toBeChecked();
-  await expect(settings.getByRole('checkbox', { name: /守护龙/ })).toBeChecked();
+  await expect(settings.getByRole('checkbox', { name: /龙鲤/ })).toBeChecked();
+  await expect(settings.getByRole('checkbox', { name: /守护龙/ })).toBeDisabled();
   await expect(settings.getByRole('checkbox', { name: /小丑鱼/ })).not.toBeChecked();
   const overflow = await settings.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
   expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
@@ -222,6 +256,49 @@ test('picks single fish or a school (single species or mixed) live, with the gua
   await settings.screenshot({ path: '.qa/settings-residents.png' });
   await tank.screenshot({ path: '.qa/tank-mixed.png' });
 });
+test('the koi needs an open hour before it may leap the gate; then it becomes 阿曜 and unlocks the dragon', async ({ page }) => {
+  await page.goto('/?koiMinutes=58');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+  await expect(page.locator('.state-stats')).toContainText('已运行');
+  const box = (await page.locator('.aquarium canvas').boundingBox())!;
+  const gate = { x: box.x + 160 / 320 * box.width, y: box.y + 16 / 280 * box.height };
+  await page.mouse.click(gate.x, gate.y);
+  await expect(page.locator('.tank-tip')).toContainText('要满 1 小时才有资格');
+  await page.goto('/?koiMinutes=60');
+  // The tank finishes mounting (settings, koi state, residents) a moment after load: wait for the gate and the ready notice.
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+  await expect(page.locator('.tank-tip')).toContainText('可以跃龙门');
+  await page.mouse.click(gate.x, gate.y);
+  await expect(page.locator('.tank-tip')).toContainText('朝龙门跃去');
+  await expect(page.locator('.gate-banner')).toHaveClass(/show/);
+  await expect(page.locator('.gate-banner')).toContainText('鱼跃龙门');
+  await expect(page.locator('.gate-banner')).toContainText('守护龙「阿曜」已解锁');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-species', /dragon/);
+  // A reload keeps the unlock and the dragon, and the gate is gone with the koi.
+  await page.goto('/');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-species', /dragon/);
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+});
+test('the top-right toolbar hides, peeks at the corner, and can be restored from settings', async ({ page, context }) => {
+  await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
+  await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'shown');
+  await page.getByRole('button', { name: '隐藏右上角工具栏' }).click();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'hidden');
+  await expect(page.locator('.top-controls')).toHaveCSS('pointer-events', 'none');
+  await page.mouse.move(600, 30);
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'peek');
+  await page.mouse.move(200, 300);
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'hidden', { timeout: 3000 });
+  await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'hidden');
+  const settings = await context.newPage(); await settings.goto('/?view=settings');
+  await settings.getByRole('switch', { name: '隐藏右上角工具栏' }).uncheck();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'shown');
+  await settings.getByRole('switch', { name: '收起右侧照料竖栏' }).check();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
+});
+
 test('migrates legacy theme and dragon settings into the new resident selection', async ({ page }) => {
   await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankTheme: 'turtle', dragon: false })));
   await page.reload();
@@ -286,6 +363,9 @@ test('settings show SQLite-backed system status, memory tidy, clipboard history,
 });
 
 test('scenery spots answer hover and taps: invite, wait, poke out, then free again', async ({ page }) => {
+  // The scene has a bedtime (23:00–06:00) that fills the spots with sleepers; pin the clock to noon.
+  await page.clock.install({ time: new Date(2026, 11, 23, 12, 0, 0) });
+  await page.reload();
   const box = await page.locator('.aquarium canvas').boundingBox();
   expect(box).not.toBeNull();
   const at = (lx: number, ly: number) => ({ x: box!.x + lx / 320 * box!.width, y: box!.y + ly / 280 * box!.height });

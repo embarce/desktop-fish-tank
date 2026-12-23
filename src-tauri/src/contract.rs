@@ -175,6 +175,32 @@ pub struct DbStats {
     pub shelf_rows: u64,
 }
 
+/// Dragon-seed koi progress (open-tank seconds) and the guardian dragon's lock.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KoiState { pub seconds: u64, pub unlocked: bool }
+
+/// How long the tank has been open, and on how many days.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionState {
+    pub first_launch_at: String,
+    pub run_seconds: u64,
+    pub open_days: u32,
+    pub today_seconds: u64,
+    pub last_open_day: String,
+}
+
+/// The counters the tank writes back; the first-launch time never changes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionProgress {
+    pub run_seconds: u64,
+    pub open_days: u32,
+    pub today_seconds: u64,
+    pub last_open_day: String,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Weather { Clear, Cloudy, Rain, Fog, Snow, Wind, Storm }

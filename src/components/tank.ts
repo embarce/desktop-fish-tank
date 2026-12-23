@@ -1,13 +1,15 @@
-import { Pond } from '../app/domain/pond';
+import { Pond, type PondEvent, type TapOutcome } from '../app/domain/pond';
 import { SPOT_BY_ID } from '../app/domain/scenery';
+import { KOI_STAGE_LABELS, koiAgeText, koiCountdownText, koiQualified, koiStageUpText, koiYoungText, pickBlessing } from '../app/domain/ascension';
+import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion, type CompanionState } from '../app/domain/companion';
 import { tide, viewScale } from '../app/domain/tide';
 import { fixed } from '../app/domain/tide';
-import { clampResidentSelection, residentSelectionKey, type ClipboardEntry, type Environment, type LayerState, type Mode, type ResidentSelection, type Settings, type ShelvedFile, type Snapshot } from '../app/domain/model';
+import { clampResidentSelection, residentSelectionKey, type ClipboardEntry, type Environment, type KoiState, type LayerState, type Mode, type ResidentSelection, type Settings, type ShelvedFile, type Snapshot } from '../app/domain/model';
 import { layerControl } from '../app/domain/ponder';
 import * as bridge from '../app/domain/bridge';
 import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
-import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
+import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
@@ -24,16 +26,23 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   dragHandle.innerHTML = '<i></i><i></i><i></i><i></i><i></i><i></i>';
   const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' });
   railToggle.innerHTML = ICON('collapse');
-  const topControls = el('div', { class: 'top-controls' }, [railToggle, dragHandle]);
+  const hideTopBar = el('button', { type: 'button', class: 'topbar-hide', 'aria-label': '隐藏右上角工具栏', 'data-tip': '隐藏右上角工具栏' });
+  hideTopBar.innerHTML = ICON('hide');
+  const topControls = el('div', { class: 'top-controls' }, [railToggle, dragHandle, hideTopBar]);
   const clockTime = el('time', { class: 'clock-time' });
   const clockDate = el('span', { class: 'clock-date' });
-  const clockPlate = el('div', { class: 'clock-plate', role: 'timer', 'aria-label': '当前时间' }, [clockTime, clockDate]);
+  const petRun = el('span', { class: 'pet-run' }), petDays = el('span', { class: 'pet-days' });
+  // The companion readout hangs off the clock plate in pet mode like a footer on the same plaque.
+  const petStats = el('button', { type: 'button', class: 'pet-stats', 'aria-label': '陪伴记录' }, [petRun, petDays]);
+  const clockFace = el('div', { class: 'clock-face', role: 'timer', 'aria-label': '当前时间' }, [clockTime, clockDate]);
+  const clockPlate = el('div', { class: 'clock-plate' }, [clockFace, petStats]);
   const hudBar = el('div', { class: 'hud-bar' }, [brand, clockPlate, topControls]);
   const stateLine = el('span', { class: 'state-read' });
-  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), stateLine]));
+  const stateStats = el('span', { class: 'state-stats' });
+  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), el('div', { class: 'state-copy' }, [stateLine, stateStats])]));
   top.addEventListener('pointerdown', event => {
     const target = event.target as Node;
-    if (railToggle.contains(target)) return;
+    if (railToggle.contains(target) || hideTopBar.contains(target)) return;
     if (event.target === top || topControls.contains(target) || brand.contains(target)) {
       event.preventDefault();
       void bridge.beginTankDrag().catch(e => bridge.reportUiIssue('settings', e));
@@ -52,7 +61,11 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const closeButton = button('收好鱼缸（Escape）', 'close', 'close-btn');
   rail.append(feedButton, ampButton, el('span', { class: 'rail-gap' }), scoopButton, pinButton, gearButton, closeButton);
   const tip = el('div', { class: 'tank-tip', role: 'status' });
-  scene.append(canvas, top, caption, weatherTag, rail, tip);
+  const bannerTitle = el('strong', { class: 'banner-title' }, ['鱼跃龙门']);
+  const bannerLine = el('span', { class: 'banner-line' });
+  const bannerSub = el('small', { class: 'banner-sub' }, ['守护龙「阿曜」已解锁']);
+  const banner = el('section', { class: 'gate-banner', role: 'status', 'aria-live': 'polite' }, [bannerTitle, bannerLine, bannerSub]);
+  scene.append(canvas, top, caption, weatherTag, rail, tip, banner);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -117,8 +130,29 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     void bridge.saveSettings(settings);
     notify(next ? '工具栏已收起，点右上角箭头展开。' : '工具栏已展开。');
   });
+  const applyTopBar = (hidden: boolean): void => { topBarHidden = hidden; shell.dataset['topbar'] = hidden ? 'hidden' : 'shown'; };
+  /** Hidden toolbars come back while the pointer is in the top-right corner and leave again 1.2 s after it moves away. */
+  const peekTopBar = (p: { x: number; y: number } | null): void => {
+    if (!topBarHidden) return;
+    if (p && p.x >= 212 && p.y <= 56) { window.clearTimeout(peekTimer); shell.dataset['topbar'] = 'peek'; return; }
+    if (shell.dataset['topbar'] !== 'peek') return;
+    window.clearTimeout(peekTimer); peekTimer = window.setTimeout(() => { shell.dataset['topbar'] = 'hidden'; }, 1200);
+  };
+  hideTopBar.addEventListener('click', () => {
+    applyTopBar(true);
+    settings = { ...settings, topBarHidden: true };
+    void bridge.saveSettings(settings);
+    notify('右上角工具栏已隐藏；把鼠标移到右上角，它会再出现。');
+  });
   let selected = new Set<number>();
   const pond = new Pond(); const audio = new PondAudio();
+  // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
+  let koi: KoiState = { seconds: 0, unlocked: false };
+  let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
+  let sessionSeconds = 0, gateDrop = 0, ticks = 0, lastTick = performance.now();
+  let topBarHidden = false, peekTimer = 0, bannerTimer = 0;
+  let gateWanted = false;
+  const hasGate = (): boolean => residents.species.includes('koi');
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
   let raf = 0; let lastFrame = 0; let nightMix = 0;
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -153,6 +187,14 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+    // The Dragon Gate is the farthest layer: it comes down from above the tank while a koi is in the water.
+    // It stays up for the whole ceremony: while a koi is in the tank, and until the new dragon has landed.
+    const gate = hasGate() || pond.ceremony();
+    gateDrop = reduced() ? (gate ? 1 : 0) : gateDrop + ((gate ? 1 : 0) - gateDrop) * .14;
+    // The clock only comes back once the gate has fully left the top of the tank.
+    const shown = gateDrop > .02 ? 'on' : 'off';
+    if (shell.dataset['gate'] !== shown) shell.dataset['gate'] = shown;
+    paintDragonGate(ctx, time, { drop: gateDrop, lit: gate && koiQualified(koi.seconds) ? 1 : 0 });
     // Draw order: static reef → the dragon's far side → pillars → residents tucked behind the
     // scenery (cave mouth / kelp) → swaying plants & clam → free-swimming residents, the
     // dragon's near side, food, ripples and bubbles.
@@ -178,19 +220,94 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     raf = 0; if (mode !== 'float' || document.hidden) return;
     const dt = lastFrame === 0 ? 0 : (now - lastFrame) / 1000; lastFrame = now;
     pond.step(dt, tide(snapshot).stress, asleepHour(), reduced()); draw(now / 1000);
+    drainPond();
     // Keep the loop alive even on the first frame (dt === 0): otherwise the whole tank freezes
     // after one paint. Reduced-motion switches to a slow redraw timer instead of RAF.
     if (!reduced()) raf = requestAnimationFrame(motion);
     else if (!motionTick) { lastFrame = 0; motionTick = window.setInterval(() => draw(performance.now() / 1000), 500); }
   };
   let motionTick = 0; const startDraw = () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); raf = 0; lastFrame = 0; if (mode === 'float' && !document.hidden) raf = requestAnimationFrame(motion); };
-  const notify = (message: string) => { tip.textContent = message; tip.classList.add('show'); window.clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => tip.classList.remove('show'), 3900); };
+  // The ascension banner has the stage to itself: no tip bar on top of it.
+  const notify = (message: string) => { if (banner.classList.contains('show')) return; tip.textContent = message; tip.classList.add('show'); window.clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => tip.classList.remove('show'), 3900); };
+  petStats.addEventListener('click', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   const nextFrame = () => { if (mode === 'float') startDraw(); };
+  const renderStats = (): void => {
+    const run = `已运行 ${formatClock(sessionSeconds)}`;
+    const days = `陪伴 ${companion.openDays} 天`;
+    stateStats.textContent = `${run} · ${days}`;
+    petRun.textContent = run; petDays.textContent = days;
+    const met = new Date(companion.firstLaunchAt);
+    const metDay = companion.firstLaunchAt && !Number.isNaN(met.getTime()) ? localDay(met) : '';
+    const record = [metDay ? `初次相遇 ${metDay}` : '', `累计运行 ${formatDuration(companion.runSeconds)}`].filter(Boolean).join(' · ');
+    petStats.title = `${record ? `${record} · ` : ''}点击打开设置查看陪伴记录`;
+    petStats.setAttribute('aria-label', `陪伴记录：${run}，${days}。点击打开设置查看详情。`);
+  };
+  const flushProgress = (): void => {
+    if (pond.koiInfo()) void bridge.koiProgress(koi.seconds).catch(e => bridge.reportUiIssue('settings', e));
+    void bridge.companionProgress(companion).catch(e => bridge.reportUiIssue('settings', e));
+  };
+  /** One second of open tank: the koi grows, the companion counters tick, and every 30 s both are written back. */
+  const tickClock = (): void => {
+    const now = performance.now(); const dt = Math.min(2, Math.max(0, (now - lastTick) / 1000)); lastTick = now;
+    if (mode !== 'float' || document.hidden) return;
+    sessionSeconds += dt;
+    companion = rollCompanionDay(tickCompanion(companion, dt), localDay(new Date()));
+    if (pond.koiInfo()) koi = { ...koi, seconds: koi.seconds + dt };
+    pond.setKoiState(koi.seconds, koi.unlocked);
+    drainPond();
+    renderStats();
+    if (++ticks % 30 === 0) flushProgress();
+  };
+  const hideBanner = (): void => {
+    if (!banner.classList.contains('show')) return;
+    banner.classList.remove('show'); window.clearTimeout(bannerTimer);
+    notify('阿曜已经在缸里了；到设置里可以随时请它来或送它走。');
+  };
+  const showBanner = (line: string): void => {
+    bannerLine.textContent = line; banner.classList.add('show'); tip.classList.remove('show');
+    window.clearTimeout(bannerTimer); bannerTimer = window.setTimeout(hideBanner, 6000);
+  };
+  banner.addEventListener('pointerdown', hideBanner);
+  /** The koi became the dragon: unlock it for good, keep it in the tank, and celebrate. */
+  const onAscended = async (): Promise<void> => {
+    koi = { seconds: 0, unlocked: true };
+    const next = pond.residents().selection;
+    residents = next; settings = { ...settings, tankResidents: next };
+    shell.dataset['residents'] = next.mode; shell.dataset['species'] = next.species.join(',');
+    syncGate(false);
+    selectedPondFish = null; weatherTag.textContent = '抬头看水';
+    try { await bridge.koiUnlock(); await bridge.saveSettings(settings); }
+    catch (e) { bridge.reportUiIssue('settings', e); }
+    showBanner(pickBlessing(Math.floor(Math.random() * 1000)));
+    void audio.tone('soft');
+  };
+  const onPondEvent = (event: PondEvent): void => {
+    if (event.kind === 'koi-stage') notify(koiStageUpText(event.stage));
+    else if (event.kind === 'koi-ready') notify('阿鲤养满 1 小时，可以跃龙门了。轻点鱼缸顶上的龙门。');
+    else if (event.kind === 'leap-cancelled') notify('阿鲤被叫了回来，跃龙门改天再试。');
+    else void onAscended();
+  };
+  const drainPond = (): void => { for (const event of pond.drainEvents()) onPondEvent(event); };
+  /** The gate is only in the tank while a koi is; the clock moves under it (standard) or steps aside (pet). */
+  const syncGate = (announce: boolean): void => {
+    const on = hasGate(), was = gateWanted;
+    gateWanted = on;
+    if (!announce || on === was) return;
+    notify(on
+      ? (shell.dataset['size'] === 'pet' ? '龙门出现在鱼缸顶上了；桌宠模式下时钟先收起。' : '龙门出现在鱼缸顶上了，时钟让到了它下面。')
+      : '龙门收回去了，时钟回到原位。');
+  };
+  const gateCopy = (outcome: Extract<TapOutcome, { kind: 'gate' }>): string => outcome.action === 'young' ? koiYoungText(outcome.seconds ?? 0)
+    : outcome.action === 'hiding' ? '阿鲤正躲着，缓一缓再跃。'
+    : outcome.action === 'dragon' ? '阿曜已经在缸里了，龙位只有一个。'
+    : outcome.action === 'leaping' ? '阿鲤已经在路上了。'
+    : outcome.action === 'leap' ? '阿鲤摆尾蓄力，朝龙门跃去。' : '';
   const applyResidents = (selection: ResidentSelection, announce = true): void => {
     const next = clampResidentSelection(selection);
     const changed = residentSelectionKey(next) !== residentSelectionKey(residents);
     residents = next;
     shell.dataset['residents'] = next.mode; shell.dataset['species'] = next.species.join(',');
+    syncGate(announce);
     if (!changed) return;
     pond.setResidents(next);
     if (announce) notify(`缸里换成了${describeResidentSelection(next)}。`);
@@ -268,6 +385,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('focus', refreshDrawer);
   const setShelf = (next: ShelvedFile[]) => { shelf = next; selected = new Set(shelf.filter(file => !file.needsPermission).map(file => file.id)); refreshShelf(); };
   const setMode = (next: Mode) => {
+    if (mode === 'float' && next !== 'float') { pond.cancelLeap(); flushProgress(); }
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
     syncScale(true);
     void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
@@ -338,26 +456,33 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     const r = canvas.getBoundingClientRect();
     return { x: (event.clientX - r.left) / r.width * LOGICAL_W, y: (event.clientY - r.top) / r.height * LOGICAL_H };
   };
-  const inScene = (p: { x: number; y: number }) => p.x >= 8 && p.x <= 312 && p.y >= 57 && p.y <= 270;
+  const inScene = (p: { x: number; y: number }) => p.x >= 8 && p.x <= 312 && (p.y >= 57 || (p.y >= 0 && hasGate())) && p.y <= 270;
   scene.addEventListener('pointermove', event => {
     if (mode !== 'float') return;
     const p = toLogical(event);
+    peekTopBar(p);
     if (!inScene(p) || pond.pellets.length) { weatherTag.textContent = '抬头看水'; weatherTag.setAttribute('aria-label', '抬头看水'); selectedPondFish = null; return; }
     selectedPondFish = pond.focusNearest(p.x, p.y);
-    weatherTag.setAttribute('aria-label', `认识它：${selectedPondFish.name}`); weatherTag.dataset['tip'] = `认识它：${selectedPondFish.name}`; weatherTag.textContent = `${selectedPondFish.name} · ${selectedPondFish.latin}`;
+    const info = selectedPondFish.koi;
+    const extra = info ? ` · ${selectedPondFish.gate ? '' : `${KOI_STAGE_LABELS[info.stage]} · `}${koiAgeText(info.seconds)} · ${koiCountdownText(info.seconds)}` : '';
+    weatherTag.setAttribute('aria-label', `认识它：${selectedPondFish.name}`); weatherTag.dataset['tip'] = `认识它：${selectedPondFish.name}`; weatherTag.textContent = `${selectedPondFish.name} · ${selectedPondFish.latin}${extra}`;
   }, { passive: true });
+  scene.addEventListener('pointerleave', () => peekTopBar(null));
   pasteButton.addEventListener('click', () => { pasteButton.disabled = true; pasteButton.classList.add('loading'); void bridge.pasteFiles('bulk').then(async result => { setShelf(await bridge.readShelf()); notify(result.skipped ? `拾取完成，跳过 ${result.skipped} 项` : result.shelf.length ? '已选择文件；存入副本需要你点一下。' : '剪贴板里还没有可用的文件引用。'); }).catch(e => { if (!bridge.isTauri()) notify('浏览器预览只展示示例文件。使用桌面版可以读取文件引用。'); else notify(String(e)); }).finally(() => { pasteButton.disabled = false; pasteButton.classList.remove('loading'); }); });
   stageButton.addEventListener('click', () => { const pendingStage = [...selected]; if (!pendingStage.length) return; stageButton.disabled = true; void (async () => { for (const id of pendingStage) { try { await bridge.stageFiles([id]); } catch (e) { notify(String(e)); } } setShelf(await bridge.readShelf()); await audio.tone('soft'); refreshShelf(); })(); });
   allCopy.addEventListener('click', () => void bridge.copyText(shelf.map(file => `${file.name} (${fixed(file.size ?? -1)})`).join('\n')).then(() => notify('已复制文件清单（名称和大小），不含文件内容。')).catch(e => notify(String(e))));
   scene.addEventListener('pointerdown', event => {
     if (event.target !== canvas) return;
     const p = toLogical(event);
-    if (p.x < 8 || p.x > 312 || p.y < 57 || p.y > 264) return;
+    if (p.x < 8 || p.x > 312 || p.y > 264 || (p.y < 57 && !hasGate())) return;
     const outcome = pond.tap(p.x, p.y);
-    if (outcome.kind === 'pillar') {
+    if (outcome.kind === 'gate') {
+      if (outcome.action === 'leap' && reduced()) pond.finishLeapNow();
+      const text = gateCopy(outcome); if (text) notify(text);
+    } else if (outcome.kind === 'pillar') {
       if (outcome.action === 'summoned') notify('阿曜听见了，朝盘龙柱游去，绕着它盘旋而上。');
       else if (outcome.action === 'sleeping') notify('夜深了，阿曜已经歇下，等天亮再请它盘柱吧。');
-      else notify('缸里还没有守护龙；到设置里请出「阿曜」，它就会来盘这根柱子。');
+      else notify(koi.unlocked ? '缸里还没有守护龙；到设置里请出「阿曜」，它就会来盘这根柱子。' : '阿曜还没解锁；养一条龙鲤，开着鱼缸满 1 小时，它就会来。');
     } else if (outcome.kind === 'spot') {
       const label = SPOT_BY_ID[outcome.spot].label;
       const who = outcome.occupant;
@@ -371,6 +496,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     } else if (outcome.hid) {
       notify(`${outcome.hid.name}吓了一跳，一头钻进了「${SPOT_BY_ID[outcome.hid.spot].label}」。`);
     }
+    drainPond();
     void audio.tone('ripple'); nextFrame();
   });
   const keyHandle = (event: KeyboardEvent) => { if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLInputElement) return; if (event.key.toLowerCase() === 'f') feed(); else if (event.key.toLowerCase() === 'm') amp(); else if (event.key === 'Escape') setMode('float'); };
@@ -378,6 +504,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
   window.addEventListener('pointermove', pointerIdle, { passive: true });
   const tema = window.setInterval(() => { stateLine.textContent = `${tide(snapshot).notice.slice(0, 4)} · ${clock()}`; }, 20000);
+  const clockTick = window.setInterval(tickClock, 1000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
   // A copy lands in the drawer live; the tank stays in whatever view it was in.
@@ -389,17 +516,27 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     const selection = clampResidentSelection(next.tankResidents);
     settings = { ...settings, tankResidents: selection };
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
+    if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
     applyResidents(selection);
   }));
+  unlisten.push(await bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; pond.setKoiState(koi.seconds, koi.unlocked); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1 }; updateHeader(); nextFrame(); });
-  document.addEventListener('visibilitychange', nextFrame);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } nextFrame(); });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); window.clearInterval(tema); window.clearTimeout(noticeTimer); window.clearTimeout(feedTimer); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); for (const stop of unlisten) void stop(); }, { once: true });
-  try { snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings(); bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`); } catch (e) { bridge.reportUiIssue('boot', e); notify(`暂时未读到系统数据：${String(e)}`); }
+  window.addEventListener('beforeunload', () => { flushProgress(); cancelAnimationFrame(raf); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); for (const stop of unlisten) void stop(); }, { once: true });
+  try {
+    snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
+    koi = await bridge.koiState(); companion = rollCompanionDay(await bridge.companionState(), localDay(new Date()));
+    bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`);
+  } catch (e) { bridge.reportUiIssue('boot', e); notify(`暂时未读到系统数据：${String(e)}`); }
+  pond.setKoiState(koi.seconds, koi.unlocked);
   petScale = bridge.clampTankScale(settings.tankScale);
   applyRail(settings.railCollapsed);
+  applyTopBar(settings.topBarHidden);
   applyResidents(settings.tankResidents, false);
+  renderStats();
+  if (hasGate() && koiQualified(koi.seconds)) notify('阿鲤养满 1 小时，可以跃龙门了。轻点鱼缸顶上的龙门。');
   // The native window is already sized and placed by configure(); startup only
   // syncs CSS here so a reload never moves a manually positioned tank.
   setClipboardExpanded(false);
@@ -424,9 +561,26 @@ const tankCSS = `
 .brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
 .brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
 .clock-plate { grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; }
+.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
 .clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
 .clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
 .state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; }
+.state-copy { display: flex; flex-direction: column; gap: 2px; }
+.state-stats { font-size: 9px; color: #b9d8cf; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pet-stats { display: none; flex-direction: column; align-items: center; justify-content: center; gap: calc(1px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0 0; padding: calc(2px / var(--tank-scale)) 0 0; background: none; border: 0; border-top: calc(1px / var(--tank-scale)) solid rgba(75, 145, 154, .42); border-radius: 0; box-shadow: none; font-family: "Noto Serif SC Variable", "Songti SC", serif; font-size: calc(8px / var(--tank-scale)); font-weight: 500; line-height: 1.15; letter-spacing: calc(.3px / var(--tank-scale)); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: auto; cursor: pointer; transition: color .12s steps(2); }
+.tide-root[data-size='pet'] .pet-stats { display: flex; }
+.tide-root .pet-stats { color: #b9d8cf; }
+.tide-root .pet-stats:hover, .tide-root .pet-stats:focus-visible { color: #ffe6ab; }
+.pet-run { color: #e9f1df; }
+.pet-days { color: #f2ca84; letter-spacing: calc(.5px / var(--tank-scale)); }
+.tide-root .pet-stats:hover .pet-run, .tide-root .pet-stats:focus-visible .pet-run,
+.tide-root .pet-stats:hover .pet-days, .tide-root .pet-stats:focus-visible .pet-days { color: #ffe6ab; }
+/* The Dragon Gate takes the top centre while a koi is in the tank: in full mode the clock moves under it;
+ * in pet mode the clock face steps aside and only the companion footer stays as a small plaque under the gate. */
+.tide-root[data-gate='on'] .clock-plate { translate: 0 50px; }
+.tide-root[data-size='pet'][data-gate='on'] .clock-plate { translate: 0 calc(26px / var(--tank-scale)); min-height: 0; padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); }
+.tide-root[data-size='pet'][data-gate='on'] .clock-face { display: none; }
+.tide-root[data-size='pet'][data-gate='on'] .pet-stats { margin-top: 0; padding-top: 0; border-top: 0; }
 .led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
 .top-controls { grid-column: 3; justify-self: end; display: flex; align-items: stretch; gap: 0; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; }
 .rail-toggle { pointer-events: auto; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-right: 2px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, box-shadow .1s; }
@@ -438,7 +592,19 @@ const tankCSS = `
 .drag-grip i { width: 3px; height: 3px; display: block; background: var(--gold-300, #f2ca84); opacity: .95; }
 .drag-grip:hover { background: rgba(42, 103, 112, .62); }
 .drag-grip:active { background: rgba(242, 202, 132, .16); cursor: grabbing; }
-.aquarium-caption { position: absolute; left: 14px; top: 95px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .88); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
+.topbar-hide { pointer-events: auto; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-left: 2px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; }
+.topbar-hide .icon { width: 16px; height: 16px; display: block; }
+.topbar-hide:hover { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
+.tide-root[data-topbar='hidden'] .top-controls { opacity: 0; pointer-events: none; }
+.gate-banner { position: absolute; left: 50%; top: 124px; translate: -50% 0; z-index: 8; display: none; flex-direction: column; align-items: center; gap: 4px; padding: 8px 16px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); text-align: center; cursor: pointer; }
+.gate-banner.show { display: flex; }
+.banner-title { font: 600 20px/1.2 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: 4px; color: var(--gold-200, #ffe6ab); }
+.banner-line { font: 12px/1.4 "Noto Serif SC Variable", "Songti SC", serif; }
+.banner-sub { font: 10px/1.4 "Noto Serif SC Variable", "Songti SC", serif; color: #b9d8cf; }
+.tide-root[data-size='pet'] .gate-banner { top: calc(80px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .topbar-hide { width: calc(24px / var(--tank-scale)); height: calc(36px / var(--tank-scale)); border-left-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .topbar-hide .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
+.aquarium-caption { position: absolute; left: 14px; top: 106px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .88); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
 .caption-rule { display: none; }
 .tide-line { font-family: "Noto Serif SC Variable", serif; font-size: 11px; letter-spacing: .3px; color: #f1ecd6; margin: 0; line-height: 1.62; white-space: pre-line; }
 .weather-tag { position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .9); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
@@ -538,8 +704,9 @@ const tankCSS = `
 .tide-root[data-size='pet'] .plate,
 .tide-root[data-size='pet'] .state-plate,
 .tide-root[data-size='pet'] .aquarium-caption { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); opacity: 0; pointer-events: none; }
-.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .clock-plate { height: calc(40px / var(--tank-scale)); padding: 0 calc(9px / var(--tank-scale)); gap: calc(2px / var(--tank-scale)); border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
+.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); align-items: start; }
+.tide-root[data-size='pet'] .clock-plate { height: auto; min-height: calc(40px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
+.tide-root[data-size='pet'] .clock-face { gap: calc(1px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .clock-time { font-size: calc(14px / var(--tank-scale)); letter-spacing: 0; text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #33212a; }
 .tide-root[data-size='pet'] .clock-date { font-size: calc(8px / var(--tank-scale)); letter-spacing: calc(.45px / var(--tank-scale)); text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #0c2e35; }
 .tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }

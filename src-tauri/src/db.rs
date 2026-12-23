@@ -60,6 +60,12 @@ impl Database {
             tx.pragma_update(None, "user_version", 1).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
         }
+        if version < 2 {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute_batch(SCHEMA_V2).map_err(|e| format!("无法建立龙鲤进度表：{e}"))?;
+            tx.pragma_update(None, "user_version", 2).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 }
@@ -99,6 +105,15 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 ";
 
+/// One row: the dragon-seed koi's open-tank seconds. The dragon's lock is a `meta` key.
+const SCHEMA_V2: &str = "
+CREATE TABLE IF NOT EXISTS koi (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  seconds INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+";
+
 // --- meta -------------------------------------------------------------------
 
 pub fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -108,6 +123,37 @@ pub fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>
 pub fn meta_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     conn.execute("INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
     Ok(())
+}
+
+// --- dragon-seed koi & companion counters -----------------------------------
+
+pub const DRAGON_UNLOCKED_KEY: &str = "dragon_unlocked";
+pub const FIRST_LAUNCH_KEY: &str = "first_launch_at";
+
+pub fn koi_seconds(conn: &Connection) -> rusqlite::Result<u64> {
+    Ok(conn.query_row("SELECT seconds FROM koi WHERE id = 1", [], |row| row.get::<_, i64>(0)).optional()?.unwrap_or(0).max(0) as u64)
+}
+
+pub fn koi_set(conn: &Connection, seconds: u64, now: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO koi(id, seconds, updated_at) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET seconds = excluded.seconds, updated_at = excluded.updated_at",
+        params![seconds.min(i64::MAX as u64) as i64, now],
+    )?;
+    Ok(())
+}
+
+pub fn koi_clear(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM koi WHERE id = 1", [])?;
+    Ok(())
+}
+
+pub fn dragon_unlocked(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(meta_get(conn, DRAGON_UNLOCKED_KEY)?.as_deref() == Some("1"))
+}
+
+/// A numeric `meta` value; anything unreadable counts as zero.
+pub fn meta_u64(conn: &Connection, key: &str) -> rusqlite::Result<u64> {
+    Ok(meta_get(conn, key)?.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0))
 }
 
 // --- system metrics ---------------------------------------------------------
@@ -350,5 +396,41 @@ mod tests {
         meta_set(&conn, "clipboard_paused", "1").unwrap();
         assert_eq!(meta_get(&conn, "clipboard_paused").unwrap().as_deref(), Some("1"));
         assert_eq!(stats(&conn, 10).unwrap(), DbStats { db_bytes: 10, metrics_rows: 0, clipboard_rows: 0, shelf_rows: 0 });
+    }
+
+    #[test]
+    fn koi_progress_roundtrips_and_the_lock_survives_a_clear() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.lock();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, 2);
+        assert_eq!(koi_seconds(&conn).unwrap(), 0);
+        assert!(!dragon_unlocked(&conn).unwrap());
+        koi_set(&conn, 1380, "2026-12-23T10:00:00Z").unwrap();
+        assert_eq!(koi_seconds(&conn).unwrap(), 1380);
+        // One row only: a later progress write replaces the earlier one.
+        koi_set(&conn, 3600, "2026-12-23T11:00:00Z").unwrap();
+        assert_eq!(koi_seconds(&conn).unwrap(), 3600);
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM koi", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows, 1);
+        meta_set(&conn, DRAGON_UNLOCKED_KEY, "1").unwrap();
+        koi_clear(&conn).unwrap();
+        assert_eq!(koi_seconds(&conn).unwrap(), 0);
+        assert!(dragon_unlocked(&conn).unwrap());
+    }
+
+    #[test]
+    fn companion_counters_are_plain_meta_values() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.lock();
+        assert_eq!(meta_u64(&conn, "run_seconds").unwrap(), 0);
+        assert_eq!(meta_u64(&conn, "open_days").unwrap(), 0);
+        meta_set(&conn, "run_seconds", "311200").unwrap();
+        meta_set(&conn, "last_open_day", "2026-12-23").unwrap();
+        assert_eq!(meta_u64(&conn, "run_seconds").unwrap(), 311200);
+        assert_eq!(meta_get(&conn, "last_open_day").unwrap().as_deref(), Some("2026-12-23"));
+        // An unreadable or missing counter counts as zero, never as a panic.
+        meta_set(&conn, "today_seconds", "oops").unwrap();
+        assert_eq!(meta_u64(&conn, "today_seconds").unwrap(), 0);
     }
 }
