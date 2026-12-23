@@ -1,116 +1,126 @@
-# 潮汐窗 · Lantern Tide
+# Lantern Tide · 潮汐窗
 
-放在桌面右下角的一座**像素礁石小岛**：透明壁纸上浮着一群像素居民——默认是 9 条像素鱼 + 守护龙「阿曜」，一只海马、会呼吸的贝壳和底部暖沙礁石岛，顶部中央是实时像素时钟与日期。设置页可选择养**单条**居民，或养**多条**（单一物种或混合物种，最多混养 6 种，守护龙「阿曜」也是可勾选的物种之一）。Tauri 2 的窗口、Rust 的系统采样/文件托架层和 Canvas 像素场景分开；像素素材由 `src/app/theme/art.ts` 以逻辑像素直接绘制，同一份数据可导出为 19 槽 WebP 包。**当前美术是自绘程序化像素稿，不是外部委约的商业成品。**
+> A small pixel reef that lives in the corner of your desktop.
 
-方向示意（当前像素引擎实拍）：[方向板](docs/art/direction.png)。规格：**320×280 逻辑像素**，整数 2× 渲染到 640×560；桌宠模式 0.5× 显示为 320×280，像素只按 0.5 / 1 两档显示以保证锐利。
+[![Tauri 2](https://img.shields.io/badge/Tauri-2.0-24C8D8?logo=tauri&logoColor=white)](https://tauri.app)
+[![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)](https://www.apple.com/macos/)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](#contributing)
 
-品牌标识同样长在像素网格上：[像素品牌板](docs/art/logo.png)。16×16 的「潮鱼」徽标（深海色圆角方砖 + 金色叉尾鱼 + 薄荷潮线）用于鱼缸 HUD、设置标题栏和 favicon；32×32 的「舷窗鱼」应用图标（贤者绿舷窗环 + 金铆钉 + 同一尾鱼）导出为 macOS `.icns`、Windows `.ico` 与全部 Tauri 图标尺寸，全程最近邻整数缩放。
+English | [简体中文](README.zh-CN.md)
 
-居民的游动按真实节奏分层：**爆发-滑行**（短促摆尾/划水加速后收尾滑翔）、**有限转向率**的弧线巡游、同种松群、投食时只有几条饿鱼先认领并在半路截食、点按惊散绕弧、夜间贴近礁石慢歇；多数居民是 3 帧（上摆 / 下摆 / 中性滑行），转身瞬间自动切中性帧，不会瞬间硬翻面；守护龙「阿曜」与鲸鱼女仆「小鲸」的三帧是同一条行进波的三个相位，按 0→1→2→0 连续循环，动作连贯不跳帧（小鲸在滑行/转身时停在划水中帧）。
+<p align="center">
+  <img src="docs/art/direction.png" alt="Lantern Tide pixel art direction board" width="640" />
+</p>
+<p align="center"><sub>Art direction board rendered by the in-code pixel engine — not a screenshot of a third-party asset pack.</sub></p>
 
-**造景互动（栖位 / 躲藏 / 水草 / 石洞）**：礁石上的**石洞**、左侧**海草丛**、右侧**粉珊瑚**顶端是三个「栖位」，同一时刻各只容一位居民（鱼、章鱼、泳者；海龟和守护龙个头太大进不去）。悬停会认出造景和里面的居民；**轻点空栖位**会叫来最近的合适居民游进去躲一会儿，**再点一下**它就探出头来游出来。点水面惊到的小鱼若附近有空的海草/石洞，会掉头钻进去躲 2–3 秒（有鱼食落下会提前把它们诱出来）；夜间会各分配一位居民进洞/钻草丛/上珊瑚睡觉，天亮再游出来；开缸约 80 秒后还会有空闲居民自己跑去串门。海草会随系统节奏、夜色和「沙沙响」程度改变摆幅，有人藏身时叶片向里合拢、探头时轻颤；石洞里的居民按洞口裁切并压暗，只露出洞内一截身影；前景另有两簇短草。完整规则、坐标与文案见 [docs/SCENERY.md](docs/SCENERY.md)。
+Lantern Tide is a transparent, desktop-corner aquarium built with **Tauri 2**, **TypeScript**, and **Canvas**. A school of pixel residents swims over your wallpaper beside a warm sandy reef, a breathing shell, a seahorse, and a live pixel clock. The Rust side samples system metrics and manages local storage; the pixel scene is drawn from a single procedural source in `src/app/theme/art.ts` and can be exported as a 19-slot WebP pack.
 
-**居民搭配（设置 → 缸里的居民）**：先选`单条`或`多条`，再从鱼（小丑鱼/蓝吊/黄吊/河豚/神仙鱼）、海龟（绿海龟/玳瑁）、章鱼（珊瑚/紫罗兰/翡翠）、泳者（小汐/阿橙/桃桃/鲸鱼女仆小鲸）和守护龙（阿曜）里挑物种。单条只养一位居民；多条只选一种非龙物种时自动养成 6 条同种小鱼群，选多种时自动配成 9 条混合鱼群（最多混养 6 种，固定搭配仍保留原来的 9 鱼 / 6 龟 / 7 章鱼 / 6 泳者编队）。鲸鱼女仆「小鲸」是缸里新来的大号泳者：蓝发鲸尾、白色荷叶边女仆头饰与呆毛、海军蓝女仆裙配绣着小鲸的白围裙，游动时鲸尾、长发、裙边与双腿按同一拍子依次摆动。守护龙「阿曜」是更大、转向更从容的伙伴，身后会拖出金色龙气像素，现在作为物种列表里的一项按需勾选：可以单条只养它一位，也可以在混养时带上（最多 1 位，6 条同种/9 条混合之外再追加）；不选它时缸里就只有鱼、海龟、章鱼或泳者。旧设置里的 `tankTheme` / `dragon` 会自动迁移为新的居民选择（`dragon: false` 迁移为不含守护龙的搭配，缺省则保留守护龙）。设置改动通过原生事件（或浏览器 `storage` 事件）**实时**同步到已打开的鱼缸窗口，无需重启；喂食、点水、呼叫名字与夜间作息对所有搭配一致生效。
+All artwork is original, procedurally drawn pixel art. No commissioned commercial assets and no copied anime/game characters.
 
-界面也统一成同一套像素皮肤：鱼缸 HUD（品牌/状态/描述徽章、提示条、竖向工具栏、天气/名字标签）、潮汐匣抽屉与设置窗口共用深海色板、2px 硬边框、直角阶梯投影和 16×16 自绘像素图标（SVG 位图，`crispEdges`）；拉丁眉标、计数与数字读数用自托管像素字体 Silkscreen，中文正文仍用 Noto Serif SC 以保证长文可读。设置窗口内部是真实可滚轮的滚动容器。
+## Features
 
-## 先看见它
+- **Pick your residents** — single resident or a school (same species or up to 6 mixed species) from clownfish, tangs, pufferfish, angelfish, sea turtles, octopuses, swimmers (including the little whale maid), and the guardian dragon *Ayao*. Settings sync live to open tank windows.
+- **Layered swimming** — burst-and-glide motion, limited turn rate, loose schooling, selective feeding (only a few hungry residents claim food and intercept it mid-way), startle-and-hide arcs, and quiet nighttime rest near the reef. Most residents have 3 animation frames; the dragon and whale maid loop three phases of one continuous stroke.
+- **Interactive scenery** — three one-resident perches (a rock cave, a seaweed clump, and pink coral). Click an empty perch to invite the nearest eligible resident in, click again to call it out. Startled fish can duck into nearby cover; at night residents settle into the cave, seaweed, and coral. See [docs/SCENERY.md](docs/SCENERY.md).
+- **System-aware mood** — CPU and memory usage shift swimming pace, mist, and status text; local time dims the water at night; optional manual city weather (Open-Meteo) adds rain tint and particles. No thresholds are user-configurable yet, and missing readings are never faked.
+- **Feeding & sound** — drop up to 14 pellets with `F`; Web Audio synthesizes the water sound, off by default, with no bundled third-party audio.
+- **Tide Shelf** — a temporary file-reference tray (up to 24 references / 1 GiB) with opt-in byte copies, backed by local SQLite. See [docs/PORTER.md](docs/PORTER.md).
+- **Shared pixel UI** — the tank HUD, shelf drawer, and settings window share one deep-sea palette, 2px hard borders, stepped shadows, and 16×16 hand-drawn pixel icons. Silkscreen is self-hosted for Latin labels and numerals; Noto Serif SC is used for long-form Chinese text.
 
-环境：macOS、Node 24.14.1、npm 11.11.0、Rust stable（1.100.1）。Rust 可以用 [rustup](https://rustup.rs)。`desktop:dev` 和 `desktop:build` 会寻找 `~/.cargo/bin`、Homebrew 或现有的 `PATH`；不需要先手动改 shell 配置。Windows/Linux 的构建要在相应系统上进行，当前不能声称跨平台已测。
+## Getting Started
+
+### Prerequisites
+
+- Node.js 24.14+ / npm 11.11+
+- Rust stable via [rustup](https://rustup.rs)
+- macOS for the native desktop build. Windows and Linux builds have not been verified end-to-end; contributions are welcome.
+
+`desktop:dev` and `desktop:build` look for Cargo in `~/.cargo/bin`, Homebrew, or your existing `PATH` — no manual shell setup needed.
 
 ```sh
 npm install
-npm run desktop:dev        # 原生窗口（首次需要编译；自动找到 Cargo）
-npm run dev                # 浏览器预览，仅用于 UI 调试
+npm run desktop:dev   # native Tauri window (first run compiles Rust)
+npm run dev           # browser preview, for UI debugging only
 ```
 
-原生版按 `F` 撒鱼食、`M` 开关水声、`Esc` 合上匣子；右上角拖拽点（或左上品牌徽章）移动窗口，旁边的小箭头可收起/展开右侧竖栏（偏好会被记住），竖栏打开潮汐匣、固定窗口、打开设置或收起鱼缸。鼠标悬停水里的居民可认出它的名字与介绍，悬停石洞/海草/粉珊瑚可认出栖位与占用者，点水面会有像素涟漪和气泡，点栖位可邀请或请出躲藏的居民。每日运行从未访问过本机的任何个人文件也可玩；系统状态缺失时不会解释为零。**本目录是刚初始化的项目，没有向 Git 做提交，也没有启动安装项。**
+### Controls
 
-### 窗口层级
+| Input | Action |
+| --- | --- |
+| `F` | Scatter fish food |
+| `M` | Toggle synthesized water sound |
+| `Esc` | Close the Tide Shelf drawer |
+| Drag top-right grip / top-left badge | Move the window |
+| Small arrow next to grip | Collapse / expand the right toolbar (remembered) |
+| Right toolbar | Open Tide Shelf, pin window, open Settings, stow tank |
+| Hover resident / scenery | Show name, description, or perch occupant |
+| Click water / perch | Ripple & bubbles / invite or release a resident |
 
-鱼缸默认在 macOS 采用略高于 Dock 的悬浮层，仍低于应用菜单和系统弹窗。右侧竖栏的图钉显示真实层级，点一次在“浮在普通窗口和 Dock 上方”与“普通窗口层级”之间切换；Dock 的临时弹窗、系统模态与全屏应用可能有自己的行为，不作为锁屏或安全覆盖。
+By default on macOS the window floats slightly above the Dock but below menus and system dialogs; the pin button toggles between floating and normal window level.
 
-若从本次修复前启动的开发进程更新，停止旧进程后在项目目录重新运行 `npm run desktop:dev`。`npm run desktop:build` 可生成新包；旧 `.app/.dmg` 不包含这一层修复。自动根据 Dock 的实际可见边界避让尚未交付，鱼缸默认位置可能与 Dock 重叠。
-
-## 系统映射
-
-| 输入 | 当前效果 | 范围与边界 |
-| --- | --- | --- |
-| CPU 利用率、内存使用率 | 平静 / 活跃 / 紧急：改变巡游速度、水汽与提示文案 | CPU ≥ 65% 或内存 ≥ 75% 为活跃；CPU ≥ 85% 或内存 ≥ 90% 为紧急。无阈值自选，事件消息不会连续弹出。 |
-| 磁盘余量 | 展示可用占比，不用它推动鱼的状态 | 可用空间 ≠ 已用率；存在多卷汇总，不适用于特定分区预算。 |
-| 电池 | 字段已预留，当前不详尽采集 | 未把电源百分比、充电状态渲染成假读数。 |
-| 当地时刻 | 23:00–06:00 鱼休息、夜间水色更暗 | 用系统本地时间；不会改变真实生物作息。 |
-| 城市天气 | 设置里手动查询，可让雨色和细雨粒子出现 | 由 Open‑Meteo 提供；城市和上次天气只在用户操作后查询，不隐式上传或取背景定位。远程错误不会改变系统读数。 |
-| 系统历史与整理内存 | 设置页显示最近读数、10 分钟曲线与“整理内存”按钮 | 后台每 5 秒采样并写入本机 SQLite（保留 24 小时、最多 20000 条）。整理内存不弹权限框：释放本应用分配器缓存并尝试 `/usr/sbin/purge`，用 `vm_stat` 前后差值如实报告“可用内存增加 / 需要管理员权限”，不承诺固定释放量。 |
-| 剪切板历史 | 设置页列出最近复制的纯文本，可写回、删除、暂停、清空 | 仅 macOS 通过 `NSPasteboard` 轮询纯文本：跳过密码管理器标记为隐藏/临时/自动生成的内容、空白、含空字符或超过 64 KB 的文本；最多 200 条，重复内容置顶；启动前已有的剪贴板不回溯采集。历史以明文存于权限 0600 的本机 SQLite，可随时暂停或清空。 |
-| 鼠标与专注 | 未接入 | 设置中的三项感知/电源/自启开关禁用并标“待接入”。 |
-| 显卡 | 未接入 | 不把游戏帧率、FPS 或电脑温度混为“GPU 使用率”。 |
-
-鱼缸没有生死债务或必须找回的记录。架构、元件边界和决定见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。**下次先做哪项，直接看 [docs/NEXT.md](docs/NEXT.md)。**
-
-## 喂食与潮汐匣
-
-喂食只模拟投放一小撮饲料（最大 14 粒），不联网、不喂真实宠物。饲料会一边缓慢下沉一边轻摆，附近的几条饿鱼（每次最多 3 条）会先游过去，常常在半路就把食物截走；刚吃过的鱼会先歇一会儿，等饿了再回来，礁石上停留较久的残食也会被慢慢捡食干净。声音由 Web Audio 合成，默认关闭，未打包任何第三方音频。
-
-潮汐匣是**文件引用的临时托盘**，不是剪贴板历史，也不是正在成形的一般文件管理器：
-
-- 「从剪贴板拾取」读当前系统剪贴板的**文件 URL 引用**，默认读取文件元数据；浏览器预览只给 3 个标注的示例文件。
-- 每个普通文件必须由用户选择「存入副本」才复制字节；最多 24 个引用、累计 1 GiB，目前原件不变，不移动原件、不上传、不覆盖目标。单文件进度/取消和真正跨磁盘回写尚未完成。
-- 托架里的引用与已存入副本登记在 SQLite，重启后自动恢复；若系统清理了应用缓存导致副本文件缺失，该行退回“仅引用”，不伪装成已存入。
-- 皮肤、隐藏文件、符号链接、应用包、文件夹和只存在内存里的图像不加入字节存储。复制已存入副本文件时，把带原扩展名的只读导出路径写入系统文件剪贴板，供访达和聊天窗口粘贴真实文件；“复制清单”另把显示名与大小作为纯文本写入剪贴板，不含内容。尚未暂存或缺少扩展名的文件不会伪装成可发送文件。
-- macOS：用 `NSPasteboard` 的 `public.file-url` 写文件 URL；Windows：用 Unicode `CF_HDROP`，由 OLE 接管已提交的剪贴板。历史版本可能需安装本次改动的桌面版；Windows 写回代码已交叉编译检查，兼有实机验证要求。Linux 文件写回尚未实现；详见 [docs/PORTER.md](docs/PORTER.md)。
-
-## 本机数据（SQLite）
-
-除设置仍在 `aquarium.json` 外，2026‑12‑21 起新增的本地数据都在应用数据目录的 `lantern-tide.sqlite3`（WAL，文件权限 0600）：
-
-| 表 | 内容 | 保留与边界 |
-| --- | --- | --- |
-| `metrics_history` | 采样时间、CPU/内存/磁盘可用百分比 | 24 小时且最多 20000 行；只存数值，不存路径。 |
-| `clipboard_history` | 剪贴板纯文本与字节数 | 最多 200 条、单条 ≤ 64 KB；界面列表只拿 280 字符预览，完整文本仅在“写回剪贴板”时由 Rust 读取。 |
-| `shelf_files` | 潮汐匣引用、来源路径、暂存副本文件名与大小 | 来源路径只留在 Rust 侧，不下发前端；副本字节仍在应用缓存目录 `porter/shelf-{id}.bin`，缓存被系统清理时会降级为未存入。 |
-| `meta` | 剪贴板暂停标记、schema 版本由 `PRAGMA user_version` 管理 | — |
-
-边界：Windows 的纯文本剪贴板监听/文本写回、Linux 的剪贴板与系统级内存整理尚未接入（会如实报错，不修改系统）；Windows 文件复制写回已接入，文件拾取尚未接入；“关闭索引/加密数据库”尚未实现，SQLite 中的剪贴板文本是明文，只依赖用户目录与 0600 权限保护。
-
-## 项目地图
+## Project Layout
 
 ```text
-src/app/domain/       可独立测试的潮汐映射、像素鱼群物理、桥接模型；scenery.ts 是石洞/海草/粉珊瑚栖位几何与文案的唯一来源
-src/app/theme/        像素绘制引擎：19 槽精灵（鱼/龙/海龟/章鱼/泳者含鲸鱼女仆）/礁石/海草（含藏身合拢与前景短草）/点阵时钟/天气粒子（唯一绘制源）
-src/app/theme/logo.ts 品牌标识源：16×16 潮鱼徽标（内联 SVG）与 32×32 舷窗应用图标
-src/components/       鱼缸、潮汐匣、日常与设置两个原生窗口的界面
-src/styles/index.css  共享深海像素色板、字体变量与设置窗口底色
-src/assets/art/       19 槽像素美术包（manifest + assets/art/**.webp，由绘制源导出，v0.4.0）
-src-tauri/src/        Tauri 入口、资源采集、SQLite 数据层、剪贴板监听、内存整理、文件托架、置顶窗口
-src-tauri/capabilities/ 最小权限：仅两个窗口的 core/store/文本写权限
-docs/                架构、交接边界、隐私、验收和给美术的独立任务书
-tests/               领域单测；tests/browser 为真实 DOM 的交互回归
-scripts/             像素包导出/质检（gen-pixel-pack.mjs、check-art.mjs）与品牌图标导出/质检（gen-logo.mjs、check-logo.mjs）；旧矢量稿在 _legacy_vector/
+src/app/domain/          Pure, testable mapping + school physics + scenery geometry
+src/app/theme/           Procedural pixel engine (art.ts) and brand icons (logo.ts)
+src/components/          Tank, Tide Shelf, settings and daily windows
+src/styles/index.css     Shared deep-sea palette, font variables
+src/assets/art/          Exported 19-slot WebP pack (manifest + assets/art/**.webp)
+src-tauri/src/           Tauri entry, system sampling, SQLite, clipboard, porter, window level
+src-tauri/capabilities/  Minimal permissions for the two windows
+docs/                    Architecture, scenery rules, privacy, validation, art briefs
+tests/                   Domain unit tests + Playwright DOM interaction tests
+scripts/                 Pixel pack & logo export/validation tools
 ```
 
-## 验证与交付
+Architecture decisions and component boundaries live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Verification
 
 ```sh
-npm run check          # TypeScript/生产构建 + 领域单测 + Rust 几何宿主测试
-~/.cargo/bin/cargo test --lib --manifest-path src-tauri/Cargo.toml  # Rust 数据层/剪贴板/托架单测
-npx playwright install chromium-headless-shell # 首次做浏览器回归前
-npm run test:browser   # 先重建，再验证 640×560 / 520×640 的可见和可操作区域
-npm run desktop:build  # 发布构建（生成签名的系统安装包仍需单独配置）
-npm run check:art      # 校验 19 槽像素包：水平帧条/二值 alpha/色数/尺寸/预算
-node scripts/gen-pixel-pack.mjs  # 从 art.ts 重新导出 src/assets/art 像素包
-npm run art:logo       # 从 logo.ts 导出 favicon、Tauri 桌面/移动端图标、icon.icns/ico 与 docs/art/logo.png
-npm run check:logo     # 校验所有导出图标与 16px/32px 像素母版逐像素一致
+npm run check          # TypeScript + production build, domain unit tests, Rust host tests
+npx playwright install chromium-headless-shell   # once, before browser tests
+npm run test:browser   # rebuild, then verify visible/interactive regions
+npm run desktop:build  # production desktop bundle (signed installer needs extra setup)
+
+cargo test --lib --manifest-path src-tauri/Cargo.toml   # Rust data/clipboard/porter tests
+npm run check:art      # validate 19-slot pixel pack (frames, alpha, palette, size budget)
+npm run check:logo     # verify exported icons match 16px/32px pixel masters
+node scripts/gen-pixel-pack.mjs   # re-export src/assets/art from art.ts
+npm run art:logo       # re-export favicon, Tauri icons, .icns / .ico
 ```
 
-标了 `#[ignore]` 的三项实测会真正读写系统剪贴板或运行 `/usr/sbin/purge`（`cd src-tauri && cargo test --lib -- --ignored --test-threads=1`）；运行前请自行备份剪贴板，它们不属于常规检查。
+Three `#[ignore]`d Rust tests touch the real system clipboard or run `/usr/sbin/purge`; run them deliberately with `cd src-tauri && cargo test --lib -- --ignored --test-threads=1` and back up your clipboard first. Coverage notes and known gaps are in [docs/VALIDATION.md](docs/VALIDATION.md).
 
-本机实测与未覆盖项见 [docs/VALIDATION.md](docs/VALIDATION.md)。像素版已在浏览器预览里实际查看浅/深壁纸、桌宠 0.5×、标准 1×、雨/雪夜、喂食、选中与潮汐匣抽屉截图（见 `.qa/` 与方向板）；真实 Tauri 原生窗口、透明像素点击穿透与真机 Dock 仍未人工验收；不要把文件规格校验等同于审美或原生验收。macOS 默认打包需与签名无关的开发工具，DMG 的 App 安装窗口依赖 GUI 自动化，可能停在排版步骤；`--no-bundle` 可用于单独验证可执行程序。
+## Privacy & Local Data
 
-## 给其他 AI / 美术供应商
+Local state lives in `aquarium.json` plus `lantern-tide.sqlite3` (WAL, mode `0600`) in the app data directory: `metrics_history` (24h / 20k rows), `clipboard_history` (macOS plain-text only, 200 items max, 64 KB each, pausable and clearable), `shelf_files` (references + opt-in copies), and `meta`. City weather is only fetched when manually requested; there is no background location or implicit upload. Clipboard text is stored unencrypted and protected only by user-directory and file permissions. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CREDITS.md](docs/CREDITS.md) for details.
 
-先发 [docs/art/美术交付任务书.md](docs/art/美术交付任务书.md)，再附 [docs/art/交付模板.md](docs/art/交付模板.md)。让它们只交一个目录，不碰代码、不重绘 UI、不把鱼、龙、海龟、章鱼、泳者、海马、贝壳和背景烤进同一张图。系统会用 `node scripts/check-art.mjs --root /该交付目录` 校核；[docs/art/manifest.schema.json](docs/art/manifest.schema.json) 是机读结构（v3：19 个逻辑像素槽位、水平帧条、二值 alpha、调色板上限）。当前 `src/assets/art` 已带一份由同一绘制数据导出的 0.4.0 包（19 槽）并通过 `npm run check:art`；运行时仍直接由 `art.ts` 绘制，**WebP 热切换加载尚未接入**。泳者等新居民为原创像素造型，不复制任何既有动漫 IP。旧矢量玻璃缸规格与原 21 槽候选稿归档在 `scripts/_legacy_vector/`，不再使用。
+## Contributing
 
-## 许可与数据
+**PRs are very welcome.** Whether you want to clean up code, fix a bug, improve performance, add tests, extend cross-platform support, polish pixel animation, or improve the docs, please open an issue or a pull request.
 
-本仓库尚无许可证文件；这不是可自由再分发/商用的授权。依赖、开源中文字体、图标与接口服务各有条款，见 [docs/CREDITS.md](docs/CREDITS.md)。设计规格与程序化示例是团队自己的方向参考，用户文件夹下的图片、字体、天气和图标的正式许可请随美术包交付。
+### Good places to start
+
+- **Cross-platform gaps**: Windows clipboard text monitoring / text write-back, Linux clipboard and memory purge, Windows file pickup in Tide Shelf, Linux file write-back.
+- **Desktop polish**: automatically avoiding the Dock's visible bounds, window level edge cases, 0.5× / 1× pixel crispness.
+- **Code quality**: refactoring the domain/bridge boundary, tightening types, adding unit or browser regression tests, removing dead code.
+- **Content & i18n**: new resident species drawn on the same logical pixel grid, translations, and documentation fixes.
+
+### Before opening a PR
+
+1. Fork the repo and create a topic branch (`fix/...`, `feat/...`, `docs/...`).
+2. Keep the change focused — small, reviewable PRs land fastest.
+3. Run `npm run check` and, for UI or browser changes, `npm run test:browser`. For art changes also run `npm run check:art` / `npm run check:logo`.
+4. Edit pixel art in `src/app/theme/art.ts` (or `logo.ts`) and re-export with `scripts/gen-pixel-pack.mjs` / `scripts/gen-logo.mjs`; don't hand-edit the generated WebP/PNG files.
+5. Respect the documented boundaries: scenery geometry and copy come from `src/app/domain/scenery.ts`, the pixel drawing source is `art.ts`, and native capabilities stay minimal.
+6. In the PR description, explain **what changed, why, and how you verified it**; attach before/after screenshots for visual changes.
+
+Be kind and constructive in issues and reviews. If you're unsure whether an idea fits, open an issue first — discussion is cheap.
+
+Detailed Chinese documentation, including the art delivery brief, is in [README.zh-CN.md](README.zh-CN.md) and [docs/](docs/).
+
+## License
+
+There is **no license file yet**, so this repository is not yet licensed for free redistribution or commercial reuse. Please open an issue to agree on a license before redistributing. Third-party dependencies, self-hosted fonts (SIL OFL), and Open-Meteo data (CC BY 4.0) carry their own terms — see [docs/CREDITS.md](docs/CREDITS.md).
