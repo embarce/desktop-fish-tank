@@ -1,7 +1,7 @@
 import { Pond, type PondEvent, type TapOutcome } from '../app/domain/pond';
 import { SPOT_BY_ID } from '../app/domain/scenery';
 import { KOI_STAGE_LABELS, koiAgeText, koiCountdownText, koiQualified, koiStageUpText, koiYoungText, pickBlessing } from '../app/domain/ascension';
-import { formatClock, localDay, rollCompanionDay, tickCompanion, type CompanionState } from '../app/domain/companion';
+import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion, type CompanionState } from '../app/domain/companion';
 import { tide, viewScale } from '../app/domain/tide';
 import { fixed } from '../app/domain/tide';
 import { clampResidentSelection, residentSelectionKey, type ClipboardEntry, type Environment, type KoiState, type LayerState, type Mode, type ResidentSelection, type Settings, type ShelvedFile, type Snapshot } from '../app/domain/model';
@@ -31,13 +31,15 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const topControls = el('div', { class: 'top-controls' }, [railToggle, dragHandle, hideTopBar]);
   const clockTime = el('time', { class: 'clock-time' });
   const clockDate = el('span', { class: 'clock-date' });
-  const clockPlate = el('div', { class: 'clock-plate', role: 'timer', 'aria-label': '当前时间' }, [clockTime, clockDate]);
+  const petRun = el('span', { class: 'pet-run' }), petDays = el('span', { class: 'pet-days' });
+  // The companion readout hangs off the clock plate in pet mode like a footer on the same plaque.
+  const petStats = el('button', { type: 'button', class: 'pet-stats', 'aria-label': '陪伴记录' }, [petRun, petDays]);
+  const clockFace = el('div', { class: 'clock-face', role: 'timer', 'aria-label': '当前时间' }, [clockTime, clockDate]);
+  const clockPlate = el('div', { class: 'clock-plate' }, [clockFace, petStats]);
   const hudBar = el('div', { class: 'hud-bar' }, [brand, clockPlate, topControls]);
   const stateLine = el('span', { class: 'state-read' });
   const stateStats = el('span', { class: 'state-stats' });
-  const petRun = el('span', { class: 'pet-run' }), petDays = el('span', { class: 'pet-days' });
-  const petStats = el('div', { class: 'pet-stats', 'aria-hidden': 'true' }, [petRun, petDays]);
-  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), el('div', { class: 'state-copy' }, [stateLine, stateStats])]), petStats);
+  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), el('div', { class: 'state-copy' }, [stateLine, stateStats])]));
   top.addEventListener('pointerdown', event => {
     const target = event.target as Node;
     if (railToggle.contains(target) || hideTopBar.contains(target)) return;
@@ -227,11 +229,18 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let motionTick = 0; const startDraw = () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); raf = 0; lastFrame = 0; if (mode === 'float' && !document.hidden) raf = requestAnimationFrame(motion); };
   // The ascension banner has the stage to itself: no tip bar on top of it.
   const notify = (message: string) => { if (banner.classList.contains('show')) return; tip.textContent = message; tip.classList.add('show'); window.clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => tip.classList.remove('show'), 3900); };
+  petStats.addEventListener('click', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   const nextFrame = () => { if (mode === 'float') startDraw(); };
   const renderStats = (): void => {
     const run = `已运行 ${formatClock(sessionSeconds)}`;
-    stateStats.textContent = `${run} · 陪伴 ${companion.openDays} 天`;
-    petRun.textContent = run; petDays.textContent = `陪伴 ${companion.openDays} 天`;
+    const days = `陪伴 ${companion.openDays} 天`;
+    stateStats.textContent = `${run} · ${days}`;
+    petRun.textContent = run; petDays.textContent = days;
+    const met = new Date(companion.firstLaunchAt);
+    const metDay = companion.firstLaunchAt && !Number.isNaN(met.getTime()) ? localDay(met) : '';
+    const record = [metDay ? `初次相遇 ${metDay}` : '', `累计运行 ${formatDuration(companion.runSeconds)}`].filter(Boolean).join(' · ');
+    petStats.title = `${record ? `${record} · ` : ''}点击打开设置查看陪伴记录`;
+    petStats.setAttribute('aria-label', `陪伴记录：${run}，${days}。点击打开设置查看详情。`);
   };
   const flushProgress = (): void => {
     if (pond.koiInfo()) void bridge.koiProgress(koi.seconds).catch(e => bridge.reportUiIssue('settings', e));
@@ -552,17 +561,26 @@ const tankCSS = `
 .brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
 .brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
 .clock-plate { grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; }
+.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
 .clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
 .clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
 .state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; }
 .state-copy { display: flex; flex-direction: column; gap: 2px; }
 .state-stats { font-size: 9px; color: #b9d8cf; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pet-stats { position: absolute; left: 8px; top: 8px; height: 40px; display: none; flex-direction: column; justify-content: center; gap: 3px; padding: 0 9px; font-size: 10px; color: #e9f1dfe0; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pet-stats { display: none; flex-direction: column; align-items: center; justify-content: center; gap: calc(1px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0 0; padding: calc(2px / var(--tank-scale)) 0 0; background: none; border: 0; border-top: calc(1px / var(--tank-scale)) solid rgba(75, 145, 154, .42); border-radius: 0; box-shadow: none; font-family: "Noto Serif SC Variable", "Songti SC", serif; font-size: calc(8px / var(--tank-scale)); font-weight: 500; line-height: 1.15; letter-spacing: calc(.3px / var(--tank-scale)); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: auto; cursor: pointer; transition: color .12s steps(2); }
 .tide-root[data-size='pet'] .pet-stats { display: flex; }
-.pet-days { font-size: 9px; color: #b9d8cf; }
-/* The Dragon Gate takes the top centre while a koi is in the tank: the clock moves under it, or steps aside in pet mode. */
+.tide-root .pet-stats { color: #b9d8cf; }
+.tide-root .pet-stats:hover, .tide-root .pet-stats:focus-visible { color: #ffe6ab; }
+.pet-run { color: #e9f1df; }
+.pet-days { color: #f2ca84; letter-spacing: calc(.5px / var(--tank-scale)); }
+.tide-root .pet-stats:hover .pet-run, .tide-root .pet-stats:focus-visible .pet-run,
+.tide-root .pet-stats:hover .pet-days, .tide-root .pet-stats:focus-visible .pet-days { color: #ffe6ab; }
+/* The Dragon Gate takes the top centre while a koi is in the tank: in full mode the clock moves under it;
+ * in pet mode the clock face steps aside and only the companion footer stays as a small plaque under the gate. */
 .tide-root[data-gate='on'] .clock-plate { translate: 0 50px; }
-.tide-root[data-size='pet'][data-gate='on'] .clock-plate { visibility: hidden; }
+.tide-root[data-size='pet'][data-gate='on'] .clock-plate { translate: 0 calc(26px / var(--tank-scale)); min-height: 0; padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); }
+.tide-root[data-size='pet'][data-gate='on'] .clock-face { display: none; }
+.tide-root[data-size='pet'][data-gate='on'] .pet-stats { margin-top: 0; padding-top: 0; border-top: 0; }
 .led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
 .top-controls { grid-column: 3; justify-self: end; display: flex; align-items: stretch; gap: 0; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; }
 .rail-toggle { pointer-events: auto; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-right: 2px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, box-shadow .1s; }
@@ -686,8 +704,9 @@ const tankCSS = `
 .tide-root[data-size='pet'] .plate,
 .tide-root[data-size='pet'] .state-plate,
 .tide-root[data-size='pet'] .aquarium-caption { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); opacity: 0; pointer-events: none; }
-.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .clock-plate { height: calc(40px / var(--tank-scale)); padding: 0 calc(9px / var(--tank-scale)); gap: calc(2px / var(--tank-scale)); border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
+.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); align-items: start; }
+.tide-root[data-size='pet'] .clock-plate { height: auto; min-height: calc(40px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
+.tide-root[data-size='pet'] .clock-face { gap: calc(1px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .clock-time { font-size: calc(14px / var(--tank-scale)); letter-spacing: 0; text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #33212a; }
 .tide-root[data-size='pet'] .clock-date { font-size: calc(8px / var(--tank-scale)); letter-spacing: calc(.45px / var(--tank-scale)); text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #0c2e35; }
 .tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }

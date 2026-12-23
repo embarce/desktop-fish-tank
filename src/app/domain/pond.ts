@@ -51,7 +51,7 @@ const SLEEP_SPOTS: readonly (readonly [number, number])[] = [
   [214, 204],
   [166, 190],
 ];
-/** The guardian dragon roams the whole tank in long lazy runs and sleeps above the reef arch. */
+/** The guardian dragon roams the whole tank in long lazy runs; at night it roosts coiled around a pillar. */
 const DRAGON_HOME: readonly [number, number] = [156, 126];
 const DRAGON_ORBIT: readonly [number, number] = [126, 65];
 const DRAGON_SLEEP: readonly [number, number] = [132, 190];
@@ -63,6 +63,9 @@ const DRAGON_TRAIL_MAX = DRAGON_SEGMENTS * DRAGON_SPACING + 48;
 /** Wrapping a pillar: climb per radian of wrap (~19px a turn), how fast the head may turn
  *  while it rounds the column, and when the dragon goes looking for a pillar on its own. */
 const COIL_PITCH = 4.2;
+/** A night roost climbs more steeply than a daytime wrap: it starts at the foot of the column
+ *  and winds up, so the dragon sleeps with its head near the top and its tail hanging below. */
+const SLEEP_PITCH = 8;
 const COIL_TURN_RATE = 6.2;
 const COIL_FIRST = 22;
 const COIL_GAP_MIN = 68;
@@ -161,6 +164,10 @@ export interface DragonCoil {
   y: number;
   /** +1 climbing, -1 descending. */
   dir: 1 | -1;
+  /** Height gained per radian of wrap: the tight daytime helix or the steeper night roost. */
+  pitch: number;
+  /** True while this coil is the night roost: starts at the pillar's foot and winds up. */
+  roost: boolean;
   time: number;
   duration: number;
   /** 'wrap' = still winding itself up the column, 'rest' = coiled around it, watching the water. */
@@ -427,17 +434,21 @@ export class Pond {
     return { trail, coilIn: COIL_FIRST, coil: null, wraps: 0, wave: 1, wavePhase: 0, px: fish.x, py: fish.y, pose: null, poseFrame: -1 };
   }
 
-  /** Send the dragon to wrap itself around a pillar, joining the column from wherever its head is. */
-  private startCoil(fish: Fish, pillar: number): void {
+  /** Send the dragon to wrap itself around a pillar, joining the column from wherever its head is.
+   *  A roost (bedtime) instead starts at the foot of the column and always climbs upward. */
+  private startCoil(fish: Fish, pillar: number, roost = false): void {
     const body = fish.dragon; if (!body) return;
     const def = PILLARS[pillar]!;
     const reach = def.halfWidth + DRAGON_BODY_RADIUS + .5;
+    const foot = Math.min(def.bottom - 14, SWIM.yMax - 6);
     body.coil = {
       pillar,
       theta: Math.asin(clamp((fish.x - def.x) / reach, -1, 1)),
-      y: clamp(fish.y, def.top + 18, def.bottom - 16),
+      y: roost ? foot : clamp(fish.y, def.top + 18, def.bottom - 16),
       // A dragon always winds itself up the column; it only comes back down if it starts at the top.
-      dir: fish.y > def.top + 60 ? 1 : -1,
+      dir: roost ? 1 : fish.y > def.top + 60 ? 1 : -1,
+      pitch: roost ? SLEEP_PITCH : COIL_PITCH,
+      roost,
       time: 0,
       duration: COIL_TIME_MIN + ((fish.id * 7 + body.wraps * 3) % COIL_TIME_SPREAD),
       phase: 'wrap',
@@ -445,6 +456,17 @@ export class Pond {
       rest: COIL_REST_MIN + ((fish.id * 3 + body.wraps * 5) % COIL_REST_SPREAD),
     };
     body.wraps++;
+  }
+
+  /** The pillar the dragon roosts on for the night: the one nearest to where it is drifting. */
+  private sleepPillar(fish: Fish): number {
+    let best = 0, bestD = Infinity;
+    for (let i = 0; i < PILLARS.length; i++) {
+      const pillar = PILLARS[i]!;
+      const d = Math.hypot(fish.x - pillar.x, (fish.y - (pillar.top + pillar.bottom) / 2) * .3);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
   }
 
   /** Let go of the column and swim off on a fresh waypoint; the body unwinds by itself. */
@@ -901,7 +923,7 @@ export class Pond {
       const food = claims.get(fish.id);
       const chasing = !!food && !asleep && fish.startle <= 0;
 
-      /* ---- the dragon's own rhythm: wrap a pillar now and then, let go for food, fright or bedtime ---- */
+      /* ---- the dragon's own rhythm: wrap a pillar now and then, let go for food or fright; at bedtime it coils up on a pillar for the night ---- */
       const body = fish.dragon;
       // How far the head actually travelled since the last step: the wrap advances by this, not by a clock.
       const movedX = body ? fish.x - body.px : 0, movedY = body ? fish.y - body.py : 0;
@@ -909,10 +931,22 @@ export class Pond {
       if (body) {
         const coil = body.coil;
         if (coil) {
-          coil.time += safeDt;
-          if (coil.phase === 'rest') coil.rest -= safeDt;
-          if (coil.time > coil.duration || (coil.phase === 'rest' && coil.rest <= 0) || sleeping || chasing || fish.startle > 0 || fish.hide) this.endCoil(fish);
-        } else if (!sleeping && !chasing && fish.startle <= 0 && !fish.hide) {
+          // Night roost: the coil holds until morning. A wrap still in progress finishes winding
+          // into its rest phase; a resting coil simply stays put, breathing slowly.
+          if (sleeping) {
+            // A daytime coil never sleeps where it stands: climb down to the foot and wind up again.
+            if (!coil.roost) { this.endCoil(fish); this.startCoil(fish, this.sleepPillar(fish), true); }
+          } else if (chasing || fish.startle > 0 || fish.hide) {
+            this.endCoil(fish);
+          } else {
+            coil.time += safeDt;
+            if (coil.phase === 'rest') coil.rest -= safeDt;
+            if (coil.time > coil.duration || (coil.phase === 'rest' && coil.rest <= 0)) this.endCoil(fish);
+          }
+        } else if (sleeping) {
+          // Bedtime: go to the foot of the nearest pillar and wind upward to sleep around it.
+          this.startCoil(fish, this.sleepPillar(fish), true);
+        } else if (!chasing && fish.startle <= 0 && !fish.hide) {
           body.coilIn -= safeDt;
           if (body.coilIn <= 0) this.startCoil(fish, body.wraps % PILLARS.length);
         }
@@ -920,12 +954,12 @@ export class Pond {
         // Coming off the pillar the wave fades back in slowly: the tail is still lying on the
         // helix for a couple of seconds, and a full-width wave there would whip it round the
         // column far faster than the head is moving.
-        const waveTarget = !body.coil ? 1 : body.coil.phase === 'wrap' ? .12 : .34;
+        const waveTarget = !body.coil ? 1 : body.coil.phase === 'wrap' ? .12 : sleeping ? .18 : .34;
         body.wave += (waveTarget - body.wave) * Math.min(1, safeDt * (waveTarget > body.wave ? .5 : 2.6));
         // The wave is what moves the animal: it advances with the real swimming speed (and keeps a
         // slow idle ripple while resting), so the body always slides along its own wave at the
         // ~1.3× ratio a real eel or snake uses.
-        body.wavePhase += safeDt * (.6 + fish.speed * .107) * (body.coil?.phase === 'rest' ? .5 : 1);
+        body.wavePhase += safeDt * (.6 + fish.speed * .107) * (body.coil?.phase === 'rest' ? (sleeping ? .32 : .5) : 1);
       }
 
       /* ---- desired steering direction (dx, dy) ---- */
@@ -988,29 +1022,31 @@ export class Pond {
         // head really moved, so the body that trails behind lays itself around the column.
         const coil = body.coil; const def = PILLARS[coil.pillar]!;
         const reach = def.halfWidth + DRAGON_BODY_RADIUS + .5;
+        const pitch = coil.pitch;
         // Aim a little further round the column than the head already is, so there is always
         // somewhere to go — on the way in and while winding alike.
         const lead = .5;
         const aimX = def.x + reach * Math.sin(coil.theta + lead);
-        const aimY = coil.y - coil.dir * COIL_PITCH * lead;
+        const aimY = coil.y - coil.dir * pitch * lead;
         if (coil.phase === 'wrap' && Math.hypot(aimX - fish.x, aimY - fish.y) > 16) {
           // Still crossing the tank: go straight there at full speed. Only once the head is on
           // the column does the slow, deliberate wind begin.
           dx = aimX - fish.x; dy = aimY - fish.y;
-          targetSpeed = cruise;
+          targetSpeed = sleeping ? wakeCruise * .85 : cruise;
         } else if (coil.phase === 'wrap') {
-          let tx = reach * Math.cos(coil.theta), ty = -coil.dir * COIL_PITCH;
+          let tx = reach * Math.cos(coil.theta), ty = -coil.dir * pitch;
           const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
           // The wrap only ever advances, and only by however far the head really moved along the
           // column: swimming up to the pillar must not count as winding, and it never unwinds.
           const adv = Math.max(0, (movedX * tx + movedY * ty) / tl);
           coil.theta += adv; coil.turned += adv;
           const yLo = def.top + 16, yHi = Math.min(def.bottom - 14, SWIM.yMax - 6);
-          coil.y = clamp(coil.y - coil.dir * COIL_PITCH * adv, yLo, yHi);
-          if (coil.y <= yLo) coil.dir = -1; else if (coil.y >= yHi) coil.dir = 1;
+          coil.y = clamp(coil.y - coil.dir * pitch * adv, yLo, yHi);
+          // A roost only climbs: if it reaches the capital it keeps circling until it settles.
+          if (!coil.roost) { if (coil.y <= yLo) coil.dir = -1; else if (coil.y >= yHi) coil.dir = 1; }
           dx = tx * .6 + (aimX - fish.x) * .8;
           dy = ty * .6 + (aimY - fish.y) * .8;
-          turnRate = COIL_TURN_RATE; targetSpeed = cruise * .62; burstPulse = .45; effortExtra = .35;
+          turnRate = COIL_TURN_RATE; targetSpeed = (sleeping ? wakeCruise : cruise) * .62; burstPulse = .45; effortExtra = .35;
           // One body length around the column is enough, and it settles with its face to the
           // viewer rather than tucked away behind the shaft.
           if (coil.turned >= COIL_WRAP_TURNS * TAU && Math.cos(coil.theta) > .45) coil.phase = 'rest';
@@ -1193,7 +1229,7 @@ export class Pond {
         const minD = 12.5 * (a.size + b.size);
         if (d >= minD) continue;
         if (d < .01) { ox = Math.cos(a.angle + 1.3); oy = Math.sin(a.angle + 1.3); d = 1; }
-        const aPinned = a.hide?.phase === 'inside' || !!a.leap, bPinned = b.hide?.phase === 'inside' || !!b.leap;
+        const aPinned = a.hide?.phase === 'inside' || !!a.leap || a.dragon?.coil?.phase === 'rest', bPinned = b.hide?.phase === 'inside' || !!b.leap || b.dragon?.coil?.phase === 'rest';
         if (aPinned && bPinned) continue;
         const push = (minD - d) * (aPinned || bPinned ? 1 : .5);
         if (!aPinned) { a.x -= ox / d * push; a.y -= oy / d * push; }

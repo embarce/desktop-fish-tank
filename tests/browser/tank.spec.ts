@@ -79,6 +79,37 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
     expect(boxes.controls.y + boxes.controls.height).toBeLessThan(boxes.rail.y);
     expect(boxes.toggle.height).toBeCloseTo(boxes.grip.height, 1);
     expect(boxes.grip.x).toBeCloseTo(boxes.toggle.x + boxes.toggle.width, 1);
+    if (setup.size === 'pet') {
+      // The companion readout is a transparent footer inside the clock plaque, not a detached floating badge.
+      const stats = page.locator('.clock-plate .pet-stats');
+      await expect(stats).toBeVisible();
+      await expect(stats).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      const statsBox = (await stats.boundingBox())!;
+      expect(statsBox.x).toBeGreaterThanOrEqual(boxes.clock.x - .01);
+      expect(statsBox.x + statsBox.width).toBeLessThanOrEqual(boxes.clock.x + boxes.clock.width + .01);
+      expect(statsBox.y).toBeGreaterThan(boxes.clock.y);
+      expect(statsBox.y + statsBox.height).toBeLessThanOrEqual(boxes.clock.y + boxes.clock.height + .01);
+      // It hangs below the clock face and still clears the reef's tallest pillar.
+      expect(statsBox.y + statsBox.height).toBeLessThan(72);
+      await expect(stats).toContainText('已运行');
+      await expect(stats).toContainText('陪伴');
+      await expect(page.locator('.clock-time')).toBeVisible();
+      await expect(page.locator('.clock-plate .pet-stats')).toBeVisible();
+      expect(boxes.clock.y + boxes.clock.height).toBeLessThan(72);
+      // With the Dragon Gate up (a koi in the tank) the clock face steps aside while the companion
+      // footer survives as a compact plaque underneath the gate.
+      const gatePage = await page.context().newPage();
+      await gatePage.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 0.5, tankResidents: { mode: 'single', species: ['koi'] } })));
+      await gatePage.goto('/'); await gatePage.evaluate(() => document.fonts.ready);
+      await expect(gatePage.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+      await expect(gatePage.locator('.clock-time')).toBeHidden();
+      const gateStats = gatePage.locator('.clock-plate .pet-stats');
+      await expect(gateStats).toBeVisible();
+      const gateBox = (await gateStats.boundingBox())!;
+      expect(gateBox.y).toBeGreaterThanOrEqual(30);
+      expect(gateBox.y + gateBox.height).toBeLessThan(72);
+      await gatePage.close();
+    }
     const toggle = page.locator('.rail-toggle');
     const resting = await toggle.evaluate(node => getComputedStyle(node).backgroundColor);
     await toggle.hover(); await expect.poll(() => toggle.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(resting);

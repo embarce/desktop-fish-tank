@@ -493,11 +493,45 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     pond.setResidents({ mode: 'single', species: ['clown'] });
     expect(pond.dragonSpine()).toBeNull();
     expect(pond.tap(PILLARS[1]!.x, 150)).toMatchObject({ kind: 'pillar', pillar: PILLARS[1]!.id, action: 'none' });
-    // bedtime: the dragon is asleep on the reef and a tap on the pillar does not wake it
+    // bedtime: the dragon coils around a pillar to sleep, and a tap on the pillar does not wake it
     const night = new Pond({ mode: 'single', species: ['dragon'] }, true); night.reset();
     for (let i = 0; i < 180; i++) night.step(dt, 'calm', true, false);
+    expect(night.fish[0]!.dragon!.coil).not.toBeNull();
     expect(night.tap(PILLARS[0]!.x, 150)).toMatchObject({ kind: 'pillar', action: 'sleeping' });
-    expect(night.fish[0]!.dragon!.coil).toBeNull();
+    expect(night.fish[0]!.dragon!.coil?.phase).toBe('wrap');
+  });
+  it('sleeps coiled around a pillar all night instead of circling below it, then lets go in the morning', () => {
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    const dragon = pond.fish[0]!; const body = dragon.dragon!;
+    pond.step(dt, 'calm', true, false);
+    // At bedtime the roost starts at the foot of a pillar and winds upward.
+    expect(body.coil).not.toBeNull();
+    expect(body.coil).toMatchObject({ phase: 'wrap', dir: 1, roost: true });
+    const pillar = PILLARS[body.coil!.pillar]!;
+    expect(body.coil!.y).toBeGreaterThanOrEqual(Math.min(pillar.bottom - 14, 225) - .01);
+    const startY = body.coil!.y;
+    for (let i = 0; i < 60 * 60; i++) pond.step(dt, 'calm', true, false);
+    expect(body.coil).not.toBeNull();
+    expect(body.coil!.phase).toBe('rest');
+    const nodes = pond.dragonSpine()!;
+    // Part of the body hides behind the column and part wraps in front of it.
+    expect(nodes.filter(n => n.z < 0).length).toBeGreaterThan(8);
+    expect(nodes.filter(n => n.z >= 0).length).toBeGreaterThan(8);
+    // It climbed from the foot: the head rests in the upper half of the pillar, above the tail.
+    expect(startY - dragon.y).toBeGreaterThan(70);
+    expect(dragon.y).toBeLessThan((pillar.top + pillar.bottom) / 2);
+    expect(dragon.y).toBeGreaterThan(pillar.top);
+    expect(nodes[0]!.y).toBeLessThan(nodes[nodes.length - 1]!.y - 40);
+    expect(Math.abs(dragon.x - pillar.x)).toBeLessThan(pillar.halfWidth + 12);
+    // The roost holds through the whole night: no release, no drifting away.
+    const restY = dragon.y, restX = dragon.x;
+    for (let i = 0; i < 60 * 120; i++) pond.step(dt, 'calm', true, false);
+    expect(body.coil?.phase).toBe('rest');
+    expect(dragon.x).toBe(restX); expect(dragon.y).toBe(restY);
+    // Morning: it wakes, lingers on the pillar for a few breaths, then swims off.
+    let released = false;
+    for (let i = 0; i < 60 * 25; i++) { pond.step(dt, 'calm', false, false); if (!body.coil) { released = true; break; } }
+    expect(released).toBe(true);
   });
 });
 
