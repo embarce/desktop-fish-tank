@@ -6,6 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)](https://www.apple.com/macos/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](#contributing)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
 
@@ -123,4 +124,4 @@ Detailed Chinese documentation, including the art delivery brief, is in [README.
 
 ## License
 
-There is **no license file yet**, so this repository is not yet licensed for free redistribution or commercial reuse. Please open an issue to agree on a license before redistributing. Third-party dependencies, self-hosted fonts (SIL OFL), and Open-Meteo data (CC BY 4.0) carry their own terms — see [docs/CREDITS.md](docs/CREDITS.md).
+Released under the [MIT License](LICENSE). By submitting a pull request, you agree that your contribution is licensed under MIT as well. Third-party dependencies, self-hosted fonts (SIL OFL), and Open-Meteo data (CC BY 4.0) carry their own terms — see [docs/CREDITS.md](docs/CREDITS.md).
