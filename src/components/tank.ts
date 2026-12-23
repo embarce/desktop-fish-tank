@@ -7,7 +7,7 @@ import { layerControl } from '../app/domain/ponder';
 import * as bridge from '../app/domain/bridge';
 import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
-import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintClock, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
+import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
@@ -25,8 +25,12 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' });
   railToggle.innerHTML = ICON('collapse');
   const topControls = el('div', { class: 'top-controls' }, [railToggle, dragHandle]);
+  const clockTime = el('time', { class: 'clock-time' });
+  const clockDate = el('span', { class: 'clock-date' });
+  const clockPlate = el('div', { class: 'clock-plate', role: 'timer', 'aria-label': '当前时间' }, [clockTime, clockDate]);
+  const hudBar = el('div', { class: 'hud-bar' }, [brand, clockPlate, topControls]);
   const stateLine = el('span', { class: 'state-read' });
-  top.append(el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), stateLine]), brand, topControls);
+  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), stateLine]));
   top.addEventListener('pointerdown', event => {
     const target = event.target as Node;
     if (railToggle.contains(target)) return;
@@ -120,15 +124,30 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const asleepHour = () => { const h = new Date().getHours(); return h >= 23 || h < 6; };
   const clock = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  let clockStamp = '';
+  const syncClock = (now: Date): void => {
+    const pad = (value: number) => String(value).padStart(2, '0');
+    const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const stamp = `${date}T${time}`;
+    if (stamp === clockStamp) return;
+    clockStamp = stamp;
+    clockTime.textContent = time;
+    clockTime.dateTime = stamp;
+    clockDate.textContent = date;
+    clockPlate.setAttribute('aria-label', `当前时间 ${time}，${date}`);
+  };
 
   const updateHeader = (): void => {
     const t = tide(snapshot);
     stateLine.textContent = `潮汐平稳 · ${clock()}`;
     description.textContent = [t.notice, selectedFish, hintSmall !== null ? `${hintSmall}s 没有挪动鼠标了。` : ''].filter(Boolean).join(' ');
     document.body.dataset['stress'] = t.stress;
+    syncClock(new Date());
   };
   const draw = (time: number) => {
     const now = new Date();
+    syncClock(now);
     const hours = now.getHours() + now.getMinutes() / 60;
     nightMix = hours >= 23 || hours < 6 ? 1 : 0;
     ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
@@ -152,7 +171,6 @@ export async function mountTank(root: HTMLElement): Promise<void> {
       ctx.fillStyle = `rgba(24,30,92,${Math.round(nightMix * .40 * 100) / 100})`;
       ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H); ctx.restore();
     }
-    paintClock(ctx, now, nightMix);
     paintWeather(ctx, settings.weather ?? environment.weather ?? '', time, nightMix);
     paintNightLights(ctx, time, nightMix);
   };
@@ -379,6 +397,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
   window.addEventListener('beforeunload', () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); window.clearInterval(tema); window.clearTimeout(noticeTimer); window.clearTimeout(feedTimer); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); for (const stop of unlisten) void stop(); }, { once: true });
   try { snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings(); bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`); } catch (e) { bridge.reportUiIssue('boot', e); notify(`暂时未读到系统数据：${String(e)}`); }
+  petScale = bridge.clampTankScale(settings.tankScale);
   applyRail(settings.railCollapsed);
   applyResidents(settings.tankResidents, false);
   // The native window is already sized and placed by configure(); startup only
@@ -396,31 +415,37 @@ const tankCSS = `
 .aquarium { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
 .tank-top { position: absolute; inset: 0; pointer-events: none; }
+.hud-bar { position: absolute; top: 14px; left: 14px; right: 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; pointer-events: none; }
 
 /* ---- Pixel HUD badges: hard 2px frames, square corners, stepped shadows ---- */
-.plate { position: absolute; left: 10px; top: 10px; display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; background: rgba(6, 25, 31, .9); border: 2px solid #3d7f88; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; cursor: grab; }
+.plate { grid-column: 1; justify-self: start; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; cursor: grab; }
 .monogram { display: block; width: 32px; height: 32px; flex-shrink: 0; line-height: 0; }
 .monogram .brand-mark { display: block; width: 32px; height: 32px; }
 .brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
 .brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
-.state-plate { position: absolute; left: 10px; top: 62px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .84); border: 1px solid #3d7f88aa; border-radius: 0; }
+.clock-plate { grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; }
+.clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
+.clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
+.state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; }
 .led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
-.top-controls { position: absolute; top: 10px; right: 10px; display: flex; align-items: flex-start; gap: 4px; pointer-events: none; }
-.rail-toggle { pointer-events: auto; width: 35px; height: 35px; padding: 9px; display: grid; place-items: center; background: rgba(6, 25, 31, .8); border: 2px solid #3d7f88; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, border-color .1s; }
+.top-controls { grid-column: 3; justify-self: end; display: flex; align-items: stretch; gap: 0; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; }
+.rail-toggle { pointer-events: auto; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-right: 2px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, box-shadow .1s; }
 .rail-toggle .icon { width: 16px; height: 16px; display: block; }
-.rail-toggle:hover { background: rgba(15, 47, 56, .96); border-color: var(--gold-300, #f2ca84); color: var(--gold-200, #ffe6ab); }
-.tide-root[data-rail='collapsed'] .rail-toggle { border-color: var(--gold-300, #f2ca84); color: var(--gold-200, #ffe6ab); background: rgba(12, 40, 48, .94); }
-.drag-grip { position: relative; display: grid; grid-template-columns: repeat(3, 3px); grid-template-rows: repeat(2, 3px); gap: 3px; padding: 8px; border-radius: 0; background: rgba(6, 25, 31, .8); border: 2px solid #3d7f88; pointer-events: auto; cursor: grab; }
-.drag-grip i { width: 3px; height: 3px; display: block; background: var(--gold-300, #f2ca84); opacity: .9; }
-.drag-grip:hover { background: rgba(12, 40, 48, .94); border-color: var(--gold-300, #f2ca84); }
-.aquarium-caption { position: absolute; left: 10px; top: 94px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .86); border: 2px solid #3d7f88aa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
+.rail-toggle:hover { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
+.rail-toggle:active { background: rgba(242, 202, 132, .2); box-shadow: inset 0 0 0 2px #f2ca8455; }
+.tide-root[data-rail='collapsed'] .rail-toggle { color: var(--gold-200, #ffe6ab); background: #e9bb642e; box-shadow: inset 0 0 0 2px #f1cd8066; }
+.drag-grip { position: relative; display: grid; grid-template-columns: repeat(3, 3px); grid-template-rows: repeat(2, 3px); place-content: center; gap: 3px; width: 40px; height: 40px; padding: 0; border-radius: 0; background: transparent; border: 0; pointer-events: auto; cursor: grab; transition: background .1s; }
+.drag-grip i { width: 3px; height: 3px; display: block; background: var(--gold-300, #f2ca84); opacity: .95; }
+.drag-grip:hover { background: rgba(42, 103, 112, .62); }
+.drag-grip:active { background: rgba(242, 202, 132, .16); cursor: grabbing; }
+.aquarium-caption { position: absolute; left: 14px; top: 95px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .88); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
 .caption-rule { display: none; }
 .tide-line { font-family: "Noto Serif SC Variable", serif; font-size: 11px; letter-spacing: .3px; color: #f1ecd6; margin: 0; line-height: 1.62; white-space: pre-line; }
-.weather-tag { position: absolute; left: 10px; bottom: 12px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .88); border: 2px solid #3d7f88aa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+.weather-tag { position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .9); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 .weather-tag::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; background: var(--gold-300, #f2ca84); box-shadow: 2px -2px 0 0 #f2ca8480; }
-.weather-tag:hover { background: rgba(15, 47, 56, .96); border-color: var(--gold-300, #f2ca84); }
+.weather-tag:hover { background: rgba(21, 63, 72, .98); border-color: var(--gold-300, #f2ca84); }
 
-.tank-rail { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px; background: rgba(6, 25, 31, .9); border: 2px solid #3d7f88aa; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
+.tank-rail { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
 .tide-root[data-rail='collapsed'] .tank-rail { translate: calc(100% + 12px) 0; opacity: 0; pointer-events: none; }
 .ivory-btn { appearance: none; width: 32px; height: 32px; padding: 8px; background: transparent; border-radius: 0; display: grid; place-items: center; transition: background .1s, color .1s; color: #f1e3c2; }
 .ivory-btn .icon { width: 16px; height: 16px; display: block; }
@@ -434,7 +459,7 @@ const tankCSS = `
 .tank-tip.show { opacity: 1; }
 
 /* ---- Tide shelf drawer ---- */
-.shelf-drawer { display: none; position: absolute; inset: 16px 14px 12px 14px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px 16px; flex-direction: column; overflow: hidden; }
+.shelf-drawer { display: none; position: absolute; inset: 14px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px 16px; flex-direction: column; overflow: hidden; }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
 .tide-root[data-size='pet'] .shelf-rows { flex: 1 1 0; min-height: 0; }
 .tide-root[data-size='pet'] .shelf-row { min-height: 34px; padding: 4px 6px; gap: 5px; }
@@ -513,18 +538,23 @@ const tankCSS = `
 .tide-root[data-size='pet'] .plate,
 .tide-root[data-size='pet'] .state-plate,
 .tide-root[data-size='pet'] .aquarium-caption { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); opacity: 0; pointer-events: none; }
-.tide-root[data-size='pet'] .weather-tag { left: calc(10px / var(--tank-scale)); bottom: calc(10px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
+.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .clock-plate { height: calc(40px / var(--tank-scale)); padding: 0 calc(9px / var(--tank-scale)); gap: calc(2px / var(--tank-scale)); border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
+.tide-root[data-size='pet'] .clock-time { font-size: calc(14px / var(--tank-scale)); letter-spacing: 0; text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #33212a; }
+.tide-root[data-size='pet'] .clock-date { font-size: calc(8px / var(--tank-scale)); letter-spacing: calc(.45px / var(--tank-scale)); text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #0c2e35; }
+.tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
 .tide-root[data-size='pet'] .weather-tag::before { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(-2px / var(--tank-scale)) 0 0 #f2ca8480; }
 .tide-root[data-size='pet']:hover .weather-tag { opacity: 1; pointer-events: auto; }
-.tide-root[data-size='pet'] .top-controls { top: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(3px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .rail-toggle { width: calc(35px / var(--tank-scale)); height: calc(35px / var(--tank-scale)); padding: calc(9px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .top-controls { gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
+.tide-root[data-size='pet'] .rail-toggle { width: calc(36px / var(--tank-scale)); height: calc(36px / var(--tank-scale)); padding: 0; border-radius: 0; border-right-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-toggle .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .drag-grip { grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); padding: calc(7px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .drag-grip { grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); width: calc(36px / var(--tank-scale)); height: calc(36px / var(--tank-scale)); padding: 0; border-radius: 0; border-width: 0; }
 .tide-root[data-size='pet'] .drag-grip i { width: calc(3px / var(--tank-scale)); height: calc(3px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .tank-rail { right: calc(8px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); gap: calc(1px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .tank-rail { right: calc(8px / var(--tank-scale)); top: calc(50% + 8px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); gap: calc(1px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
 .tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; border-top-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle { transition: none; } }
+.tide-root[data-size='pet'] .rail-toggle:focus-visible { outline-width: calc(2px / var(--tank-scale)); outline-offset: calc(3px / var(--tank-scale)); }
+@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle, .drag-grip { transition: none; } }
 `;

@@ -464,32 +464,6 @@ function ellipseRot(p: Pix, cx: number, cy: number, rx: number, ry: number, rot:
     if ((lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1) put(p, x, y, color);
   }
 }
-/** A pen that draws in a local frame (origin + heading), so the head can be authored facing right.
- *  `roll` mirrors the frame across its own axis (-1 = belly side up), which keeps the antlers on
- *  top when the dragon swims to the left instead of turning its head upside down. */
-interface Pen {
-  at(x: number, y: number): Point;
-  dot(x: number, y: number, color: string): void;
-  line(x0: number, y0: number, x1: number, y1: number, color: string, thick?: number): void;
-  poly(pts: readonly Point[], color: string): void;
-  ell(cx: number, cy: number, rx: number, ry: number, color: string): void;
-}
-function makePen(p: Pix, ox: number, oy: number, angle: number, scale = 1, roll = 1): Pen {
-  const c = Math.cos(angle) * scale, s = Math.sin(angle) * scale;
-  const at = (x: number, y: number): Point => [ox + x * c - y * s * roll, oy + x * s + y * c * roll];
-  return {
-    at,
-    dot(x, y, color) { const [wx, wy] = at(x, y); put(p, Math.round(wx), Math.round(wy), color); },
-    line(x0, y0, x1, y1, color, thick = 1) { const a = at(x0, y0), b = at(x1, y1); line(p, a[0], a[1], b[0], b[1], color, thick); },
-    poly(pts, color) { poly(p, pts.map(([x, y]) => at(x, y)), color); },
-    // An affine (mirrored, squashed) ellipse is filled as a polygon so every frame keeps its shape.
-    ell(cx, cy, rx, ry, color) {
-      const pts: Point[] = [];
-      for (let k = 0; k < 24; k++) { const t = k / 24 * Math.PI * 2; pts.push(at(cx + Math.cos(t) * rx, cy + Math.sin(t) * ry)); }
-      poly(p, pts, color);
-    },
-  };
-}
 /** A flame-shaped tuft pointing along (dx, dy); `ink` draws the slightly fatter outline pass. */
 function tuft(p: Pix, x: number, y: number, dx: number, dy: number, len: number, spread: number, sway: number, color: string, ink: boolean): void {
   const px = -dy, py = dx; const grow = ink ? 1 : 0;
@@ -518,79 +492,156 @@ function bodyFrames(pose: DragonPose): BodyFrame[] {
   });
 }
 
-const HEAD_BOX = 104;
-const HEAD_SCALE = 1.35;
-/** The head: skull, long snout, antlers, mane, beard and the two long whiskers, authored facing +x. */
+const HEAD_BOX = 80;
+/* The head is hand-pixeled facing +x with the neck at (0, 0), as two sprite layers: `mane`
+ * (streaming locks and beard, warped by the current) and `face` (antlers, skull, muzzle, jaw).
+ * Both are kept at 2× and sampled per destination pixel, so the head turns to any heading without
+ * its 1px ink outline tearing; each layer is outlined after sampling. */
+const HEAD_W = 46, HEAD_H = 36, HEAD_OX = 20, HEAD_OY = 20;
+const DR_MOUTH = '#8a3413';
+interface HeadLayer { w: number; h: number; data: Uint8ClampedArray }
+/** A small authoring surface in head-local pixels (x forward, y toward the belly). */
+function headCanvas() {
+  const p = makePix(HEAD_W, HEAD_H);
+  const at = ([x, y]: Point): Point => [x + HEAD_OX, y + HEAD_OY];
+  return {
+    p,
+    poly(pts: readonly Point[], color: string): void { poly(p, pts.map(at), color); },
+    dot(x: number, y: number, color: string): void { put(p, Math.round(x) + HEAD_OX, Math.round(y) + HEAD_OY, color); },
+    line(x0: number, y0: number, x1: number, y1: number, color: string, thick = 1): void { line(p, x0 + HEAD_OX, y0 + HEAD_OY, x1 + HEAD_OX, y1 + HEAD_OY, color, thick); },
+    /** One inclusive pixel run on a row. */
+    row(y: number, x0: number, x1: number, color: string): void { for (let x = x0; x <= x1; x++) put(p, x + HEAD_OX, y + HEAD_OY, color); },
+  };
+}
+/** A tapered flame lock from a root along a direction: `spread` is the half-width at the root. */
+function lockPts(x: number, y: number, dx: number, dy: number, len: number, spread: number): Point[] {
+  const px = -dy, py = dx; const mx = x + dx * len * .45, my = y + dy * len * .45;
+  return [
+    [x + px * spread, y + py * spread],
+    [mx + px * spread * 1.6, my + py * spread * 1.6],
+    [x + dx * len, y + dy * len],
+    [mx - px * spread * 1.6, my - py * spread * 1.6],
+    [x - px * spread, y - py * spread],
+  ];
+}
+function buildHeadMane(): Pix {
+  const c = headCanvas();
+  const lock = (x: number, y: number, dx: number, dy: number, len: number, spread: number, edge: string, core: string): void => {
+    const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    c.poly(lockPts(x, y, dx, dy, len, spread), edge);
+    c.poly(lockPts(x + dx * 2, y + dy * 2, dx, dy, len * .55, spread * .4), core);
+  };
+  // streaming mane: a fan of five flame locks behind the skull, light cores over darker edges
+  lock(1, -6, -.55, -.83, 13, 2.0, DR_FLAME, DR_HI);
+  lock(0, -4, -.86, -.5, 15, 2.2, DR_GOLD, DR_HI);
+  lock(-1, -1, -1, -.05, 16, 2.3, DR_FLAME, DR_HI);
+  lock(0, 2, -.86, .5, 15, 2.2, DR_GOLD, DR_HI);
+  lock(2, 4, -.5, .87, 11, 2.0, DR_AMBER, DR_GOLD);
+  // beard: two tufts sweeping back under the chin
+  lock(15, 5, -.6, .8, 7.5, 1.6, DR_GOLD, DR_HI);
+  lock(10, 5, -.85, .53, 6.5, 1.5, DR_AMBER, DR_GOLD);
+  return c.p;
+}
+function buildHeadFace(): Pix {
+  const c = headCanvas();
+  // antlers (鹿角): the far one in shade, the near one bright; a beam with two tines each
+  c.line(10, -7, 13, -16, DR_AMBER, 2); c.line(12, -11, 16, -13, DR_AMBER, 2);
+  c.line(4, -7, 3, -18, DR_HI, 2); c.line(5, -12, 8, -15, DR_HI, 2); c.line(3, -14, 0, -17, DR_HI, 1);
+  // gold silhouette, row by row: skull, brow, snout with a raised nose, cheek and lower jaw
+  c.row(-8, 3, 7, DR_GOLD); c.row(-7, 1, 9, DR_GOLD); c.row(-6, 0, 11, DR_GOLD); c.row(-5, -1, 12, DR_GOLD);
+  c.row(-4, -2, 13, DR_GOLD); c.row(-3, -2, 23, DR_GOLD); c.row(-2, -2, 23, DR_GOLD); c.row(-1, -2, 24, DR_GOLD);
+  c.row(0, -2, 24, DR_GOLD); c.row(1, -2, 23, DR_GOLD); c.row(2, -1, 8, DR_GOLD); c.row(3, 0, 21, DR_GOLD);
+  c.row(4, 1, 19, DR_GOLD); c.row(5, 2, 14, DR_GOLD);
+  c.row(-5, 20, 22, DR_GOLD); c.row(-4, 20, 23, DR_GOLD);
+  // open mouth: dark gape between the lips, a fang and a tooth
+  c.row(2, 9, 21, DR_MOUTH);
+  c.dot(21, 2, DR_IVORY); c.dot(20, 2, DR_IVORY); c.dot(15, 2, DR_PALE);
+  // light on the skull, the snout ridge and the nose; shade under the lip, the jaw and the throat
+  c.row(-8, 3, 7, DR_HI); c.row(-7, 2, 8, DR_HI); c.row(-6, 1, 5, DR_HI);
+  c.dot(4, -8, DR_SHINE); c.dot(5, -8, DR_SHINE); c.dot(4, -7, DR_SHINE);
+  c.row(-3, 13, 19, DR_HI); c.row(-3, 14, 16, DR_SHINE); c.row(-5, 21, 22, DR_HI);
+  c.row(1, 10, 22, DR_AMBER); c.row(4, 5, 18, DR_AMBER); c.row(5, 3, 13, DR_AMBER);
+  c.dot(22, -3, DR_DEEP);
+  // eye: dark and slanted forward under a heavy brow, with a glint
+  c.row(-5, 6, 10, DR_DEEP); c.row(-4, 10, 12, DR_DEEP);
+  c.row(-4, 7, 9, DR_EYE); c.row(-3, 8, 10, DR_EYE); c.row(-2, 9, 10, DR_EYE);
+  c.dot(8, -3, '#ffffff');
+  // cheek frill sweeping back from the jaw hinge
+  c.poly([[5, 0], [8, 3], [-3, 8]], DR_FLAME);
+  c.poly([[5, 1.5], [7, 3], [-.5, 6.5]], DR_HI);
+  c.line(5, 0, -3, 8, DR_DEEP, 1);
+  return c.p;
+}
+/** 2× copy of a 1× sprite layer, for sampling at arbitrary headings. */
+function packHead(p: Pix): HeadLayer {
+  const w = p.w * 2, h = p.h * 2, data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const si = (Math.floor(y / 2) * p.w + Math.floor(x / 2)) * 4, di = (y * w + x) * 4;
+    data[di] = p.data[si]!; data[di + 1] = p.data[si + 1]!; data[di + 2] = p.data[si + 2]!; data[di + 3] = p.data[si + 3]!;
+  }
+  return { w, h, data };
+}
+let headLayers: { mane: HeadLayer; face: HeadLayer } | null = null;
+/** Reads one head-local point out of a layer; writes RGBA into `out` and reports whether it hit. */
+function sampleHead(layer: HeadLayer, lx: number, ly: number, out: number[]): boolean {
+  const sx = Math.floor((lx + HEAD_OX) * 2), sy = Math.floor((ly + HEAD_OY) * 2);
+  if (sx < 0 || sy < 0 || sx >= layer.w || sy >= layer.h) return false;
+  const i = (sy * layer.w + sx) * 4; if (layer.data[i + 3] !== 255) return false;
+  out[0] = layer.data[i]!; out[1] = layer.data[i + 1]!; out[2] = layer.data[i + 2]!;
+  return true;
+}
+/** The head: a compact dragon face under branching antlers, with a streaming mane, beard and the
+ *  two long whiskers (龙须). Authored facing +x; only the dorsal side mirrors when the dragon turns
+ *  around (`roll` = -1 flips the frame across its own axis), so the antlers stay on top whichever
+ *  way it swims. */
 function drawDragonHead(p: Pix, x: number, y: number, angle: number, time: number, facing = Math.cos(angle) >= 0): void {
   const tmp = makePix(HEAD_BOX, HEAD_BOX);
-  // Antlers stay on top whichever way the dragon swims: the head mirrors across its own axis
-  // instead of rolling upside down (the caller's facing flag carries the usual hysteresis).
-  const roll = facing ? 1 : -1;
-  const pen = makePen(tmp, HEAD_BOX / 2, HEAD_BOX / 2, angle, HEAD_SCALE, roll);
-  const flow = Math.sin(time * 2.6) * 1.5, flow2 = Math.sin(time * 2.6 + 1.1) * 1.3, flow3 = Math.sin(time * 2.6 + 2.3) * 1.1;
-  /** A flame tuft rooted at a local point and streaming along a local direction. */
-  const flame = (lx: number, ly: number, dx: number, dy: number, len: number, spread: number, sway: number, color: string): void => {
-    const [wx, wy] = pen.at(lx, ly); const [ax, ay] = pen.at(0, 0); const [bx, by] = pen.at(dx, dy);
-    const dl = Math.hypot(bx - ax, by - ay) || 1;
-    for (const ink of [true, false]) tuft(tmp, wx, wy, (bx - ax) / dl, (by - ay) / dl, len * HEAD_SCALE, spread * HEAD_SCALE, sway, color, ink);
-  };
+  headLayers ??= { mane: packHead(buildHeadMane()), face: packHead(buildHeadFace()) };
+  const layers = headLayers;
+  const half = HEAD_BOX / 2, c = Math.cos(angle), s = Math.sin(angle), roll = facing ? 1 : -1;
+  const flow = Math.sin(time * 2.6) * 1.5, flow2 = Math.sin(time * 2.6 + 1.1) * 1.3;
+  const rgba = [0, 0, 0];
+  const reach = 30;
+  const face = makePix(HEAD_BOX, HEAD_BOX), rest = makePix(HEAD_BOX, HEAD_BOX);
+  for (let py = half - reach; py < half + reach; py++) for (let px = half - reach; px < half + reach; px++) {
+    const dx = px + .5 - half, dy = py + .5 - half;
+    const lx = dx * c + dy * s, ly = (dy * c - dx * s) * roll;
+    const i = (py * HEAD_BOX + px) * 4;
+    if (sampleHead(layers.face, lx, ly, rgba)) {
+      face.data[i] = rgba[0]!; face.data[i + 1] = rgba[1]!; face.data[i + 2] = rgba[2]!; face.data[i + 3] = 255;
+      continue;
+    }
+    // The current bends the mane: tips trail further than roots, each lock with its own phase,
+    // and the beard swings under the jaw.
+    const back = Math.min(1, Math.max(0, (1 - lx) / 14)), tail = back * back;
+    const wave = Math.sin(time * 2.6 + ly * .45) * 1.6 * tail;
+    const beard = ly > 4 ? Math.min(1, (ly - 4) / 5) ** 2 * flow2 * .9 : 0;
+    if (!sampleHead(layers.mane, lx - wave - beard, ly - wave * .35, rgba)) continue;
+    rest.data[i] = rgba[0]!; rest.data[i + 1] = rgba[1]!; rest.data[i + 2] = rgba[2]!; rest.data[i + 3] = 255;
+  }
+  // Each layer is outlined on its own, so the skull stays readable against the mane behind it.
+  outline(rest, DR_INK);
+  outline(face, DR_INK);
+  blit(tmp, rest);
+  blit(tmp, face);
 
-  // mane: a fan of thin flame tongues streaming back off the skull
-  flame(-2.5, -3.6, -1, -.62, 12, 1.3, flow, DR_GOLD);
-  flame(-3.5, -1.8, -1, -.32, 13.5, 1.5, flow2, DR_FLAME);
-  flame(-4, .4, -1, -.06, 13, 1.4, flow, DR_HI);
-  flame(-3.5, 2.4, -1, .24, 11.5, 1.4, flow3, DR_GOLD);
-  flame(-2, 4.2, -1, .55, 10, 1.2, flow2, DR_FLAME);
-
-  // branching antlers (鹿角): ink first so the tines stay readable, then ivory
-  const antler = (segments: readonly (readonly [number, number, number, number, number])[], color: string): void => {
-    for (const ink of [true, false]) for (const [x0, y0, x1, y1, w] of segments) pen.line(x0, y0, x1, y1, ink ? DR_INK : color, ink ? w + 2 : w);
-  };
-  antler([[5.5, -4.2, 4, -12.6, 1], [4.8, -8.6, 8.6, -12.8, 1]], DR_GOLD);
-  antler([[2.5, -4.5, -2.5, -12.8, 2], [-.2, -8.6, 2.8, -13.2, 1], [-1.8, -11, -7.2, -13.4, 1]], DR_IVORY);
-
-  // ear behind the eye, cranium and cheek
-  pen.poly([[1.5, -3.4], [-4.5, -6.2 + flow3 * .4], [-1.5, -1.2]], DR_HI);
-  pen.ell(5, -.6, 6.3, 5.3, DR_GOLD);
-  pen.ell(4.2, 2.6, 5.6, 3.4, DR_GOLD);
-  // long tapering snout with a bulbous nose
-  pen.poly([[8.5, -3.4], [18.6, -2.2], [21.4, .2], [20.2, 2.8], [9, 3.6]], DR_GOLD);
-  pen.ell(19.4, .1, 2.7, 2.5, DR_GOLD);
-  // light on the brow and along the snout ridge, shade under the lip
-  pen.ell(6.2, -3.2, 4.2, 1.6, DR_HI);
-  pen.ell(4.4, -4.2, 2.2, .8, DR_SHINE);
-  pen.poly([[10, -2.6], [18.4, -1.7], [18.4, -.9], [10, -1.4]], DR_HI);
-  pen.poly([[10, 2.6], [20.4, 2.2], [20, 3.2], [10, 3.6]], DR_AMBER);
-  pen.dot(20.6, -.9, DR_DEEP); pen.dot(19.4, -1.3, DR_DEEP);
-  // open mouth: dark gape, lower jaw and fangs
-  pen.poly([[11.4, 3.2], [20.4, 2.8], [19.6, 4.6], [12, 5]], DR_INK);
-  pen.poly([[10.6, 4.4], [19.4, 4.6], [18.2, 6.6], [11.2, 6.8]], DR_GOLD);
-  pen.poly([[11.2, 6], [18.4, 5.9], [18.2, 6.6], [11.2, 6.8]], DR_AMBER);
-  pen.poly([[17.2, 3.1], [18.4, 3.1], [17.8, 4.7]], DR_IVORY);
-  pen.poly([[13.2, 3.3], [14.2, 3.3], [13.7, 4.4]], DR_IVORY);
-  pen.poly([[15.6, 4.7], [16.6, 4.7], [16.1, 3.6]], DR_IVORY);
-  // eye under a heavy, angled brow
-  pen.ell(8.2, -1.5, 2.8, 2.4, DR_IVORY);
-  pen.ell(9, -1.3, 1.4, 1.9, DR_EYE);
-  pen.dot(7.6, -2.5, '#ffffff');
-  pen.poly([[4.2, -4.4], [12.2, -2.6], [11.8, -1.4], [4.6, -3]], DR_DEEP);
-  pen.line(6.2, .4, 10.6, .2, DR_AMBER, 1);
-  // beard
-  flame(12.4, 6.6, -.25, 1, 6, 1.6, flow * .5, DR_HI);
-  flame(15.4, 6.4, .1, 1, 5, 1.4, flow2 * .5, DR_GOLD);
-  // long whiskers (龙须): out past the nose, then curling back along the cheek
-  const whisker = (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, sway: number, color: string): void => {
-    for (let k = 0; k <= 16; k++) {
-      const t = k / 16, u = 1 - t;
-      pen.dot(u * u * x0 + 2 * u * t * x1 + t * t * x2, u * u * y0 + 2 * u * t * y1 + t * t * y2 + sway * t * t, color);
+  // Two clean whiskers (龙须), painted after the outline pass so they stay 1px hair rather than
+  // becoming a cage of thick outlined tubes in front of the face.
+  const at = (lx: number, ly: number): Point => [half + lx * c - ly * s * roll, half + lx * s + ly * c * roll];
+  const whisker = (p0: Point, p1: Point, p2: Point, p3: Point, sway: number, color: string): void => {
+    for (let k = 0; k <= 28; k++) {
+      const t = k / 28, u = 1 - t;
+      const [wx, wy] = at(
+        u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+        u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * (p3[1] + sway),
+      );
+      put(tmp, Math.round(wx), Math.round(wy) + 1, DR_INK);
+      put(tmp, Math.round(wx), Math.round(wy), color);
     }
   };
-  whisker(20.4, 1.6, 27, 2.4, 25.5, 10, flow, DR_SHINE);
-  whisker(19.4, 2.4, 25, 6, 20.5, 12.5, flow2, DR_HI);
-  // a few scales on the skull
-  pen.dot(3, -1, DR_AMBER); pen.dot(1.4, .6, DR_AMBER); pen.dot(4.6, 1.4, DR_AMBER);
+  whisker([24, -2], [28.5, -3.5], [31.5, -3], [33.5, -6.5], flow * .5, DR_SHINE);
+  whisker([23, 1], [27, 2.5], [28.5, 6.5], [25.5, 9.5], flow2 * .5, DR_HI);
 
-  outline(tmp, DR_INK);
   blit(p, tmp, Math.round(x - HEAD_BOX / 2), Math.round(y - HEAD_BOX / 2));
 }
 

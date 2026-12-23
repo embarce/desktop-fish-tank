@@ -53,6 +53,40 @@ test('the care rail folds away and restores without losing the drag grip', async
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
   await expect(page.locator('.feed-btn')).toBeVisible();
 });
+
+test('the compact top HUD stays inside safe bounds at both native scales', async ({ browser }) => {
+  for (const setup of [
+    { width: 320, height: 280, scale: 0.5, margin: 8, size: 'pet' },
+    { width: 640, height: 560, scale: 1, margin: 14, size: 'full' },
+  ]) {
+    const context = await browser.newContext({ viewport: { width: setup.width, height: setup.height }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    await page.addInitScript(scale => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: scale })), setup.scale);
+    await page.goto('/'); await page.evaluate(() => document.fonts.ready);
+    const root = page.locator('.tide-root');
+    await expect(root).toHaveAttribute('data-size', setup.size);
+    const boxes = await page.evaluate(() => {
+      const box = (selector: string) => { const rect = document.querySelector(selector)!.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; };
+      return { clock: box('.clock-plate'), controls: box('.top-controls'), rail: box('.tank-rail'), toggle: box('.rail-toggle'), grip: box('.drag-grip'), weather: box('.weather-tag') };
+    });
+    for (const item of [boxes.clock, boxes.controls, boxes.rail, boxes.weather]) {
+      expect(item.x).toBeGreaterThanOrEqual(setup.margin - .01); expect(item.y).toBeGreaterThanOrEqual(setup.margin - .01);
+      expect(item.x + item.width).toBeLessThanOrEqual(setup.width - setup.margin + .01);
+      expect(item.y + item.height).toBeLessThanOrEqual(setup.height - setup.margin + .01);
+    }
+    expect(boxes.clock.width).toBeLessThanOrEqual(setup.width * .32);
+    expect(boxes.clock.x + boxes.clock.width).toBeLessThan(boxes.controls.x);
+    expect(boxes.controls.y + boxes.controls.height).toBeLessThan(boxes.rail.y);
+    expect(boxes.toggle.height).toBeCloseTo(boxes.grip.height, 1);
+    expect(boxes.grip.x).toBeCloseTo(boxes.toggle.x + boxes.toggle.width, 1);
+    const toggle = page.locator('.rail-toggle');
+    const resting = await toggle.evaluate(node => getComputedStyle(node).backgroundColor);
+    await toggle.hover(); await expect.poll(() => toggle.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(resting);
+    await toggle.focus();
+    expect(await toggle.evaluate(node => getComputedStyle(node).outlineStyle)).toBe('solid');
+    await context.close();
+  }
+});
 test('feeding has a cooldown so the feeding animation can finish', async ({ page }) => {
   const feed = page.locator('.feed-btn');
   await feed.click();

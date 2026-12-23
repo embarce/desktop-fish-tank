@@ -19,7 +19,7 @@ const SPEC = {
   'fish-tangyellow': { role: 'fish', w: 30, h: 22, frames: 3, maxColors: 16 },
   'fish-puffer': { role: 'fish', w: 28, h: 24, frames: 3, maxColors: 16 },
   'fish-angel': { role: 'fish', w: 30, h: 24, frames: 3, maxColors: 16 },
-  'dragon': { role: 'life', w: 121, h: 45, frames: 3, maxColors: 20 },
+  'dragon': { role: 'life', w: 118, h: 38, frames: 3, maxColors: 20 },
   'pillar-west': { role: 'scenery', w: 28, h: 180, frames: 1, maxColors: 24 },
   'pillar-east': { role: 'scenery', w: 28, h: 152, frames: 1, maxColors: 24 },
   'turtle-green': { role: 'life', w: 34, h: 24, frames: 3, maxColors: 16 },
