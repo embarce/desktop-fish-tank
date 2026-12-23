@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import { createServer } from 'vite';
 // Load art.ts through Vite so its extensionless TypeScript imports resolve on every Node version.
 const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'error' });
-const { fishPix, creaturePix, seahorsePix, clamPix, reefPix, pillarPix } = await vite.ssrLoadModule('/src/app/theme/art.ts');
+const { fishPix, creaturePix, seahorsePix, clamPix, reefPix, pillarPix, gatePix } = await vite.ssrLoadModule('/src/app/theme/art.ts');
 const { PILLARS } = await vite.ssrLoadModule('/src/app/domain/scenery.ts');
 
 const ROOT = path.resolve('src/assets/art');
@@ -37,13 +37,16 @@ const slots = [
   { id: 'reef-base', role: 'scenery', frames: 1, make: () => [reefPix()] },
   { id: 'clam', role: 'scenery', frames: 2, make: () => [clamPix(0), clamPix(1)] },
   ...PILLARS.map(pillar => ({ id: pillar.id, role: 'scenery', frames: 1, make: () => [pillarPix(pillar)] })),
+  { id: 'dragon-gate', role: 'scenery', frames: 1, make: () => [gatePix()] },
   { id: 'seahorse', role: 'life', frames: 2, make: () => [seahorsePix(0), seahorsePix(1)] },
   ...fish.map(([kind, id]) => ({ id, role: 'fish', frames: 3, make: () => [fishPix(kind, 0), fishPix(kind, 1), fishPix(kind, 2)] })),
+  // The dragon-seed koi: three growth stages of one fish.
+  ...[['fish-koi-fry', 'fry'], ['fish-koi', 'carp'], ['fish-koi-gold', 'gold']].map(([id, stage]) => ({ id, role: 'fish', frames: 3, make: () => [0, 1, 2].map(frame => creaturePix('koi', frame, stage)) })),
   ...residents.map(kind => ({ id: kind, role: 'life', frames: 3, make: () => [creaturePix(kind, 0), creaturePix(kind, 1), creaturePix(kind, 2)] })),
   { id: 'food-pellet', role: 'food', frames: 1, make: () => [pelletPix()] },
 ];
 
-const manifest = { pack: 'studio.lanterntide.pixel-v2', role: 'vendor', version: '0.4.0', assets: [] };
+const manifest = { pack: 'studio.lanterntide.pixel-v2', role: 'vendor', version: '0.5.0', assets: [] };
 const report = [];
 for (const slot of slots) {
   const frames = slot.make();

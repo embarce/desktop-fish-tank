@@ -3,7 +3,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, getAllWindows } from '@tauri-apps/api/window';
 import { load } from '@tauri-apps/plugin-store';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { ClipboardEntry, ClipboardState, DbStats, Environment, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { ClipboardEntry, ClipboardState, DbStats, Environment, KoiState, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
 
@@ -13,17 +14,20 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5, railCollapsed: false,
+  topBarHidden: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
  *  Legacy `dragon: false` migrates into a selection without the dragon species; the default includes it. */
 function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
+  // Nothing stored yet: a fresh tank. It gets the new default (five fish plus the koi, dragon locked).
+  if (!raw) return { ...defaultSettings };
   const merged = { ...defaultSettings, ...(raw ?? {}) } as Settings & { tankTheme?: unknown; dragon?: unknown };
   const residents = raw && raw.tankResidents !== undefined
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), tankScale: clampTankScale(merged.tankScale), tankResidents: residents };
+  return { ...(rest as Settings), tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, tankResidents: residents };
 }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
@@ -140,13 +144,61 @@ export async function saveSettings(settings: Settings): Promise<void> {
   }
   try { localStorage.setItem('lantern-tide-settings', JSON.stringify(next)); } catch { /* storage denied in private browsing */ }
 }
+/** Tanks that already had the guardian dragon keep it unlocked: the lock is for tanks that never had one. */
+async function keepExistingDragonUnlocked(settings: Settings): Promise<void> {
+  if (!settings.tankResidents.species.includes('dragon')) return;
+  try { if (!(await koiState()).unlocked) await koiUnlock(); } catch (e) { reportUiIssue('settings', e); }
+}
 export async function readSettings(): Promise<Settings> {
   if (isTauri()) {
-    try { const store = await load('aquarium.json', { autoSave: false }); return normalizeSettings(await store.get<LegacySettings>('settings')); }
+    try { const store = await load('aquarium.json', { autoSave: false }); const next = normalizeSettings(await store.get<LegacySettings>('settings')); await keepExistingDragonUnlocked(next); return next; }
     catch { return { ...defaultSettings }; }
   }
-  try { return normalizeSettings(JSON.parse(localStorage.getItem('lantern-tide-settings') ?? '{}') as LegacySettings); }
+  try { const next = normalizeSettings(JSON.parse(localStorage.getItem('lantern-tide-settings') ?? 'null') as LegacySettings | null); await keepExistingDragonUnlocked(next); return next; }
   catch { return { ...defaultSettings }; }
+}
+
+/* ---- Dragon-seed koi, the guardian dragon's lock, and companion counters ---- */
+
+/** Browser preview only: `?koiMinutes=58` fast-forwards the koi, `?runMinutes=135` today's open time. */
+function previewMinutes(key: string): number {
+  const value = Number(new URLSearchParams(location.search).get(key));
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+let mockKoi: KoiState = { seconds: 0, unlocked: false };
+/** The koi's open-tank seconds and whether a koi has ever ascended. */
+export async function koiState(): Promise<KoiState> {
+  if (isTauri()) return invoke<KoiState>('koi_state');
+  const minutes = previewMinutes('koiMinutes');
+  if (minutes) mockKoi = { ...mockKoi, seconds: minutes * 60 };
+  return { ...mockKoi };
+}
+export async function koiProgress(seconds: number): Promise<void> {
+  const value = Math.max(0, Math.floor(seconds));
+  if (isTauri()) { await invoke('koi_progress', { seconds: value }); return; }
+  mockKoi = { ...mockKoi, seconds: value };
+}
+export async function koiClear(): Promise<void> {
+  if (isTauri()) { await invoke('koi_clear'); return; }
+  mockKoi = { ...mockKoi, seconds: 0 };
+}
+/** A koi leapt the gate: unlock the guardian dragon and drop the koi's progress. */
+export async function koiUnlock(): Promise<void> {
+  if (isTauri()) { await invoke('koi_unlock'); return; }
+  mockKoi = { seconds: 0, unlocked: true };
+}
+export async function onKoiChanged(callback: () => void): Promise<UnlistenFn> {
+  return isTauri() ? listen('koi-changed', () => callback()) : async () => {};
+}
+let mockCompanion: CompanionState = { firstLaunchAt: new Date(Date.now() - 11 * 86400_000).toISOString(), runSeconds: 86 * 3600 + 20 * 60, openDays: 9, todaySeconds: 0, lastOpenDay: '' };
+export async function companionState(): Promise<CompanionState> {
+  if (isTauri()) return invoke<CompanionState>('companion_state');
+  return { ...mockCompanion, todaySeconds: previewMinutes('runMinutes') * 60 || mockCompanion.todaySeconds };
+}
+export async function companionProgress(state: CompanionState): Promise<void> {
+  const progress = { runSeconds: Math.floor(state.runSeconds), openDays: state.openDays, todaySeconds: Math.floor(state.todaySeconds), lastOpenDay: state.lastOpenDay };
+  if (isTauri()) { await invoke('companion_progress', { progress }); return; }
+  mockCompanion = { ...mockCompanion, ...progress };
 }
 /** Live preference changes: native settings broadcast an event; browser previews share localStorage. */
 export async function onSettingsChanged(callback: (settings: Partial<Settings>) => void): Promise<UnlistenFn> {

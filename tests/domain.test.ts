@@ -5,6 +5,8 @@ import { clampResidentSelection, DEFAULT_FISH_ROSTER, DEFAULT_RESIDENT_SELECTION
 import { creatureDesign, creaturePix } from '../src/app/theme/art';
 import { clearDockPosition, layerControl } from '../src/app/domain/ponder';
 import { PILLARS, SPOTS, SPOT_BY_ID } from '../src/app/domain/scenery';
+import { BLESSINGS, koiCountdownText, koiQualified, koiStage, koiYoungText, pickBlessing } from '../src/app/domain/ascension';
+import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion } from '../src/app/domain/companion';
 
 function sample(changes: Partial<ReturnType<typeof blankSnapshot>> = {}) { return { ...blankSnapshot(), cpuPercent: 20, memoryPercent: 40, ...changes }; }
 describe('tide mapping', () => {
@@ -82,7 +84,7 @@ describe('pond deterministic model', () => {
     expect(pond.fish.every(fish => fish.stage === 'asleep')).toBe(true);
     expect(pond.focusNearest(160, 140).name).toBeTruthy();
   });
-  it('clear water starts with no pellets and a fresh school: nine fish plus the guardian dragon', () => { const p = new Pond(); p.reset(); expect(p.pellets).toHaveLength(0); expect(p.fish).toHaveLength(10); expect(new Set(p.fish.map(f => f.kind)).size).toBe(6); expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(1); expect(p.bubbles).toHaveLength(0); expect(p.sparks).toHaveLength(0); });
+  it('clear water starts with no pellets and a fresh school: nine fish plus the dragon-seed koi, no dragon yet', () => { const p = new Pond(); p.reset(); expect(p.pellets).toHaveLength(0); expect(p.fish).toHaveLength(10); expect(new Set(p.fish.map(f => f.kind)).size).toBe(6); expect(p.fish.filter(f => f.kind === 'koi')).toHaveLength(1); expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0); expect(p.bubbles).toHaveLength(0); expect(p.sparks).toHaveLength(0); });
   it('swims in smooth arcs with burst-and-coast pacing and personal space', () => {
     const p = new Pond(); p.reset(); const dt = 1 / 60;
     const prevAngle = p.fish.map(f => f.angle); const prevDir = p.fish.map(f => f.dir);
@@ -130,8 +132,8 @@ describe('pond deterministic model', () => {
     expect(p.fish.every(f => f.y > 165 && f.speed < 16)).toBe(true);
   });
   it('swaps residents through single, single-species and mixed selections with the guardian dragon as an optional species', () => {
-    const p = new Pond(); p.reset();
-    // Default: the nine-fish school plus guardian dragon 阿曜.
+    const p = new Pond({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon'] }, true); p.reset();
+    // The nine-fish school plus the unlocked guardian dragon 阿曜.
     expect(p.fish).toHaveLength(10);
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(1);
     // Leaving the dragon out builds a pure school.
@@ -148,6 +150,12 @@ describe('pond deterministic model', () => {
     expect(p.fish.filter(f => f.kind === 'clown')).toHaveLength(6);
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0);
     expect(p.fish).toHaveLength(6);
+    // The koi is appended after the school and does not count toward the mixed cap.
+    p.setResidents({ mode: 'school', species: ['clown', 'koi'] });
+    expect(p.fish.filter(f => f.kind === 'clown')).toHaveLength(6);
+    expect(p.fish.filter(f => f.kind === 'koi')).toHaveLength(1);
+    p.setResidents({ mode: 'school', species: ['koi'] });
+    expect(p.fish.map(f => f.kind)).toEqual(['koi']);
     p.setResidents({ mode: 'school', species: ['tangblue', 'puffer'] });
     expect(p.fish.filter(f => f.kind === 'tangblue')).toHaveLength(5);
     expect(p.fish.filter(f => f.kind === 'puffer')).toHaveLength(4);
@@ -172,8 +180,10 @@ describe('pond deterministic model', () => {
     const selections: ResidentSelection[] = [
       { mode: 'single', species: ['clown'] },
       { mode: 'single', species: ['dragon'] },
+      { mode: 'single', species: ['koi'] },
       { mode: 'school', species: ['clown'] },
       { mode: 'school', species: ['dragon'] },
+      { mode: 'school', species: ['clown', 'koi'] },
       { mode: 'school', species: ['clown', 'puffer'] },
       { mode: 'school', species: ['clown', 'puffer', 'dragon'] },
       DEFAULT_RESIDENT_SELECTION,
@@ -184,6 +194,7 @@ describe('pond deterministic model', () => {
     ];
     for (const selection of selections) {
       p.setResidents(selection);
+      p.reset(); // fresh water per selection, so pellets left by the previous one do not carry over
       expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(selection.species.includes('dragon') ? 1 : 0);
       p.tap(160, 140); p.feed();
       for (let i = 0; i < 600; i++) {
@@ -198,7 +209,7 @@ describe('pond deterministic model', () => {
     }
   });
   it('leaves golden dragon sparks only while the guardian dragon is in the tank', () => {
-    const p = new Pond(); p.reset();
+    const p = new Pond({ mode: 'single', species: ['dragon'] }, true); p.reset();
     for (let i = 0; i < 240; i++) p.step(1 / 60, 'calm', false, false);
     expect(p.sparks.length).toBeGreaterThan(0);
     expect(p.fish.some(f => f.kind === 'dragon')).toBe(true);
@@ -220,7 +231,7 @@ describe('pond deterministic model', () => {
     expect(clampResidentSelection({ mode: 'school', species: [] })).toEqual(DEFAULT_RESIDENT_SELECTION);
     expect(clampResidentSelection({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon', 'turtle-green', 'turtle-amber'] }).species).toHaveLength(MAX_MIXED_SPECIES);
     expect(clampResidentSelection({ mode: 'school', species: ['dragon', 'clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'turtle-green'] }).species).toEqual(['dragon', 'clown', 'tangblue', 'tangyellow', 'puffer', 'angel']);
-    expect(DEFAULT_RESIDENT_ROSTER).toEqual([...DEFAULT_FISH_ROSTER, 'dragon']);
+    expect(DEFAULT_RESIDENT_ROSTER).toEqual([...DEFAULT_FISH_ROSTER, 'koi']);
     expect(residentRoster(DEFAULT_RESIDENT_SELECTION)).toEqual([...DEFAULT_RESIDENT_ROSTER]);
     expect(residentRoster({ mode: 'single', species: ['angel'] })).toEqual(['angel']);
     expect(residentRoster({ mode: 'single', species: ['dragon'] })).toEqual(['dragon']);
@@ -238,7 +249,14 @@ describe('pond deterministic model', () => {
     expect(residentRoster({ mode: 'school', species: ['turtle-green', 'turtle-amber', 'dragon'] })).toEqual(['turtle-green', 'turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'turtle-amber', 'dragon']);
     expect(residentSelectionFromTheme('turtle')).toEqual({ mode: 'school', species: ['turtle-green', 'turtle-amber', 'dragon'] });
     expect(residentSelectionFromTheme('turtle', false)).toEqual({ mode: 'school', species: ['turtle-green', 'turtle-amber'] });
-    expect(residentSelectionFromTheme('dragon')).toEqual(DEFAULT_RESIDENT_SELECTION);
+    expect(residentSelectionFromTheme('dragon')).toEqual({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon'] });
+    // The koi is exempt from the mixed cap and is appended after the school.
+    expect(clampResidentSelection({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon', 'koi'] })).toEqual({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon', 'koi'] });
+    expect(residentRoster({ mode: 'school', species: ['koi'] })).toEqual(['koi']);
+    expect(residentRoster({ mode: 'school', species: ['clown', 'koi'] })).toEqual([...Array<string>(6).fill('clown'), 'koi']);
+    // A locked guardian dragon is ignored.
+    expect(residentRoster({ mode: 'school', species: ['clown', 'dragon'] }, false)).toEqual(Array<string>(6).fill('clown'));
+    expect(residentRoster({ mode: 'single', species: ['dragon'] }, false)).toEqual([...DEFAULT_RESIDENT_ROSTER]);
   });
 });
 
@@ -280,7 +298,7 @@ describe('scenery spots: hiding, kelp, cave and occupancy', () => {
   });
 
   it('keeps big residents out of the small spots and names who is too big', () => {
-    const pond = new Pond({ mode: 'single', species: ['dragon'] }); pond.reset();
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     expect(pond.tap(164, 224)).toMatchObject({ kind: 'spot', spot: 'cave', action: 'none', blocked: '阿曜' });
     stepFor(pond, 3);
     expect(pond.fish[0]!.hide).toBeNull();
@@ -418,7 +436,7 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     // must travel along the body, not fold the body back on itself. Every spine node should
     // move at roughly the pace of the head, whether cruising or coiled round a pillar.
     for (const coilIn of [1e9, 0.1]) {
-      const pond = new Pond({ mode: 'single', species: ['dragon'] }); pond.reset();
+      const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
       const dragon = pond.fish[0]!; dragon.dragon!.coilIn = coilIn;
       for (let i = 0; i < 120; i++) pond.step(dt, 'calm', false, false);
       let prev = pond.dragonSpine()!.map(n => ({ x: n.x, y: n.y }));
@@ -437,7 +455,7 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     }
   });
   it('answers a tapped pillar by wrapping it, with part of the body hidden behind the column', () => {
-    const pond = new Pond({ mode: 'single', species: ['dragon'] }); pond.reset();
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     const dragon = pond.fish[0]!; const body = dragon.dragon!;
     const pillar = PILLARS[0]!;
     expect(pond.dragonSpine()).toHaveLength(76);
@@ -461,7 +479,7 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     expect(closest).toBeLessThan(pillar.halfWidth + 8);
   });
   it('goes looking for a pillar on its own, lets go again, and only a dragon in the tank answers', () => {
-    const pond = new Pond({ mode: 'single', species: ['dragon'] }); pond.reset();
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     const body = pond.fish[0]!.dragon!;
     body.coilIn = .05;
     let coiled = false, released = false;
@@ -476,7 +494,7 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     expect(pond.dragonSpine()).toBeNull();
     expect(pond.tap(PILLARS[1]!.x, 150)).toMatchObject({ kind: 'pillar', pillar: PILLARS[1]!.id, action: 'none' });
     // bedtime: the dragon is asleep on the reef and a tap on the pillar does not wake it
-    const night = new Pond({ mode: 'single', species: ['dragon'] }); night.reset();
+    const night = new Pond({ mode: 'single', species: ['dragon'] }, true); night.reset();
     for (let i = 0; i < 180; i++) night.step(dt, 'calm', true, false);
     expect(night.tap(PILLARS[0]!.x, 150)).toMatchObject({ kind: 'pillar', action: 'sleeping' });
     expect(night.fish[0]!.dragon!.coil).toBeNull();
@@ -530,5 +548,96 @@ describe('system status and clipboard presentation', () => {
   it('keeps unreadable timestamps unknown', () => {
     expect(clipTime('not-a-date')).toBe('—');
     expect(clipTime('2026-12-21T11:42:00Z')).toMatch(/^\d{2}:\d{2}$/);
+  });
+});
+
+describe('dragon-seed koi: growth, the gate and the unlock', () => {
+  it('grows by open-tank time: fry, carp, golden koi, then qualified at exactly one hour', () => {
+    expect(koiStage(0)).toBe('fry'); expect(koiStage(15 * 60 - 1)).toBe('fry');
+    expect(koiStage(15 * 60)).toBe('carp'); expect(koiStage(40 * 60 - 1)).toBe('carp');
+    expect(koiStage(40 * 60)).toBe('gold'); expect(koiStage(60 * 60 - 1)).toBe('gold');
+    expect(koiQualified(60 * 60 - 1)).toBe(false); expect(koiQualified(60 * 60)).toBe(true);
+    expect(koiCountdownText(23 * 60)).toBe('再养 37 分钟可跃龙门');
+    expect(koiCountdownText(60 * 60)).toBe('可跃龙门');
+    expect(koiYoungText(0)).toContain('刚入缸'); expect(koiYoungText(23 * 60)).toContain('23 分钟');
+    expect(new Set(BLESSINGS).size).toBe(BLESSINGS.length);
+    expect(pickBlessing(3)).toBe(BLESSINGS[3]);
+  });
+  it('reports each growth step once and refuses the gate until the hour is up', () => {
+    const pond = new Pond(); pond.reset();
+    pond.setKoiState(16 * 60, false);
+    expect(pond.drainEvents()).toEqual([{ kind: 'koi-stage', stage: 'carp' }]);
+    expect(pond.koiInfo()).toEqual({ seconds: 960, stage: 'carp' });
+    expect(pond.fish.find(f => f.koi)!.size).toBeCloseTo(creatureDesign('koi', 'carp').size);
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'young', seconds: 960 });
+    pond.setKoiState(60 * 60, false);
+    expect(pond.drainEvents()).toEqual([{ kind: 'koi-stage', stage: 'gold' }, { kind: 'koi-ready' }]);
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leap' });
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leaping' });
+  });
+  it('leaps the gate and becomes the guardian dragon, which stays unlocked', () => {
+    const pond = new Pond(); pond.reset();
+    pond.setKoiState(60 * 60, false); pond.drainEvents();
+    pond.tap(160, 16);
+    let ascended = false, landed = false, maxFireworks = 0;
+    for (let i = 0; i < 60 * 12 && !landed; i++) {
+      pond.step(1 / 60, 'calm', false, false);
+      if (pond.drainEvents().some(e => e.kind === 'ascended')) ascended = true;
+      maxFireworks = Math.max(maxFireworks, pond.fireworks.length);
+      if (ascended && !pond.fish.some(f => f.leap)) landed = true;
+    }
+    expect(ascended).toBe(true); expect(landed).toBe(true);
+    expect(pond.fish.filter(f => f.kind === 'koi')).toHaveLength(0);
+    expect(pond.fish.filter(f => f.kind === 'dragon')).toHaveLength(1);
+    expect(pond.residents().selection.species).toContain('dragon');
+    expect(pond.residents().selection.species).not.toContain('koi');
+    expect(pond.isUnlocked()).toBe(true);
+    expect(maxFireworks).toBeGreaterThan(0);
+    // a second koi cannot leap while the dragon holds the one slot
+    pond.setResidents({ mode: 'school', species: ['clown', 'koi', 'dragon'] });
+    pond.setKoiState(60 * 60, true);
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'dragon' });
+  });
+  it('calls a leaping koi back before the gate and keeps its progress', () => {
+    const pond = new Pond(); pond.reset();
+    pond.setKoiState(60 * 60, false); pond.drainEvents();
+    pond.tap(160, 16);
+    for (let i = 0; i < 30; i++) pond.step(1 / 60, 'calm', false, false);
+    expect(pond.cancelLeap()).toBe(true);
+    expect(pond.drainEvents()).toEqual([{ kind: 'leap-cancelled' }]);
+    expect(pond.fish.some(f => f.koi)).toBe(true);
+    expect(pond.koiInfo()!.seconds).toBe(3600);
+    // reduced motion settles a started leap at once
+    pond.tap(160, 16); pond.finishLeapNow();
+    expect(pond.drainEvents()).toEqual([{ kind: 'ascended' }]);
+    expect(pond.fish.some(f => f.dragon)).toBe(true);
+    expect(pond.fish.some(f => f.leap)).toBe(false);
+  });
+  it('lets a sleeping koi leap at night and keeps the default lanes for the nine fish', () => {
+    const pond = new Pond(); pond.reset();
+    const lanes = pond.fish.filter(f => f.kind !== 'koi').map(f => [f.hx, f.hy]);
+    expect(lanes).toEqual([[104, 132], [138, 108], [116, 166], [178, 112], [210, 146], [84, 108], [244, 122], [204, 172], [158, 144]]);
+    pond.setKoiState(60 * 60, false); pond.drainEvents();
+    for (let i = 0; i < 60 * 30; i++) pond.step(1 / 60, 'calm', true, false);
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leap' });
+  });
+});
+
+describe('companion counters', () => {
+  it('counts open time and rolls the day once, never backwards', () => {
+    const start = { firstLaunchAt: '2026-12-11T08:00:00Z', runSeconds: 10, openDays: 3, todaySeconds: 10, lastOpenDay: '2026-12-23' };
+    expect(tickCompanion(start, 5)).toMatchObject({ runSeconds: 15, todaySeconds: 15 });
+    expect(tickCompanion(start, -5)).toBe(start);
+    expect(rollCompanionDay(start, '2026-12-23')).toBe(start);
+    expect(rollCompanionDay(start, '2026-12-24')).toMatchObject({ openDays: 4, todaySeconds: 0, lastOpenDay: '2026-12-24' });
+    expect(rollCompanionDay(start, '2026-12-22')).toBe(start);
+    expect(localDay(new Date(2026, 11, 23, 9, 5))).toBe('2026-12-23');
+  });
+  it('formats durations in four steps', () => {
+    expect(formatDuration(30)).toBe('不到 1 分钟');
+    expect(formatDuration(23 * 60)).toBe('23 分钟');
+    expect(formatDuration(3600 + 15 * 60)).toBe('1 小时 15 分');
+    expect(formatDuration(3 * 86400 + 5 * 3600)).toBe('3 天 5 小时');
+    expect(formatClock(3725)).toBe('1:02:05');
   });
 });

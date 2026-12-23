@@ -102,3 +102,30 @@ export function pillarAt(x: number, y: number): PillarDef | null {
   }
   return null;
 }
+
+/**
+ * The Dragon Gate (龙门): a jade paifang on a wisp of cloud at the very top of the tank, above the
+ * clock. It is not a spot (nobody lives in it): a koi that has been raised long enough leaps through
+ * its opening and becomes a dragon. It only appears while a koi is in the tank.
+ */
+export const GATE = {
+  label: '龙门', latin: 'DRAGON GATE',
+  blurb: '鱼缸顶上的一座玉门。只有养够时候的龙鲤才跃得过去；跃过去，就化作龙。',
+  /** Outer bounds of the gate sprite (logical px). */
+  x0: 136, x1: 184, y0: 2, y1: 28,
+  /** The opening the koi leaps through. */
+  opening: { x0: 145, x1: 175, y0: 10, y1: 26 },
+  /** Pointer hit box (hover label / tap). */
+  hit: { x0: 134, x1: 186, y0: 0, y1: 30 },
+  /** The leap, as an arch that passes beside the clock and through the opening. */
+  start: [104, 168] as const,
+  apex: [160, 16] as const,
+  end: [216, 168] as const,
+  path: [[104, 168], [118, 110], [130, 56], [146, 26], [160, 16], [174, 26], [190, 56], [202, 110], [216, 168]] as const,
+} as const;
+
+/** True when a logical point is on the Dragon Gate. */
+export function gateAt(x: number, y: number): boolean {
+  const h = GATE.hit;
+  return x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1;
+}

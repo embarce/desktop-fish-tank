@@ -1,7 +1,7 @@
 {
   "pack": "studio.lanterntide.pixel-v2",
   "role": "vendor",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "assets": [
     {
       "id": "reef-base",
@@ -24,6 +24,12 @@
     {
       "id": "pillar-east",
       "file": "assets/art/scenery/pillar-east.webp",
+      "role": "scenery",
+      "frames": 1
+    },
+    {
+      "id": "dragon-gate",
+      "file": "assets/art/scenery/dragon-gate.webp",
       "role": "scenery",
       "frames": 1
     },
@@ -60,6 +66,24 @@
     {
       "id": "fish-angel",
       "file": "assets/art/fish/fish-angel.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-koi-fry",
+      "file": "assets/art/fish/fish-koi-fry.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-koi",
+      "file": "assets/art/fish/fish-koi.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-koi-gold",
+      "file": "assets/art/fish/fish-koi-gold.webp",
       "role": "fish",
       "frames": 3
     },

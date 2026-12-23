@@ -407,6 +407,58 @@ fn set_weather(state: State<'_, AppState>, city: Option<String>) -> Result<Envir
     Ok(next)
 }
 
+// --- dragon-seed koi, the guardian dragon's lock, and companion counters -----
+
+#[tauri::command]
+fn koi_state(state: State<'_, AppState>) -> Result<KoiState, String> {
+    state.db.with(|conn| Ok(KoiState { seconds: db::koi_seconds(conn)?, unlocked: db::dragon_unlocked(conn)? }))
+}
+
+#[tauri::command]
+fn koi_progress(state: State<'_, AppState>, seconds: u64) -> Result<(), String> {
+    state.db.with(|conn| db::koi_set(conn, seconds, &now()))
+}
+
+#[tauri::command]
+fn koi_clear(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.with(|conn| db::koi_clear(conn))
+}
+
+/// A koi leapt the gate: unlock the guardian dragon for good and drop the koi's progress.
+#[tauri::command]
+fn koi_unlock(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.with(|conn| { db::koi_clear(conn)?; db::meta_set(conn, db::DRAGON_UNLOCKED_KEY, "1") })?;
+    let _ = app.emit("koi-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn companion_state(state: State<'_, AppState>) -> Result<CompanionState, String> {
+    state.db.with(|conn| {
+        let first_launch_at = match db::meta_get(conn, db::FIRST_LAUNCH_KEY)? {
+            Some(value) => value,
+            None => { let stamp = now(); db::meta_set(conn, db::FIRST_LAUNCH_KEY, &stamp)?; stamp }
+        };
+        Ok(CompanionState {
+            first_launch_at,
+            run_seconds: db::meta_u64(conn, "run_seconds")?,
+            open_days: db::meta_u64(conn, "open_days")?.min(u32::MAX as u64) as u32,
+            today_seconds: db::meta_u64(conn, "today_seconds")?,
+            last_open_day: db::meta_get(conn, "last_open_day")?.unwrap_or_default(),
+        })
+    })
+}
+
+#[tauri::command]
+fn companion_progress(state: State<'_, AppState>, progress: CompanionProgress) -> Result<(), String> {
+    state.db.with(|conn| {
+        db::meta_set(conn, "run_seconds", &progress.run_seconds.to_string())?;
+        db::meta_set(conn, "open_days", &progress.open_days.to_string())?;
+        db::meta_set(conn, "today_seconds", &progress.today_seconds.to_string())?;
+        db::meta_set(conn, "last_open_day", &progress.last_open_day)
+    })
+}
+
 #[tauri::command]
 fn pick_art(state: State<'_, AppState>) -> ArtManifest { state.art_manifest.lock().unwrap().clone() }
 
@@ -416,7 +468,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;

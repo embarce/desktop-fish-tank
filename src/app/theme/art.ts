@@ -5,6 +5,7 @@
  * previewed, exported as an asset pack, and drawn to canvas without smoothing.
  */
 import { clampResidentSelection, residentRoster, type ResidentSelection, type ResidentSpecies } from '../domain/model';
+import type { KoiStage } from '../domain/ascension';
 import { PILLARS, type PillarDef } from '../domain/scenery';
 
 export const LOGICAL_W = 320;
@@ -12,7 +13,7 @@ export const LOGICAL_H = 280;
 /** Backing-store multiplier for the canvas; every logical pixel is 2×2 device px. */
 export const RENDER_SCALE = 2;
 
-export type FishKind = 'clown' | 'tangblue' | 'tangyellow' | 'puffer' | 'angel';
+export type FishKind = 'clown' | 'tangblue' | 'tangyellow' | 'puffer' | 'angel' | 'koi';
 /** The tank's guardian dragon, an optional resident species in the picker (at most one). */
 export type DragonKind = 'dragon';
 export type TurtleKind = 'turtle-green' | 'turtle-amber';
@@ -46,8 +47,16 @@ export const residents: readonly FishDesign[] = [
   { glyph: 'swimmer-rose', name: '桃桃', latin: 'Undaria rosea', depth: .6, size: 1.02, speed: 1.0, blurb: '粉色丸子头的泳者，喜欢追着气泡游，发髻在水里轻轻晃。' },
   { glyph: 'swimmer-whale', name: '小鲸', latin: 'Undaria balaena', depth: .52, size: 1.16, speed: .98, blurb: '蓝发鲸尾的小女仆，白围裙上绣着一尾小鲸；游动时鲸尾一摆一摆，长发和呆毛总比尾巴慢半拍。' },
 ];
-export const creatures: readonly FishDesign[] = [...fishes, DRAGON_DESIGN, ...residents];
-export function creatureDesign(kind: CreatureKind): FishDesign {
+/** The dragon-seed koi: the only resident that can ascend. Its size grows with its stage (see `creatureDesign`). */
+export const KOI_DESIGN: FishDesign = {
+  glyph: 'koi', name: '阿鲤', latin: 'Cyprinus carpio', depth: .5, size: 1.0, speed: 1.0,
+  blurb: '龙种鲤鱼。开着鱼缸陪它满 1 小时，它就有资格跃过龙门，化作守护龙。',
+};
+const KOI_STAGE_SIZE: Record<KoiStage, number> = { fry: 1.0, carp: 1.1, gold: 1.2 };
+export const creatures: readonly FishDesign[] = [...fishes, DRAGON_DESIGN, KOI_DESIGN, ...residents];
+/** Design record for a creature; the koi's size follows its growth stage. */
+export function creatureDesign(kind: CreatureKind, variant?: KoiStage): FishDesign {
+  if (kind === 'koi') return variant ? { ...KOI_DESIGN, size: KOI_STAGE_SIZE[variant] } : KOI_DESIGN;
   return creatures.find(d => d.glyph === kind) ?? fishes[0]!;
 }
 
@@ -57,15 +66,16 @@ export const SPECIES_LABELS: Record<ResidentSpecies, string> = {
   'turtle-green': '绿海龟', 'turtle-amber': '玳瑁',
   'octo-coral': '珊瑚章鱼', 'octo-violet': '紫罗兰章鱼', 'octo-jade': '翡翠章鱼',
   'swimmer-blue': '小汐', 'swimmer-sun': '阿橙', 'swimmer-rose': '桃桃', 'swimmer-whale': '鲸鱼女仆',
+  koi: '龙鲤',
   dragon: '守护龙',
 };
-/** One-line description of what a selection puts in the tank (the guardian dragon appears only when picked). */
-export function describeResidentSelection(selection: ResidentSelection): string {
+/** One-line description of what a selection puts in the tank (the guardian dragon appears only when picked and unlocked). */
+export function describeResidentSelection(selection: ResidentSelection, unlocked = true): string {
   const sel = clampResidentSelection(selection);
-  const roster = residentRoster(sel);
+  const roster = residentRoster(sel, unlocked);
   if (sel.mode === 'single') {
-    const kind = roster[0]!; const name = creatureDesign(kind).name; const label = SPECIES_LABELS[kind];
-    return label === name ? `单条「${name}」` : `单条「${name}」${label}`;
+    const kind = roster[0]!; const design = creatureDesign(kind); const label = SPECIES_LABELS[kind];
+    return label === design.name ? `单条「${design.name}」` : `单条「${design.name}」${label}`;
   }
   if (sel.species.length === 1) {
     const kind = sel.species[0]!;
@@ -406,6 +416,88 @@ function buildSeahorse(frame: number): Pix {
   put(p, 9, 4, '#fff8ea'); put(p, 10, 4, '#fff8ea'); put(p, 10, 5, '#171823');
   outline(p, '#4a2a15');
   return p;
+}
+
+/* ------------------------------------------------------------------ *
+ * Dragon-seed koi (龙鲤): three growth stages of one fish, facing right.
+ *   fry  20×12  an orange-and-cream fingerling
+ *   carp 30×18  a red-and-white kohaku with two short barbels
+ *   gold 34×22  a golden dragon-carp with long barbels and two horn buds, one step from a dragon
+ * ------------------------------------------------------------------ */
+function buildKoiFry(frame: number): Pix {
+  const p = makePix(20, 12);
+  const body = '#ffb24a', light = '#ffd08a', belly = '#fff3dc', fin = '#ff8f3d', deep = '#e2701f', ink = '#8a4313';
+  // tail: 0 up, 1 down, 2 neutral
+  if (frame === 0) poly(p, [[6, 5], [2, 2], [1, 3], [3, 6], [1, 9], [2, 10], [6, 7]], fin);
+  else if (frame === 1) poly(p, [[6, 5], [2, 1], [1, 2], [3, 6], [2, 9], [3, 10], [6, 7]], fin);
+  else poly(p, [[6, 5], [1, 4], [1, 5], [3, 6], [1, 7], [1, 8], [6, 7]], fin);
+  rect(p, 8, 2, 4, 1, fin);
+  ellipse(p, 11, 6, 6.4, 3.4, body);
+  const mask = p;
+  ellipse(p, 11, 4.4, 4.8, 1.3, light, mask);
+  ellipse(p, 11, 8.2, 5.2, 1.2, belly, mask);
+  rect(p, 13, 4, 2, 2, '#fff8ea'); rect(p, 14, 5, 1, 1, '#171823');
+  put(p, 17, 7, deep);
+  outline(p, ink);
+  return p;
+}
+function buildKoiCarp(frame: number): Pix {
+  const p = makePix(30, 18);
+  const white = '#fff6ea', shade = '#ecd9c4', red = '#e8442e', redD = '#b92d1f', fin = '#ffd9cc', ink = '#7a2a1a';
+  // tail: 0 up, 1 down, 2 neutral
+  if (frame === 0) { poly(p, [[8, 7], [2, 2], [1, 3], [4, 9], [1, 14], [2, 15], [8, 11]], fin); put(p, 3, 5, red); put(p, 3, 12, red); }
+  else if (frame === 1) { poly(p, [[8, 7], [2, 3], [1, 4], [4, 9], [1, 15], [2, 16], [8, 11]], fin); put(p, 3, 6, red); put(p, 3, 13, red); }
+  else { poly(p, [[8, 7], [1, 5], [1, 6], [4, 9], [1, 12], [1, 13], [8, 11]], fin); put(p, 2, 7, red); put(p, 2, 11, red); }
+  // dorsal fin
+  poly(p, [[11, 4], [13, 1], [19, 1], [22, 4]], fin);
+  rect(p, 14, 1, 4, 1, red);
+  // body
+  ellipse(p, 16, 9, 10.2, 5.4, white);
+  const mask = p;
+  ellipse(p, 16, 13.2, 8.6, 1.8, shade, mask);
+  // kohaku patches: one over the head, one across the back, a small one near the tail
+  ellipse(p, 22.5, 6.4, 3.3, 2.5, red, mask);
+  ellipse(p, 13.5, 6, 3.8, 2.3, red, mask);
+  rect(p, 8, 8, 2, 2, red, mask);
+  ellipse(p, 18, 12, 2.4, 1.5, fin, mask);
+  // eye, mouth and two short barbels
+  rect(p, 22, 7, 2, 2, '#fff8ea'); rect(p, 23, 7, 1, 2, '#171823');
+  put(p, 26, 10, redD); put(p, 26, 12, redD); put(p, 27, 13, redD);
+  outline(p, ink);
+  return p;
+}
+function buildKoiGold(frame: number): Pix {
+  const p = makePix(34, 22);
+  const gold = '#f6b93b', hi = '#ffd966', shine = '#fff4b8', amber = '#e08a22', deep = '#a85c14', red = '#e8442e', ivory = '#fffdf2', ink = DR_INK;
+  // tail: 0 up, 1 down, 2 neutral
+  if (frame === 0) poly(p, [[9, 9], [3, 3], [1, 4], [2, 8], [5, 11], [2, 15], [1, 18], [3, 19], [9, 14]], gold);
+  else if (frame === 1) poly(p, [[9, 9], [3, 2], [1, 3], [3, 8], [5, 11], [3, 16], [2, 19], [4, 20], [9, 14]], gold);
+  else poly(p, [[9, 9], [2, 6], [1, 7], [3, 9], [5, 11], [3, 13], [1, 15], [2, 16], [9, 14]], gold);
+  // dorsal: a row of red flame tongues
+  poly(p, [[12, 5], [14, 2], [16, 4], [18, 1], [20, 4], [23, 2], [25, 6]], red);
+  // body
+  ellipse(p, 19, 11, 12.2, 6.8, gold);
+  const mask = p;
+  ellipse(p, 18, 6.4, 9.2, 2.2, hi, mask);
+  ellipse(p, 16, 5.4, 5, 1, shine, mask);
+  ellipse(p, 19, 16.2, 10, 2.2, amber, mask);
+  // vermilion over the crown and across the back: the markings that keep it apart from the yellow tangs
+  ellipse(p, 24.5, 6.4, 3.4, 1.9, red, mask);
+  ellipse(p, 14.5, 6.6, 4.2, 2, red, mask);
+  // scales
+  for (const [x, y] of [[12, 10], [15, 11], [18, 10], [21, 11], [14, 13], [17, 13]] as Point[]) put(p, x, y, amber);
+  ellipse(p, 21, 14.5, 2.6, 1.6, hi, mask); rect(p, 19, 16, 5, 1, amber, mask);
+  // horn buds: what a carp grows just before it becomes a dragon
+  rect(p, 24, 2, 1, 3, ivory); rect(p, 27, 3, 1, 3, ivory);
+  // eye, mouth and long barbels
+  ellipse(p, 26, 9, 2.2, 2.2, ivory); ellipse(p, 26.7, 9.3, 1.2, 1.5, '#2a1608'); put(p, 26, 8, '#ffffff');
+  put(p, 31, 12, deep);
+  for (const [x, y] of [[32, 13], [32, 14], [31, 15], [30, 16], [30, 13], [29, 14], [29, 15], [28, 16]] as Point[]) put(p, x, y, red);
+  outline(p, ink);
+  return p;
+}
+export function buildKoi(stage: KoiStage, frame: number): Pix {
+  return stage === 'fry' ? buildKoiFry(frame) : stage === 'gold' ? buildKoiGold(frame) : buildKoiCarp(frame);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1221,6 +1313,7 @@ function buildWhaleSwimmer(frame: number): Pix {
 
 const fishBuilders: Record<CreatureKind, (frame: number) => Pix> = {
   clown: buildClown, tangblue: buildTangBlue, tangyellow: buildTangYellow, puffer: buildPuffer, angel: buildAngel,
+  koi: frame => buildKoi('carp', frame),
   dragon: buildDragon,
   'turtle-green': frame => buildTurtle(frame, false), 'turtle-amber': frame => buildTurtle(frame, true),
   'octo-coral': frame => buildOctopus(frame, 'coral'), 'octo-violet': frame => buildOctopus(frame, 'violet'), 'octo-jade': frame => buildOctopus(frame, 'jade'),
@@ -1230,14 +1323,16 @@ const fishBuilders: Record<CreatureKind, (frame: number) => Pix> = {
 const fishCache = new Map<string, Pix>();
 /** Every creature sheet has 3 frames: 0 up-stroke, 1 down-stroke, 2 neutral glide. */
 export const FISH_FRAMES = 3;
-export function creaturePix(kind: CreatureKind, frame: number): Pix {
+/** Sprite for a creature frame; the koi's `variant` picks its growth stage (carp when omitted). */
+export function creaturePix(kind: CreatureKind, frame: number, variant?: KoiStage): Pix {
   const f = ((Math.round(frame) % FISH_FRAMES) + FISH_FRAMES) % FISH_FRAMES;
-  const key = `${kind}:${f}`;
+  const stage = kind === 'koi' ? variant ?? 'carp' : null;
+  const key = stage ? `${kind}:${stage}:${f}` : `${kind}:${f}`;
   let hit = fishCache.get(key);
-  if (!hit) { hit = fishBuilders[kind](f); fishCache.set(key, hit); }
+  if (!hit) { hit = stage ? buildKoi(stage, f) : fishBuilders[kind](f); fishCache.set(key, hit); }
   return hit;
 }
-export function fishPix(kind: FishKind, frame: number): Pix { return creaturePix(kind, frame); }
+export function fishPix(kind: FishKind, frame: number, variant?: KoiStage): Pix { return creaturePix(kind, frame, variant); }
 const seahorseCache: Pix[] = [buildSeahorse(0), buildSeahorse(1)];
 export function seahorsePix(frame: number): Pix { return seahorseCache[frame & 1]!; }
 
@@ -1254,14 +1349,15 @@ function pixCanvas(key: string, make: () => Pix): HTMLCanvasElement {
   image.data.set(pix.data); cx.putImageData(image, 0, 0);
   canvasCache.set(key, c); return c;
 }
-function spriteCanvas(kind: CreatureKind | 'seahorse', frame: number): HTMLCanvasElement {
+function spriteCanvas(kind: CreatureKind | 'seahorse', frame: number, variant?: KoiStage): HTMLCanvasElement {
   const f = kind === 'seahorse' ? frame & 1 : ((Math.round(frame) % FISH_FRAMES) + FISH_FRAMES) % FISH_FRAMES;
-  return pixCanvas(`sprite:${kind}:${f}`, () => (kind === 'seahorse' ? seahorsePix(f) : creaturePix(kind, f)));
+  const stage = kind === 'koi' ? variant ?? 'carp' : null;
+  return pixCanvas(stage ? `sprite:${kind}:${stage}:${f}` : `sprite:${kind}:${f}`, () => (kind === 'seahorse' ? seahorsePix(f) : creaturePix(kind, f, variant)));
 }
 
 /** Draw one creature frame centred at logical (cx, cy). `facing` false mirrors it. */
-export function drawFish(ctx: CanvasRenderingContext2D, kind: CreatureKind, cx: number, cy: number, facing: boolean, frame: number): void {
-  const sprite = spriteCanvas(kind, frame);
+export function drawFish(ctx: CanvasRenderingContext2D, kind: CreatureKind, cx: number, cy: number, facing: boolean, frame: number, variant?: KoiStage): void {
+  const sprite = spriteCanvas(kind, frame, variant);
   const x = Math.round(cx - sprite.width / 2), y = Math.round(cy - sprite.height / 2);
   if (facing) ctx.drawImage(sprite, x, y);
   else { ctx.save(); ctx.translate(x + sprite.width, y); ctx.scale(-1, 1); ctx.drawImage(sprite, 0, 0); ctx.restore(); }
@@ -1591,6 +1687,74 @@ export function paintPillars(ctx: CanvasRenderingContext2D): void {
 
 /** One pillar as a standalone buffer (previews and tests). */
 export function pillarPix(def: PillarDef): Pix { return buildPillar(def); }
+
+/* ------------------------------------------------------------------ *
+ * Dragon Gate (龙门): a jade-and-gold paifang on a wisp of cloud, at the very top of the tank.
+ * ------------------------------------------------------------------ */
+/** Top-left corner of the gate sprite on the logical canvas; its columns stand at x 140–144 and 176–180. */
+export const GATE_SPRITE = { x: 134, y: 0 } as const;
+function buildGate(): Pix {
+  const p = makePix(52, 30);
+  const roof = '#2f6f6a', roofL = '#4a9a8e', roofD = '#1f4f4b', plaque = '#3a1f14', cloud = '#fff7e6', cloudD = '#cfdde8';
+  // roof: a tiled ridge whose eaves curl up at both ends
+  for (let x = 2; x <= 49; x++) {
+    const curl = x < 7 ? Math.ceil((7 - x) / 2) : x > 44 ? Math.ceil((x - 44) / 2) : 0;
+    const top = 3 - Math.min(2, curl);
+    rect(p, x, top, 1, 6 - top, roof);
+    put(p, x, top, roofL);
+    if (x % 3 === 1) put(p, x, top + 1, roofD);
+  }
+  rect(p, 2, 6, 48, 1, roofD);
+  // lintel: a gold band over jade over a dark gold edge
+  rect(p, 5, 7, 42, 1, BAND); rect(p, 5, 8, 42, 1, JADE_M); rect(p, 5, 9, 42, 1, BAND_D);
+  // plaque with two gold characters
+  rect(p, 21, 5, 10, 6, BAND); rect(p, 22, 6, 8, 4, plaque);
+  rect(p, 23, 7, 2, 2, BAND); rect(p, 27, 7, 2, 2, BAND);
+  // columns with gold bands, on small plinths
+  for (const x0 of [6, 42]) {
+    for (let k = 0; k < 5; k++) rect(p, x0 + k, 10, 1, 17, k === 0 ? JADE_HI : k === 4 ? JADE_D : k === 2 ? JADE_M : JADE);
+    for (const y of [14, 21]) { rect(p, x0 - 1, y, 7, 1, BAND); rect(p, x0 - 1, y + 1, 7, 1, BAND_D); }
+    rect(p, x0 - 1, 27, 7, 2, JADE_D); rect(p, x0 - 1, 27, 7, 1, JADE_M);
+  }
+  // the cloud it floats on
+  ellipse(p, 9, 28.4, 7, 1.5, cloud); ellipse(p, 43, 28.4, 7, 1.5, cloud);
+  ellipse(p, 26, 29, 9, 1, cloudD);
+  outline(p, JADE_INK);
+  return p;
+}
+let gateCache: Pix | null = null;
+/** The Dragon Gate as a standalone buffer (previews, tests and the asset pack). */
+export function gatePix(): Pix { return gateCache ??= buildGate(); }
+export interface GatePaintOptions {
+  /** 0..1 how far the gate has come down from above the tank (0 hides it). */
+  drop?: number;
+  /** 0..1 readiness glow: the plaque and the gold band light up once the koi may leap. */
+  lit?: number;
+}
+/** Paint the gate at the top of the tank. Call before the reef so it reads as the farthest layer. */
+export function paintDragonGate(ctx: CanvasRenderingContext2D, t: number, opts: GatePaintOptions = {}): void {
+  const drop = opts.drop ?? 1; if (drop <= 0) return;
+  const y = Math.round(GATE_SPRITE.y - (1 - Math.min(1, drop)) * 30);
+  drawSprite(ctx, pixCanvas('gate', gatePix), GATE_SPRITE.x, y);
+  if ((opts.lit ?? 0) <= 0) return;
+  // Two-step blink with no alpha: the plaque characters and the gold band swap between two golds.
+  const on = Math.floor(t * 2.4) % 2 === 0;
+  ctx.fillStyle = on ? '#fff4b8' : '#ffd15c';
+  ctx.fillRect(GATE_SPRITE.x + 23, y + 7, 2, 2); ctx.fillRect(GATE_SPRITE.x + 27, y + 7, 2, 2);
+  ctx.fillRect(GATE_SPRITE.x + 5, y + 7, 16, 1); ctx.fillRect(GATE_SPRITE.x + 31, y + 7, 16, 1);
+  if (on) for (const [dx, dy] of [[1, 2], [50, 2], [14, 11], [37, 12], [26, 13]] as Point[]) ctx.fillRect(GATE_SPRITE.x + dx, y + dy, 1, 1);
+}
+
+/* ------------------------------------------------------------------ *
+ * Pixel fireworks: one palette, stepped dimming instead of alpha.
+ * ------------------------------------------------------------------ */
+export const FIREWORK_COLORS = ['#ffd966', '#ff5a4a', '#7fe3c4', '#ff9ec4', '#ffffff'] as const;
+/** Colour of a firework particle: `color` picks the hue, `k` is the share of life left (1 → 0). */
+export function fireworkColor(color: number, k: number): string {
+  if (k > .82) return '#ffffff';
+  if (k < .28) return '#b5651d';
+  return FIREWORK_COLORS[((Math.round(color) % FIREWORK_COLORS.length) + FIREWORK_COLORS.length) % FIREWORK_COLORS.length]!;
+}
 
 /** Ambient state the scenery motion reacts to (all optional so old callers keep the calm daytime look). */
 export interface ReefMotionOptions {
