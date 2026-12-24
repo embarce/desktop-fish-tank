@@ -603,9 +603,11 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     expect(pond.drainEvents()).toEqual([{ kind: 'koi-stage', stage: 'carp' }]);
     expect(pond.koiInfo()).toEqual({ seconds: 960, stage: 'carp' });
     expect(pond.fish.find(f => f.koi)!.size).toBeCloseTo(creatureDesign('koi', 'carp').size);
-    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'young', seconds: 960 });
+    expect(pond.gateVisible()).toBe(false);
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'water' });
     pond.setKoiState(60 * 60, false);
     expect(pond.drainEvents()).toEqual([{ kind: 'koi-stage', stage: 'gold' }, { kind: 'koi-ready' }]);
+    expect(pond.gateVisible()).toBe(true);
     expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leap' });
     expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leaping' });
   });
@@ -613,14 +615,16 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     const pond = new Pond(); pond.reset();
     pond.setKoiState(60 * 60, false); pond.drainEvents();
     pond.tap(160, 16);
-    let ascended = false, landed = false, maxFireworks = 0;
+    let ascended = false, landed = false, gateHeld = false, maxFireworks = 0;
     for (let i = 0; i < 60 * 12 && !landed; i++) {
       pond.step(1 / 60, 'calm', false, false);
       if (pond.drainEvents().some(e => e.kind === 'ascended')) ascended = true;
+      if (ascended && pond.ceremony()) gateHeld = true;
       maxFireworks = Math.max(maxFireworks, pond.fireworks.length);
       if (ascended && !pond.fish.some(f => f.leap)) landed = true;
     }
     expect(ascended).toBe(true); expect(landed).toBe(true);
+    expect(gateHeld).toBe(true); expect(pond.gateVisible()).toBe(false);
     expect(pond.fish.filter(f => f.kind === 'koi')).toHaveLength(0);
     expect(pond.fish.filter(f => f.kind === 'dragon')).toHaveLength(1);
     expect(pond.residents().selection.species).toContain('dragon');
@@ -630,7 +634,8 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     // a second koi cannot leap while the dragon holds the one slot
     pond.setResidents({ mode: 'school', species: ['clown', 'koi', 'dragon'] });
     pond.setKoiState(60 * 60, true);
-    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'dragon' });
+    expect(pond.gateVisible()).toBe(false);
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'water' });
   });
   it('calls a leaping koi back before the gate and keeps its progress', () => {
     const pond = new Pond(); pond.reset();

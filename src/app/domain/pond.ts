@@ -353,8 +353,15 @@ export class Pond {
   }
   /** The koi in the tank, if any. */
   koiInfo(): KoiBody | null { return this.fish.find(fish => fish.koi)?.koi ?? null; }
+  /** The gate waits for a qualified koi only when the single dragon slot is still free. */
+  gateReady(): boolean {
+    const koi = this.koiInfo();
+    return !!koi && koiQualified(koi.seconds) && !this.fish.some(fish => fish.dragon);
+  }
   /** True while a koi is leaping or the new dragon is still diving back in (the gate stays up for the whole ceremony). */
   ceremony(): boolean { return this.fish.some(fish => fish.leap); }
+  /** The gate is shown only for a ready koi or while its leap/landing ceremony is in progress. */
+  gateVisible(): boolean { return this.gateReady() || this.ceremony(); }
   /** Whether a koi has ever ascended (the guardian dragon is selectable). */
   isUnlocked(): boolean { return this.unlocked; }
   /** Events since the last call: stage-ups, the koi becoming ready, a cancelled leap, an ascension. */
@@ -724,7 +731,7 @@ export class Pond {
     const pillar = pillarAt(x, y);
     if (pillar) return { name: pillar.label, latin: pillar.latin, blurb: pillar.blurb };
     const koi = this.koiInfo();
-    if (koi && gateAt(x, y)) return { name: GATE.label, latin: GATE.latin, blurb: GATE.blurb, koi, gate: true };
+    if (koi && this.gateVisible() && gateAt(x, y)) return { name: GATE.label, latin: GATE.latin, blurb: GATE.blurb, koi, gate: true };
     let best = this.fish[0]!; let distance = Infinity;
     for (const fish of this.fish) { const d = Math.hypot(fish.x - x, fish.y - y); if (d < distance) { distance = d; best = fish; } }
     const design = creatureDesign(best.kind, best.koi?.stage);
@@ -735,7 +742,7 @@ export class Pond {
   tap(x: number, y: number): TapOutcome {
     const spot = spotAt(x, y);
     if (spot) return this.tapSpot(spot);
-    if (gateAt(x, y)) return this.tapGate();
+    if (this.gateVisible() && gateAt(x, y)) return this.tapGate();
     const pillar = pillarAt(x, y);
     if (pillar) return this.tapPillar(pillar, y);
     this.ripples.push({ x, y, age: 0, size: 15 });

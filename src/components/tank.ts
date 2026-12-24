@@ -1,14 +1,15 @@
 import { Pond, type PondEvent, type TapOutcome } from '../app/domain/pond';
 import { SPOT_BY_ID } from '../app/domain/scenery';
-import { KOI_STAGE_LABELS, koiAgeText, koiCountdownText, koiQualified, koiStageUpText, koiYoungText, pickBlessing } from '../app/domain/ascension';
+import { KOI_STAGE_LABELS, koiAgeText, koiCountdownText, koiStageUpText, koiYoungText, pickBlessing } from '../app/domain/ascension';
 import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion, type CompanionState } from '../app/domain/companion';
 import { tide, viewScale } from '../app/domain/tide';
 import { fixed } from '../app/domain/tide';
-import { clampResidentSelection, residentSelectionKey, type ClipboardEntry, type Environment, type KoiState, type LayerState, type Mode, type ResidentSelection, type Settings, type ShelvedFile, type Snapshot } from '../app/domain/model';
+import { clampResidentSelection, residentSelectionKey, type ClipboardEntry, type ClipboardState, type Environment, type KoiState, type LayerState, type Mode, type ResidentSelection, type Settings, type ShelvedFile, type Snapshot } from '../app/domain/model';
 import { layerControl } from '../app/domain/ponder';
 import * as bridge from '../app/domain/bridge';
 import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
+import { clipTime, formatBytes } from '../app/domain/status';
 import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
 
@@ -22,13 +23,19 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const top = el('div', { class: 'tank-top' });
   const brandMark = el('span', { class: 'monogram', 'aria-hidden': 'true' }); brandMark.innerHTML = emblemSvg(32);
   const brand = el('div', { class: 'plate' }, [brandMark, el('span', {}, [el('span', { class: 'brand-kicker' }, ['LANTERN TIDE']), el('span', { class: 'brand-name' }, ['潮汐窗'])])]);
-  const dragHandle = el('div', { class: 'drag-grip', 'aria-hidden': 'true', title: '按住拖动鱼缸' });
-  dragHandle.innerHTML = '<i></i><i></i><i></i><i></i><i></i><i></i>';
+  const gripDots = el('span', { class: 'grip-dots', 'aria-hidden': 'true' });
+  gripDots.innerHTML = '<i></i><i></i><i></i><i></i><i></i><i></i>';
+  const dragHandle = el('div', { class: 'drag-grip', 'aria-hidden': 'true', title: '按住拖动鱼缸', 'data-tip': '按住拖动鱼缸' }, [gripDots, el('span', { class: 'control-label' }, ['拖动'])]);
+  const railLabel = el('span', { class: 'control-label', 'aria-hidden': 'true' }, ['收起']);
   const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' });
   railToggle.innerHTML = ICON('collapse');
-  const hideTopBar = el('button', { type: 'button', class: 'topbar-hide', 'aria-label': '隐藏右上角工具栏', 'data-tip': '隐藏右上角工具栏' });
+  railToggle.append(railLabel);
+  const hideTopBar = el('button', { type: 'button', class: 'topbar-hide', 'aria-label': '隐藏右上角工具栏', 'data-tip': '隐藏工具栏' });
   hideTopBar.innerHTML = ICON('hide');
-  const topControls = el('div', { class: 'top-controls' }, [railToggle, dragHandle, hideTopBar]);
+  hideTopBar.append(el('span', { class: 'control-label', 'aria-hidden': 'true' }, ['隐藏']));
+  const topControls = el('div', { class: 'top-controls', id: 'top-controls' }, [railToggle, dragHandle, hideTopBar]);
+  const topbarReveal = el('button', { type: 'button', class: 'topbar-reveal', 'aria-label': '点击显示右上角工具栏', 'aria-controls': 'top-controls', 'data-tip': '点击显示工具栏', title: '点击显示右上角工具栏' });
+  topbarReveal.innerHTML = ICON('show');
   const clockTime = el('time', { class: 'clock-time' });
   const clockDate = el('span', { class: 'clock-date' });
   const petRun = el('span', { class: 'pet-run' }), petDays = el('span', { class: 'pet-days' });
@@ -39,11 +46,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const hudBar = el('div', { class: 'hud-bar' }, [brand, clockPlate, topControls]);
   const stateLine = el('span', { class: 'state-read' });
   const stateStats = el('span', { class: 'state-stats' });
-  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), el('div', { class: 'state-copy' }, [stateLine, stateStats])]));
+  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), el('div', { class: 'state-copy' }, [stateLine, stateStats])]), topbarReveal);
   top.addEventListener('pointerdown', event => {
     const target = event.target as Node;
-    if (railToggle.contains(target) || hideTopBar.contains(target)) return;
-    if (event.target === top || topControls.contains(target) || brand.contains(target)) {
+    if (dragHandle.contains(target) || brand.contains(target)) {
       event.preventDefault();
       void bridge.beginTankDrag().catch(e => bridge.reportUiIssue('settings', e));
     }
@@ -70,24 +76,28 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
   const count = el('span', { class: 'drawer-count' });
-  const shelfNote = el('p', { class: 'shelf-note' });
-  // Clipboard preview rides at the top of the same drawer: copies land here
-  // without leaving the tank, alongside file references picked from the pasteboard.
-  const clipCount = el('span', { class: 'clip-count' });
+  // The compact drawer has two clear tabs: neither clipboard history nor the
+  // picked-file list has to fight the other for room in the 320×280 tray.
+  const clipCount = el('span', { class: 'drawer-tab-count' });
+  const fileCount = el('span', { class: 'drawer-tab-count' });
+  const clipTab = el('button', { type: 'button', class: 'drawer-tab', id: 'drawer-tab-clip', role: 'tab', 'aria-selected': 'false', 'aria-controls': 'drawer-panel-clip' }, [el('span', {}, ['剪贴板']), clipCount]);
+  const fileTab = el('button', { type: 'button', class: 'drawer-tab', id: 'drawer-tab-files', role: 'tab', 'aria-selected': 'true', 'aria-controls': 'drawer-panel-files' }, [el('span', {}, ['文件']), fileCount]);
+  const drawerTabs = el('div', { class: 'drawer-tabs', role: 'tablist', 'aria-label': '潮汐匣内容' }, [clipTab, fileTab]);
   const clipRows = el('ul', { class: 'clip-rows', 'aria-label': '匣内剪贴板' });
-  const clipboardToggle = el('button', { type: 'button', class: 'clip-toggle', 'aria-label': '展开剪贴板', 'aria-expanded': 'false', 'aria-controls': 'shelf-clipboard' });
-  const clipboardSection = el('section', { class: 'clip-section', id: 'shelf-clipboard', 'aria-label': '剪贴板预览' }, [
-    el('div', { class: 'clip-head' }, [el('span', { class: 'clip-title' }, ['剪贴板']), el('div', { class: 'clip-heading-end' }, [clipCount, clipboardToggle])]),
-    clipRows,
-  ]);
+  const clipMore = el('div', { class: 'clip-more', hidden: true });
+  const clipboardPanel = el('section', { class: 'drawer-panel clip-panel', id: 'drawer-panel-clip', role: 'tabpanel', 'aria-labelledby': 'drawer-tab-clip', hidden: true }, [clipRows, clipMore]);
   const rows = el('ul', { class: 'shelf-rows', 'aria-label': '匣内文件' });
+  const filePanel = el('section', { class: 'drawer-panel file-panel', id: 'drawer-panel-files', role: 'tabpanel', 'aria-labelledby': 'drawer-tab-files' }, [rows]);
   const shelfActions = el('div', { class: 'shelf-actions' });
   const pasteButton = el('button', { type: 'button', class: 'ink-btn' }, [el('span', {}, ['从剪贴板拾取'])]);
   const stageButton = el('button', { type: 'button', class: 'ink-btn solidify-btn' });
   const allCopy = el('button', { type: 'button', class: 'quiet-text-btn' }, ['复制清单']);
+  const clipSettingsButton = el('button', { type: 'button', class: 'quiet-text-btn clip-settings-btn' }, ['管理全部历史']);
+  const clipFoot = el('div', { class: 'clip-foot', hidden: true }, [el('span', { class: 'drawer-foot-note' }, ['仅保存在这台电脑']), clipSettingsButton]);
   const back = el('button', { type: 'button', class: 'drawer-back' }); back.innerHTML = ICON('back'); back.setAttribute('aria-label', '合上匣子 · 回到鱼缸'); back.title = '合上匣子（Esc）';
+  const drawerStatus = el('p', { class: 'drawer-status', role: 'status', 'aria-live': 'polite' });
   shelfActions.append(pasteButton, stageButton);
-  drawer.append(el('div', { class: 'drawer-head' }, [el('span', { class: 'drawer-symbol' }, ['潮', el('small', {}, ['COLLECT'])]), el('div', { class: 'drawer-heading' }, [el('div', { class: 'drawer-title-line' }, [shelfTitle, count]), el('span', { class: 'drawer-english' }, [el('b', {}, ['PORTER']), ' / 拾起的片刻'])])]), shelfNote, clipboardSection, rows, el('div', { class: 'drawer-foot' }, [shelfActions, allCopy]), back);
+  drawer.append(el('div', { class: 'drawer-head' }, [el('span', { class: 'drawer-symbol' }, ['潮', el('small', {}, ['COLLECT'])]), el('div', { class: 'drawer-heading' }, [el('div', { class: 'drawer-title-line' }, [shelfTitle, count]), el('span', { class: 'drawer-english' }, [el('b', {}, ['PORTER']), ' / 拾起的片刻'])])]), drawerTabs, el('div', { class: 'drawer-panels' }, [clipboardPanel, filePanel]), drawerStatus, el('div', { class: 'drawer-foot' }, [shelfActions, allCopy, clipFoot]), back);
   root.append(el('main', { class: 'tide-root', 'data-mode': 'float' }, [scene, drawer]));
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
@@ -102,12 +112,46 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let petScale = bridge.TANK_SCALE_DEFAULT;
   // Which residents swim here (single fish or a school, single/mixed species, optional guardian dragon); settings can change them live without reloading.
   let residents: ResidentSelection = clampResidentSelection(settings.tankResidents);
+  // Native macOS drag interception follows the actual DOM boxes. Buttons near
+  // the toolbar are never guessed from hard-coded window coordinates.
+  let dragRegionFrame = 0;
+  let lastDragRegions = '';
+  const dragRect = (node: HTMLElement): bridge.TankDragRegion | null => {
+    const rect = node.getBoundingClientRect();
+    const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
+    const right = Math.min(window.innerWidth, rect.right), bottom = Math.min(window.innerHeight, rect.bottom);
+    if (!Number.isFinite(rect.left) || right - x <= 0 || bottom - y <= 0) return null;
+    return { x, y, width: right - x, height: bottom - y };
+  };
+  const syncDragRegions = (): void => {
+    dragRegionFrame = 0;
+    const regions: bridge.TankDragRegion[] = [];
+    if (mode !== 'shelved') {
+      if (!topControls.inert) { const grip = dragRect(dragHandle); if (grip) regions.push(grip); }
+      if (shell.dataset['size'] === 'full') { const plate = dragRect(brand); if (plate) regions.push(plate); }
+    }
+    const key = JSON.stringify(regions);
+    if (key === lastDragRegions) return;
+    lastDragRegions = key;
+    void bridge.setTankDragRegions(regions).catch(e => bridge.reportUiIssue('settings', e));
+  };
+  const queueDragRegionSync = (): void => {
+    if (!dragRegionFrame) dragRegionFrame = requestAnimationFrame(syncDragRegions);
+  };
+  let dragObserver: ResizeObserver | undefined;
+  if (typeof ResizeObserver !== 'undefined') {
+    dragObserver = new ResizeObserver(queueDragRegionSync);
+    dragObserver.observe(dragHandle); dragObserver.observe(brand);
+  }
+  window.addEventListener('resize', queueDragRegionSync);
+  void document.fonts.ready.then(queueDragRegionSync);
   // The outer native window stays at the user's preset; the inner tray is clipped
   // to its 0.5× footprint. Do not emit a persisted tank-scale event for the tray.
   const applyScale = (): void => {
     const next = viewScale(mode, bridge.clampTankScale(petScale), bridge.SHELF_SCALE);
     shell.style.setProperty('--tank-scale', String(next));
     shell.dataset['size'] = mode === 'shelved' || next < 1 ? 'pet' : 'full';
+    queueDragRegionSync();
   };
   const syncScale = (_resize: boolean): void => applyScale();
   syncScale(false);
@@ -116,10 +160,13 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     railCollapsed = collapsed;
     shell.dataset['rail'] = collapsed ? 'collapsed' : 'open';
     railToggle.innerHTML = ICON(collapsed ? 'expand' : 'collapse');
+    railToggle.append(railLabel);
+    railLabel.textContent = collapsed ? '展开' : '收起';
     const label = collapsed ? '展开工具栏' : '收起工具栏';
+    const hint = collapsed ? '展开右侧照料栏' : '收起右侧照料栏';
     railToggle.setAttribute('aria-label', label);
-    railToggle.dataset['tip'] = label;
-    railToggle.title = label;
+    railToggle.dataset['tip'] = hint;
+    railToggle.title = hint;
     railToggle.setAttribute('aria-pressed', String(collapsed));
   };
   applyRail(settings.railCollapsed);
@@ -130,29 +177,42 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     void bridge.saveSettings(settings);
     notify(next ? '工具栏已收起，点右上角箭头展开。' : '工具栏已展开。');
   });
-  const applyTopBar = (hidden: boolean): void => { topBarHidden = hidden; shell.dataset['topbar'] = hidden ? 'hidden' : 'shown'; };
+  const setTopBarState = (state: 'hidden' | 'peek' | 'shown'): void => {
+    shell.dataset['topbar'] = state;
+    const available = state !== 'hidden';
+    topControls.inert = !available;
+    topControls.setAttribute('aria-hidden', String(!available));
+    queueDragRegionSync();
+  };
+  const applyTopBar = (hidden: boolean): void => { topBarHidden = hidden; setTopBarState(hidden ? 'hidden' : 'shown'); };
   /** Hidden toolbars come back while the pointer is in the top-right corner and leave again 1.2 s after it moves away. */
   const peekTopBar = (p: { x: number; y: number } | null): void => {
     if (!topBarHidden) return;
-    if (p && p.x >= 212 && p.y <= 56) { window.clearTimeout(peekTimer); shell.dataset['topbar'] = 'peek'; return; }
+    if (p && p.x >= 212 && p.y <= 56) { window.clearTimeout(peekTimer); setTopBarState('peek'); return; }
     if (shell.dataset['topbar'] !== 'peek') return;
-    window.clearTimeout(peekTimer); peekTimer = window.setTimeout(() => { shell.dataset['topbar'] = 'hidden'; }, 1200);
+    window.clearTimeout(peekTimer); peekTimer = window.setTimeout(() => { if (topBarHidden) setTopBarState('hidden'); }, 1200);
   };
+  // Touch and keyboard users can bring the toolbar back from the visible corner tab.
+  topbarReveal.addEventListener('click', () => {
+    if (!topBarHidden) return;
+    window.clearTimeout(peekTimer);
+    setTopBarState('peek');
+    if (document.activeElement === topbarReveal) railToggle.focus({ preventScroll: true });
+    peekTimer = window.setTimeout(() => { if (topBarHidden) setTopBarState('hidden'); }, 3200);
+  });
   hideTopBar.addEventListener('click', () => {
     applyTopBar(true);
     settings = { ...settings, topBarHidden: true };
     void bridge.saveSettings(settings);
-    notify('右上角工具栏已隐藏；把鼠标移到右上角，它会再出现。');
+    notify('右上角工具栏已隐藏；点右上角眼睛，或把鼠标移到附近即可再显示。');
   });
   let selected = new Set<number>();
   const pond = new Pond(); const audio = new PondAudio();
   // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
   let koi: KoiState = { seconds: 0, unlocked: false };
   let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
-  let sessionSeconds = 0, gateDrop = 0, ticks = 0, lastTick = performance.now();
+  let sessionSeconds = 0, gateDrop = 0, gateAnimClock = 0, ticks = 0, lastTick = performance.now();
   let topBarHidden = false, peekTimer = 0, bannerTimer = 0;
-  let gateWanted = false;
-  const hasGate = (): boolean => residents.species.includes('koi');
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
   let raf = 0; let lastFrame = 0; let nightMix = 0;
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -187,14 +247,23 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
-    // The Dragon Gate is the farthest layer: it comes down from above the tank while a koi is in the water.
-    // It stays up for the whole ceremony: while a koi is in the tank, and until the new dragon has landed.
-    const gate = hasGate() || pond.ceremony();
-    gateDrop = reduced() ? (gate ? 1 : 0) : gateDrop + ((gate ? 1 : 0) - gateDrop) * .14;
+    // The Dragon Gate is the farthest layer: it descends only when the koi is
+    // qualified and the dragon slot is free, then stays up through the landing.
+    const gate = pond.gateVisible();
+    const gateGoal = gate ? 1 : 0;
+    const gateDt = gateAnimClock > 0 ? Math.min(.1, Math.max(0, time - gateAnimClock)) : 0;
+    gateAnimClock = time;
+    if (reduced()) gateDrop = gateGoal;
+    else {
+      const duration = gate ? 1.5 : .75;
+      const step = gateDt / duration;
+      gateDrop = gateDrop < gateGoal ? Math.min(gateGoal, gateDrop + step) : Math.max(gateGoal, gateDrop - step);
+    }
+    const easedDrop = gate ? 1 - Math.pow(1 - gateDrop, 3) : gateDrop * gateDrop * (3 - 2 * gateDrop);
     // The clock only comes back once the gate has fully left the top of the tank.
-    const shown = gateDrop > .02 ? 'on' : 'off';
+    const shown = gateDrop > .001 ? 'on' : 'off';
     if (shell.dataset['gate'] !== shown) shell.dataset['gate'] = shown;
-    paintDragonGate(ctx, time, { drop: gateDrop, lit: gate && koiQualified(koi.seconds) ? 1 : 0 });
+    paintDragonGate(ctx, time, { drop: easedDrop, lit: gate ? 1 : 0 });
     // Draw order: static reef → the dragon's far side → pillars → residents tucked behind the
     // scenery (cave mouth / kelp) → swaying plants & clam → free-swimming residents, the
     // dragon's near side, food, ripples and bubbles.
@@ -227,8 +296,20 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     else if (!motionTick) { lastFrame = 0; motionTick = window.setInterval(() => draw(performance.now() / 1000), 500); }
   };
   let motionTick = 0; const startDraw = () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); raf = 0; lastFrame = 0; if (mode === 'float' && !document.hidden) raf = requestAnimationFrame(motion); };
+  let drawerNoticeTimer = 0;
+  const announceDrawer = (message: string): void => {
+    drawerStatus.textContent = message;
+    drawerStatus.classList.add('show');
+    window.clearTimeout(drawerNoticeTimer);
+    drawerNoticeTimer = window.setTimeout(() => drawerStatus.classList.remove('show'), 2600);
+  };
   // The ascension banner has the stage to itself: no tip bar on top of it.
-  const notify = (message: string) => { if (banner.classList.contains('show')) return; tip.textContent = message; tip.classList.add('show'); window.clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => tip.classList.remove('show'), 3900); };
+  const notify = (message: string) => {
+    if (mode === 'shelved') { announceDrawer(message); return; }
+    if (banner.classList.contains('show')) return;
+    tip.textContent = message; tip.classList.add('show');
+    window.clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => tip.classList.remove('show'), 3900);
+  };
   petStats.addEventListener('click', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   const nextFrame = () => { if (mode === 'float') startDraw(); };
   const renderStats = (): void => {
@@ -274,7 +355,6 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     const next = pond.residents().selection;
     residents = next; settings = { ...settings, tankResidents: next };
     shell.dataset['residents'] = next.mode; shell.dataset['species'] = next.species.join(',');
-    syncGate(false);
     selectedPondFish = null; weatherTag.textContent = '抬头看水';
     try { await bridge.koiUnlock(); await bridge.saveSettings(settings); }
     catch (e) { bridge.reportUiIssue('settings', e); }
@@ -283,20 +363,12 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   };
   const onPondEvent = (event: PondEvent): void => {
     if (event.kind === 'koi-stage') notify(koiStageUpText(event.stage));
-    else if (event.kind === 'koi-ready') notify('阿鲤养满 1 小时，可以跃龙门了。轻点鱼缸顶上的龙门。');
+    else if (event.kind === 'koi-ready') notify(GATE_READY_NOTICE);
     else if (event.kind === 'leap-cancelled') notify('阿鲤被叫了回来，跃龙门改天再试。');
     else void onAscended();
   };
   const drainPond = (): void => { for (const event of pond.drainEvents()) onPondEvent(event); };
-  /** The gate is only in the tank while a koi is; the clock moves under it (standard) or steps aside (pet). */
-  const syncGate = (announce: boolean): void => {
-    const on = hasGate(), was = gateWanted;
-    gateWanted = on;
-    if (!announce || on === was) return;
-    notify(on
-      ? (shell.dataset['size'] === 'pet' ? '龙门出现在鱼缸顶上了；桌宠模式下时钟先收起。' : '龙门出现在鱼缸顶上了，时钟让到了它下面。')
-      : '龙门收回去了，时钟回到原位。');
-  };
+  const GATE_READY_NOTICE = '阿鲤养满 1 小时，可以跃龙门了。轻点鱼缸顶上的龙门。';
   const gateCopy = (outcome: Extract<TapOutcome, { kind: 'gate' }>): string => outcome.action === 'young' ? koiYoungText(outcome.seconds ?? 0)
     : outcome.action === 'hiding' ? '阿鲤正躲着，缓一缓再跃。'
     : outcome.action === 'dragon' ? '阿曜已经在缸里了，龙位只有一个。'
@@ -305,17 +377,19 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const applyResidents = (selection: ResidentSelection, announce = true): void => {
     const next = clampResidentSelection(selection);
     const changed = residentSelectionKey(next) !== residentSelectionKey(residents);
+    const gateWasReady = pond.gateReady();
     residents = next;
     shell.dataset['residents'] = next.mode; shell.dataset['species'] = next.species.join(',');
-    syncGate(announce);
     if (!changed) return;
     pond.setResidents(next);
-    if (announce) notify(`缸里换成了${describeResidentSelection(next)}。`);
+    if (announce) notify(!gateWasReady && pond.gateReady() ? GATE_READY_NOTICE : `缸里换成了${describeResidentSelection(next)}。`);
     nextFrame();
   };
 
   const refreshShelf = () => {
     rows.replaceChildren(); count.textContent = `${shelf.length} / 24`;
+    fileCount.textContent = String(shelf.length);
+    fileTab.setAttribute('aria-label', `文件，共 ${shelf.length} 项`);
     selected = new Set([...selected].filter(id => shelf.some(file => file.id === id && !file.needsPermission)));
     if (!shelf.length) rows.append(el('li', { class: 'shelf-empty' }, [el('span', { class: 'empty-glyph' }, ['“']), el('p', {}, ['舀一勺水声，再放一枚图。']), el('span', {}, ['先在访达中 ⌘C 文件，再来拾取。', el('br'), '文件的原件与剪贴板都留在原处。'])]));
     for (const file of shelf) {
@@ -335,44 +409,86 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     allCopy.title = '只复制文件名称和大小，不复制文件内容。';
     shell.dataset['shelfCount'] = String(shelf.length);
   };
-  // Clipboard preview in the drawer: newest copies first, bounded to six so the
-  // file list keeps its room. Full text never crosses into the tank renderer.
-  const CLIP_PREVIEW_LIMIT = 6;
-  let clipboardExpanded = false;
-  const setClipboardExpanded = (open: boolean) => {
-    clipboardExpanded = open;
-    clipboardSection.classList.toggle('expanded', open);
-    clipboardToggle.setAttribute('aria-expanded', String(open));
-    clipboardToggle.setAttribute('aria-label', open ? '收起剪贴板' : '展开剪贴板');
-    clipboardToggle.textContent = open ? '收起' : '展开';
+  // Clipboard history in the drawer: one readable card per copy, newest first.
+  // Full text never crosses into the tank renderer; only the bounded preview does.
+  const CLIP_PREVIEW_LIMIT = 12;
+  let activeDrawerTab: 'files' | 'clipboard' = 'files';
+  let clipStateCache: ClipboardState | undefined;
+  const setDrawerTab = (next: 'files' | 'clipboard'): void => {
+    activeDrawerTab = next;
+    const clipActive = next === 'clipboard';
+    clipTab.setAttribute('aria-selected', String(clipActive)); clipTab.tabIndex = clipActive ? 0 : -1;
+    fileTab.setAttribute('aria-selected', String(!clipActive)); fileTab.tabIndex = clipActive ? -1 : 0;
+    clipboardPanel.hidden = !clipActive; filePanel.hidden = clipActive;
+    shelfActions.hidden = clipActive; allCopy.hidden = clipActive; clipFoot.hidden = !clipActive;
   };
-  setClipboardExpanded(false);
-  clipboardToggle.addEventListener('click', () => setClipboardExpanded(!clipboardExpanded));
-  const refreshClipboard = (entries: ClipboardEntry[], state?: { paused: boolean; watching: boolean }) => {
-    clipCount.textContent = state && !state.watching ? '仅此设备' : state?.paused ? `${entries.length} · 已暂停` : `${entries.length} 条`;
-    if (!clipboardExpanded) return;
+  clipTab.addEventListener('click', () => setDrawerTab('clipboard'));
+  fileTab.addEventListener('click', () => setDrawerTab('files'));
+  clipSettingsButton.addEventListener('click', () => void bridge.windowAction('openSettings').catch(e => notify(String(e))));
+  drawerTabs.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = activeDrawerTab === 'clipboard' ? 'files' : 'clipboard';
+    setDrawerTab(next);
+    (next === 'clipboard' ? clipTab : fileTab).focus();
+  });
+  setDrawerTab('files');
+  const refreshClipboard = (entries: ClipboardEntry[], state?: ClipboardState) => {
+    if (state) clipStateCache = state;
+    const status = clipStateCache;
+    const total = status?.count ?? entries.length;
+    const badge = status && !status.watching ? '本机' : status?.paused ? '暂停' : String(total);
+    clipCount.textContent = badge;
+    clipTab.setAttribute('aria-label', status?.paused ? `剪贴板，已暂停，共 ${total} 条` : `剪贴板，共 ${total} 条`);
     clipRows.replaceChildren();
-    if (!entries.length) {
-      clipRows.append(el('li', { class: 'clip-empty' }, ['还没有文字复制。复制一段文字，它会出现在这里。']));
+    const shown = entries.slice(0, CLIP_PREVIEW_LIMIT);
+    if (!shown.length) {
+      clipRows.append(el('li', { class: 'clip-empty' }, [status?.paused ? '剪贴板记录已暂停。已有文字仍会留在这里。' : '还没有文字复制。复制一段文字，它会出现在这里。']));
+      clipMore.hidden = true;
       return;
     }
-    for (const entry of entries.slice(0, CLIP_PREVIEW_LIMIT)) {
-      const copyAction = el('button', { type: 'button', class: 'clip-act', 'aria-label': `复制：${entry.preview.slice(0, 20)}`, title: '复制回系统剪贴板' }, ['复制']);
-      const deleteAction = el('button', { type: 'button', class: 'clip-act quiet', 'aria-label': `删除：${entry.preview.slice(0, 20)}`, title: '删除这条预览' }, ['删']);
-      copyAction.addEventListener('click', () => { copyAction.disabled = true; void bridge.copyClipboardEntry(entry.id).then(() => notify('已写回系统剪贴板。')).catch(e => notify(String(e))).finally(() => { copyAction.disabled = false; }); });
-      deleteAction.addEventListener('click', () => { deleteAction.disabled = true; void bridge.deleteClipboardEntry(entry.id).then(() => bridge.getClipboardHistory(CLIP_PREVIEW_LIMIT)).then(next => refreshClipboard(next)).catch(e => { notify(String(e)); deleteAction.disabled = false; }); });
+    for (const entry of shown) {
+      const label = entry.preview.replace(/\s+/g, ' ').trim().slice(0, 32) || '这段文字';
+      const copyAction = el('button', { type: 'button', class: 'clip-act', 'aria-label': `复制到剪贴板：${label}`, title: '复制回系统剪贴板' }, ['复制']);
+      const deleteAction = el('button', { type: 'button', class: 'clip-act quiet', 'aria-label': `删除剪贴板记录：${label}`, title: '删除这条记录' }, ['删除']);
+      copyAction.addEventListener('click', () => {
+        copyAction.disabled = true;
+        void bridge.copyClipboardEntry(entry.id)
+          .then(() => {
+            copyAction.textContent = '已复制';
+            notify('已写回系统剪贴板。');
+            window.setTimeout(() => { if (copyAction.isConnected) copyAction.textContent = '复制'; }, 1200);
+          })
+          .catch(e => notify(`没有写回剪贴板：${String(e)}`))
+          .finally(() => { copyAction.disabled = false; });
+      });
+      deleteAction.addEventListener('click', () => {
+        deleteAction.disabled = true;
+        void bridge.deleteClipboardEntry(entry.id)
+          .then(() => {
+            notify('已删除这条剪贴板记录。');
+            const nextState = clipStateCache ? { ...clipStateCache, count: Math.max(0, clipStateCache.count - 1) } : undefined;
+            return bridge.getClipboardHistory(CLIP_PREVIEW_LIMIT).then(next => refreshClipboard(next, nextState));
+          })
+          .catch(e => { notify(`删除失败：${String(e)}`); deleteAction.disabled = false; });
+      });
       clipRows.append(el('li', { class: 'clip-row' }, [
-        el('div', { class: 'clip-copy' }, [el('p', { title: entry.preview }, [entry.preview]), el('span', {}, [`${fixed(entry.byteLen)} · ${new Date(entry.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`])]),
-        copyAction, deleteAction,
+        el('div', { class: 'clip-copy' }, [
+          el('p', { title: entry.preview }, [entry.preview]),
+          el('span', {}, [`${formatBytes(entry.byteLen)} · ${clipTime(entry.createdAt)}`]),
+        ]),
+        el('div', { class: 'clip-actions' }, [copyAction, deleteAction]),
       ]));
     }
-    if (entries.length > CLIP_PREVIEW_LIMIT) clipRows.append(el('li', { class: 'clip-more' }, [`还有 ${entries.length - CLIP_PREVIEW_LIMIT} 条在设置页的剪贴板历史里。`]));
+    const remaining = Math.max(0, total - shown.length);
+    clipMore.hidden = remaining === 0;
+    if (remaining > 0) {
+      clipMore.replaceChildren(el('span', {}, [`还有 ${remaining} 条历史，可在设置里查看`]));
+    }
   };
-  let clipStateCache: { paused: boolean; watching: boolean } | undefined;
   const loadClipboard = async (): Promise<void> => {
     try {
       const [state, entries] = await Promise.all([bridge.getClipboardState(), bridge.getClipboardHistory(CLIP_PREVIEW_LIMIT)]);
-      clipStateCache = state;
       refreshClipboard(entries, state);
     } catch { /* clipboard panel is a convenience; failure must not break the shelf */ }
   };
@@ -387,6 +503,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const setMode = (next: Mode) => {
     if (mode === 'float' && next !== 'float') { pond.cancelLeap(); flushProgress(); }
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
+    if (mode === 'float') { window.clearTimeout(drawerNoticeTimer); drawerStatus.classList.remove('show'); }
     syncScale(true);
     void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
     if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); lastFrame = 0; }
@@ -456,11 +573,12 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     const r = canvas.getBoundingClientRect();
     return { x: (event.clientX - r.left) / r.width * LOGICAL_W, y: (event.clientY - r.top) / r.height * LOGICAL_H };
   };
-  const inScene = (p: { x: number; y: number }) => p.x >= 8 && p.x <= 312 && (p.y >= 57 || (p.y >= 0 && hasGate())) && p.y <= 270;
+  const inScene = (p: { x: number; y: number }) => p.x >= 8 && p.x <= 312 && (p.y >= 57 || (p.y >= 0 && pond.gateVisible())) && p.y <= 270;
   scene.addEventListener('pointermove', event => {
     if (mode !== 'float') return;
     const p = toLogical(event);
-    peekTopBar(p);
+    const onReveal = (event.target as Element | null)?.closest?.('.topbar-reveal') !== null;
+    if (!(topBarHidden && onReveal)) peekTopBar(p);
     if (!inScene(p) || pond.pellets.length) { weatherTag.textContent = '抬头看水'; weatherTag.setAttribute('aria-label', '抬头看水'); selectedPondFish = null; return; }
     selectedPondFish = pond.focusNearest(p.x, p.y);
     const info = selectedPondFish.koi;
@@ -474,7 +592,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   scene.addEventListener('pointerdown', event => {
     if (event.target !== canvas) return;
     const p = toLogical(event);
-    if (p.x < 8 || p.x > 312 || p.y > 264 || (p.y < 57 && !hasGate())) return;
+    if (p.x < 8 || p.x > 312 || p.y > 264 || (p.y < 57 && !pond.gateVisible())) return;
     const outcome = pond.tap(p.x, p.y);
     if (outcome.kind === 'gate') {
       if (outcome.action === 'leap' && reduced()) pond.finishLeapNow();
@@ -508,7 +626,13 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
   // A copy lands in the drawer live; the tank stays in whatever view it was in.
-  unlisten.push(await bridge.onClipboardHistory(rows => { refreshClipboard(rows, clipStateCache); if (rows.length) notify(mode === 'shelved' ? '文字已复制，匣顶已更新。' : '文字已复制，打开潮汐匣查看。'); }));
+  unlisten.push(await bridge.onClipboardHistory(rows => {
+    const previous = clipStateCache?.count ?? 0;
+    clipStateCache = { paused: clipStateCache?.paused ?? false, watching: clipStateCache?.watching ?? true, count: Math.max(rows.length, previous) };
+    setDrawerTab('clipboard');
+    refreshClipboard(rows, clipStateCache);
+    if (rows.length) notify(mode === 'shelved' ? '新文字已加入剪贴板。' : '文字已复制，打开潮汐匣查看。');
+  }));
   unlisten.push(await bridge.onTankScale(scale => {
     petScale = bridge.clampTankScale(scale); syncScale(false);
   }));
@@ -524,7 +648,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1 }; updateHeader(); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } nextFrame(); });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { flushProgress(); cancelAnimationFrame(raf); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); for (const stop of unlisten) void stop(); }, { once: true });
+  window.addEventListener('beforeunload', () => { flushProgress(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
     snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
     koi = await bridge.koiState(); companion = rollCompanionDay(await bridge.companionState(), localDay(new Date()));
@@ -535,11 +659,11 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   applyRail(settings.railCollapsed);
   applyTopBar(settings.topBarHidden);
   applyResidents(settings.tankResidents, false);
+  pond.drainEvents();
   renderStats();
-  if (hasGate() && koiQualified(koi.seconds)) notify('阿鲤养满 1 小时，可以跃龙门了。轻点鱼缸顶上的龙门。');
+  if (pond.gateReady()) notify(GATE_READY_NOTICE);
   // The native window is already sized and placed by configure(); startup only
   // syncs CSS here so a reload never moves a manually positioned tank.
-  setClipboardExpanded(false);
   syncScale(false);
   updateHeader(); nextFrame(); void bridge.sampleNow().catch(e => notify(String(e)));
   const currentLayerCheck = ++layerOperation;
@@ -582,20 +706,30 @@ const tankCSS = `
 .tide-root[data-size='pet'][data-gate='on'] .clock-face { display: none; }
 .tide-root[data-size='pet'][data-gate='on'] .pet-stats { margin-top: 0; padding-top: 0; border-top: 0; }
 .led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
-.top-controls { grid-column: 3; justify-self: end; display: flex; align-items: stretch; gap: 0; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; }
-.rail-toggle { pointer-events: auto; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-right: 2px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, box-shadow .1s; }
-.rail-toggle .icon { width: 16px; height: 16px; display: block; }
-.rail-toggle:hover { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
-.rail-toggle:active { background: rgba(242, 202, 132, .2); box-shadow: inset 0 0 0 2px #f2ca8455; }
+.top-controls { position: relative; z-index: 5; grid-column: 3; justify-self: end; display: flex; align-items: stretch; gap: 0; background: rgba(6, 25, 31, .94); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; transition: opacity .12s steps(2), translate .12s steps(2); }
+.top-controls button, .drag-grip { position: relative; pointer-events: auto; height: 40px; padding: 0 10px; display: flex; align-items: center; justify-content: center; gap: 6px; background: transparent; color: #f1e3c2; border: 0; border-radius: 0; transition: background .1s, color .1s, box-shadow .1s; }
+.top-controls .icon { width: 16px; height: 16px; display: block; flex-shrink: 0; }
+.control-label { display: block; font: 600 11px/1 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: .5px; white-space: nowrap; }
+.rail-toggle { min-width: 66px; border-right: 2px solid #4b919a66 !important; cursor: pointer; }
+.topbar-hide { min-width: 60px; border-left: 2px solid #4b919a66 !important; cursor: pointer; }
+.rail-toggle:hover, .topbar-hide:hover, .drag-grip:hover { background: rgba(42, 103, 112, .7); color: var(--gold-200, #ffe6ab); }
+.rail-toggle:active, .topbar-hide:active { background: rgba(242, 202, 132, .22); box-shadow: inset 0 0 0 2px #f2ca845c; }
 .tide-root[data-rail='collapsed'] .rail-toggle { color: var(--gold-200, #ffe6ab); background: #e9bb642e; box-shadow: inset 0 0 0 2px #f1cd8066; }
-.drag-grip { position: relative; display: grid; grid-template-columns: repeat(3, 3px); grid-template-rows: repeat(2, 3px); place-content: center; gap: 3px; width: 40px; height: 40px; padding: 0; border-radius: 0; background: transparent; border: 0; pointer-events: auto; cursor: grab; transition: background .1s; }
-.drag-grip i { width: 3px; height: 3px; display: block; background: var(--gold-300, #f2ca84); opacity: .95; }
-.drag-grip:hover { background: rgba(42, 103, 112, .62); }
-.drag-grip:active { background: rgba(242, 202, 132, .16); cursor: grabbing; }
-.topbar-hide { pointer-events: auto; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: transparent; border: 0; border-left: 2px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; }
-.topbar-hide .icon { width: 16px; height: 16px; display: block; }
-.topbar-hide:hover { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
-.tide-root[data-topbar='hidden'] .top-controls { opacity: 0; pointer-events: none; }
+.drag-grip { min-width: 56px; cursor: grab; }
+.grip-dots { display: grid; grid-template-columns: repeat(3, 3px); grid-template-rows: repeat(2, 3px); gap: 3px; }
+.grip-dots i { width: 3px; height: 3px; display: block; background: var(--gold-300, #f2ca84); opacity: .95; }
+.drag-grip:active { background: rgba(242, 202, 132, .18); cursor: grabbing; }
+.topbar-reveal { position: absolute; right: 14px; top: 14px; z-index: 6; width: 32px; height: 32px; padding: 0; display: none; place-items: center; background: rgba(6, 25, 31, .88); color: var(--gold-200, #ffe6ab); border: 2px solid #4b919a; border-radius: 0; box-shadow: 2px 2px 0 rgba(2, 13, 17, .55); pointer-events: auto; cursor: pointer; }
+.topbar-reveal .icon { width: 16px; height: 16px; display: block; }
+.topbar-reveal:hover { background: rgba(42, 103, 112, .82); border-color: var(--gold-300, #f2ca84); }
+.topbar-reveal:active { translate: 1px 1px; box-shadow: 1px 1px 0 rgba(2, 13, 17, .55); }
+.tide-root[data-topbar='hidden'] .topbar-reveal { display: grid; }
+.tide-root[data-topbar='hidden'] .top-controls { opacity: 0; translate: 0 calc(-4px / var(--tank-scale)); pointer-events: none; }
+.tide-root[data-topbar='hidden'] .top-controls [data-tip]::after { opacity: 0 !important; }
+.tide-root[data-topbar='shown'] .top-controls, .tide-root[data-topbar='peek'] .top-controls { opacity: 1; translate: 0 0; }
+.top-controls [data-tip]::after, .topbar-reveal[data-tip]::after { content: attr(data-tip); position: absolute; left: 50%; top: calc(100% + 8px / var(--tank-scale)); translate: -50% 0; z-index: 12; padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); color: var(--cream-100, #f7efd9); background: rgba(4, 22, 27, .98); border: calc(1px / var(--tank-scale)) solid #5b9da5; box-shadow: calc(2px / var(--tank-scale)) calc(2px / var(--tank-scale)) 0 rgba(2, 13, 17, .6); font: 600 calc(10px / var(--tank-scale))/1.25 "Noto Serif SC Variable", serif; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s steps(2); }
+.top-controls [data-tip]:hover::after, .top-controls [data-tip]:focus-visible::after, .topbar-reveal[data-tip]:hover::after, .topbar-reveal[data-tip]:focus-visible::after { opacity: 1; }
+.top-controls button:focus-visible, .topbar-reveal:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200, #ffe6ab); outline-offset: calc(-4px / var(--tank-scale)); }
 .gate-banner { position: absolute; left: 50%; top: 124px; translate: -50% 0; z-index: 8; display: none; flex-direction: column; align-items: center; gap: 4px; padding: 8px 16px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); text-align: center; cursor: pointer; }
 .gate-banner.show { display: flex; }
 .banner-title { font: 600 20px/1.2 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: 4px; color: var(--gold-200, #ffe6ab); }
@@ -624,80 +758,81 @@ const tankCSS = `
 .tank-tip { position: absolute; left: 50%; top: 112px; translate: -50% 0; font-size: 11px; line-height: 1.55; max-width: 330px; padding: 6px 12px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); }
 .tank-tip.show { opacity: 1; }
 
-/* ---- Tide shelf drawer ---- */
-.shelf-drawer { display: none; position: absolute; inset: 14px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px 16px; flex-direction: column; overflow: hidden; }
+/* ---- Tide shelf drawer: counter-scaled so 320×280 still gets 1:1 readable UI ---- */
+.shelf-drawer { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px; flex-direction: column; overflow: hidden; }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
-.tide-root[data-size='pet'] .shelf-rows { flex: 1 1 0; min-height: 0; }
-.tide-root[data-size='pet'] .shelf-row { min-height: 34px; padding: 4px 6px; gap: 5px; }
-.tide-root[data-size='pet'] .file-text strong { font-size: 11px; }
-.tide-root[data-size='pet'] .file-text span { font-size: 8px; }
-.tide-root[data-size='pet'] .file-glyph { width: 16px; height: 16px; }
-.tide-root[data-size='pet'] .shelf-actions { gap: 6px; }
-.tide-root[data-size='pet'] .ink-btn { padding: 5px 8px; font-size: 10px; }
-.tide-root[data-size='pet'] .quiet-text-btn { font-size: 10px; }
-.drawer-head { display: flex; align-items: center; gap: 10px; padding-right: 44px; flex-shrink: 0; }
-.drawer-symbol { display: grid; place-items: center; align-content: center; width: 36px; height: 38px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 3px 3px 0 var(--sea-950, #04161b); font: 600 18px/1.1 "Noto Serif SC Variable", serif; }
+.drawer-head { display: flex; align-items: center; gap: 9px; min-height: 32px; margin-bottom: 6px; padding-right: 42px; flex-shrink: 0; }
+.drawer-symbol { display: grid; place-items: center; align-content: center; width: 30px; height: 32px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 2px 2px 0 var(--sea-950, #04161b); font: 600 16px/1.05 "Noto Serif SC Variable", serif; }
 .drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
 .drawer-title-line { display: flex; align-items: center; gap: 11px; }
-.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 18px; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 3px; }
-.drawer-count { font: 400 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; color: var(--gold-300, #f2ca84); padding: 4px 7px; border: 1px solid #f2ca8455; background: #f2ca8412; border-radius: 0; letter-spacing: 1px; }
-.drawer-english { display: block; font: 10px/1.4 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); margin-top: 5px; letter-spacing: .5px; }
+.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 16px; line-height: 1.15; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 2px; }
+.drawer-count { font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; color: var(--gold-300, #f2ca84); padding: 3px 6px; border: 1px solid #f2ca8455; background: #f2ca8412; border-radius: 0; letter-spacing: .7px; }
+.drawer-english { display: none; }
 .drawer-english b { font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.5px; color: var(--mint-300, #93e6cd); margin-right: 3px; }
 .drawer-back { position: absolute; right: 10px; top: 10px; background: #0f2c35 !important; border: 2px solid #3d7f88aa !important; border-radius: 0; width: 32px; height: 32px; display: grid; place-items: center; padding: 6px; color: var(--gold-300, #f2ca84); box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
 .drawer-back:hover { background: var(--gold-300, #f2ca84) !important; border-color: var(--gold-200, #ffe6ab) !important; color: var(--sea-900, #0a2128); }
 .drawer-back .icon { width: 16px; height: 16px; display: block; }
-.shelf-note { margin: 8px 0; font: 11px/1.7 "Noto Serif SC Variable", serif; letter-spacing: .3px; color: var(--mist-300, #a9c8be); padding: 7px 10px; background: #04161b59; border: 1px solid #f2ca8433; }
-/* ---- Clipboard preview inside the drawer ---- */
-.clip-section { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; flex-shrink: 0; }
-.clip-heading-end { display: flex; align-items: center; gap: 8px; }
-.clip-toggle { background: #0a2128; border: 1px solid #3d7f88 !important; color: var(--gold-200, #ffe6ab); padding: 3px 6px; font: 10px/1.4 "Noto Serif SC Variable", serif; cursor: pointer; }
-.clip-toggle[aria-expanded='true'] { border-color: var(--gold-300, #f2ca84) !important; }
-.clip-section:not(.expanded) .clip-rows { display: none; }
-.clip-section.expanded .clip-rows { max-height: 112px; flex-shrink: 1; }
-.clip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.clip-title { font: 600 12px/1.5 "Noto Serif SC Variable", serif; letter-spacing: 1px; color: var(--gold-200, #ffe6ab); }
-.clip-count { font: 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; color: var(--mist-400, #7fa39a); }
-.clip-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 132px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
-.clip-row { display: flex; align-items: center; gap: 6px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 6px 8px; min-height: 40px; }
+.drawer-tabs { display: flex; gap: 6px; margin-bottom: 6px; flex-shrink: 0; }
+.drawer-tab { flex: 1; height: 28px; padding: 0 8px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--mist-300, #a9c8be); background: #071d23; border: 2px solid var(--sea-700, #1d4c57) !important; border-radius: 0; box-shadow: 2px 2px 0 #04161b; font: 600 11px/1 "Noto Serif SC Variable", serif; letter-spacing: .5px; cursor: pointer; }
+.drawer-tab:hover { color: var(--gold-200, #ffe6ab); border-color: var(--sea-500, #3f8a93) !important; }
+.drawer-tab[aria-selected='true'] { color: var(--gold-200, #ffe6ab); background: #f2ca8418; border-color: var(--gold-300, #f2ca84) !important; box-shadow: inset 0 -2px 0 var(--gold-300, #f2ca84), 2px 2px 0 #04161b; }
+.drawer-tab-count { min-width: 18px; padding: 2px 4px; color: var(--mist-300, #a9c8be); background: #04161b; border: 1px solid #3d7f88; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .3px; }
+.drawer-tab[aria-selected='true'] .drawer-tab-count { color: var(--sea-900, #0a2128); background: var(--gold-300, #f2ca84); border-color: var(--gold-200, #ffe6ab); }
+.drawer-panels { position: relative; flex: 1; min-height: 0; }
+.drawer-panel { height: 100%; min-height: 0; }
+.drawer-panel[hidden] { display: none; }
+.file-panel, .clip-panel { display: flex; flex-direction: column; }
+.clip-panel { gap: 4px; }
+.clip-rows { list-style: none; margin: 0; padding: 0 2px 0 0; display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
+.clip-row { display: flex; align-items: flex-start; flex-shrink: 0; gap: 6px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 5px 7px; }
 .clip-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
-.clip-copy { flex: 1; min-width: 0; overflow: hidden; }
-.clip-copy p { margin: 0; font: 11px/1.45 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.clip-copy span { display: block; margin-top: 2px; font: 9px/1.2 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); letter-spacing: .3px; }
-.clip-act { flex-shrink: 0; border: 2px solid var(--sea-600, #2c6b76); background: var(--sea-900, #0a2128); color: var(--gold-300, #f2ca84); padding: 4px 7px; font: 10px/1 "Noto Serif SC Variable", serif; cursor: pointer; }
+.clip-copy { flex: 1; min-width: 0; }
+.clip-copy p { margin: 0; font: 11.5px/1.35 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clip-copy span { display: block; margin-top: 2px; font: 9px/1.15 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); letter-spacing: .3px; }
+.clip-actions { display: flex; align-items: center; flex-shrink: 0; gap: 3px; }
+.clip-act { flex-shrink: 0; min-height: 28px; border: 2px solid var(--sea-600, #2c6b76); background: var(--sea-900, #0a2128); color: var(--gold-300, #f2ca84); padding: 5px 7px; font: 10px/1 "Noto Serif SC Variable", serif; cursor: pointer; }
 .clip-act:hover:not(:disabled) { background: var(--sea-800, #143842); border-color: var(--gold-300, #f2ca84); }
+.clip-act:active:not(:disabled) { translate: 1px 1px; }
 .clip-act.quiet { border-color: transparent; background: transparent; color: var(--mist-400, #7fa39a); }
 .clip-act.quiet:hover:not(:disabled) { color: var(--coral-400, #f07a86); background: #f07a861a; }
 .clip-act:disabled { opacity: .45; cursor: progress; }
-.clip-empty { padding: 8px 2px; font: 10px/1.7 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
-.clip-more { padding: 2px 2px 0; font: 9px/1.5 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
-.shelf-rows { display: flex; flex-direction: column; gap: 6px; list-style: none; padding: 0; margin: 0 0 12px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; flex: 1; min-height: 80px; }
-.shelf-row { display: flex; align-items: center; gap: 10px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 9px 11px; border-radius: 0; min-height: 51px; }
+.clip-empty { padding: 18px 8px; font: 11px/1.7 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); text-align: center; }
+.clip-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; padding: 3px 2px 0; font: 9.5px/1.4 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
+.clip-more[hidden] { display: none; }
+.shelf-rows { display: flex; flex-direction: column; gap: 6px; list-style: none; padding: 0 2px 0 0; margin: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; flex: 1; min-height: 0; }
+.shelf-row { display: flex; align-items: center; gap: 5px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 3px 6px; border-radius: 0; min-height: 32px; }
 .shelf-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
 .shelf-row input[type='checkbox'] { appearance: none; width: 16px; height: 16px; margin: 0 2px 0 0; border: 2px solid var(--sea-500, #3f8a93); border-radius: 0; flex-shrink: 0; display: grid; place-items: center; background: var(--sea-950, #04161b); }
 .shelf-row input[type='checkbox']:checked { background: var(--gold-300, #f2ca84); border-color: var(--gold-200, #ffe6ab); }
 .shelf-row input[type='checkbox']:disabled { opacity: .5; }
 .shelf-row input[type='checkbox']:checked::before { content: ''; width: 10px; height: 10px; background: var(--sea-950, #04161b); clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%); }
-.file-glyph { color: var(--gold-300, #f2ca84); width: 22px; height: 22px; flex-shrink: 0; display: grid; place-items: center; }
-.file-glyph .icon { width: 16px; height: 16px; display: block; }
-.file-text { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 3px; }
-.file-text strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 550; color: var(--cream-100, #f7efd9); font-size: 12px; }
-.file-text > span { font-size: 9.5px; color: var(--mist-400, #7fa39a); letter-spacing: .4px; }
-.copy-file, .remove-file { width: 28px; height: 28px; display: grid; place-items: center; padding: 6px !important; border-radius: 0; color: var(--mist-300, #a9c8be); background: transparent !important; }
-.copy-file .icon, .remove-file .icon { width: 16px; height: 16px; display: block; }
+.file-glyph { color: var(--gold-300, #f2ca84); width: 16px; height: 16px; flex-shrink: 0; display: grid; place-items: center; }
+.file-glyph .icon { width: 14px; height: 14px; display: block; }
+.file-text { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
+.file-text strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 550; color: var(--cream-100, #f7efd9); font-size: 11px; line-height: 1.15; }
+.file-text > span { font-size: 8px; line-height: 1.15; color: var(--mist-400, #7fa39a); letter-spacing: .2px; }
+.copy-file, .remove-file { width: 24px; height: 24px; display: grid; place-items: center; padding: 4px !important; border-radius: 0; color: var(--mist-300, #a9c8be); background: transparent !important; }
+.copy-file .icon, .remove-file .icon { width: 14px; height: 14px; display: block; }
 .copy-file:hover, .remove-file:hover { color: var(--gold-200, #ffe6ab); background: #f2ca841f !important; box-shadow: inset 0 0 0 2px #f2ca8466; }
-.shelf-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; row-gap: 8px; height: 100%; min-height: 160px; text-align: center; color: #8fb1a8; }
-.shelf-empty .empty-glyph { width: 44px; height: 44px; display: grid; place-items: center; border: 2px dashed var(--sea-500, #3f8a93); background: var(--sea-950, #04161b); border-radius: 0; font: 26px/1 "Noto Serif SC Variable", serif; color: var(--gold-300, #f2ca84); }
-.shelf-empty p { margin: 0; font: 18px "Noto Serif SC Variable", serif; color: var(--cream-200, #e4d9be); letter-spacing: 1px; }
-.shelf-empty > span:last-child { font-size: 10px; line-height: 1.85; letter-spacing: .15px; }
-.drawer-foot { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
-.shelf-actions { display: flex; gap: 8px; align-items: center; }
-.ink-btn { background: transparent !important; color: var(--gold-300, #f2ca84); border: 2px solid #3d7f88 !important; padding: 8px 12px; border-radius: 0; font: 11px "Noto Serif SC Variable", serif; letter-spacing: .6px; box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
+.shelf-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; row-gap: 6px; min-height: 100%; text-align: center; color: #8fb1a8; }
+.shelf-empty .empty-glyph { width: 36px; height: 36px; display: grid; place-items: center; border: 2px dashed var(--sea-500, #3f8a93); background: var(--sea-950, #04161b); border-radius: 0; font: 22px/1 "Noto Serif SC Variable", serif; color: var(--gold-300, #f2ca84); }
+.shelf-empty p { margin: 0; font: 15px "Noto Serif SC Variable", serif; color: var(--cream-200, #e4d9be); letter-spacing: 1px; }
+.shelf-empty > span:last-child { font-size: 9.5px; line-height: 1.7; letter-spacing: .15px; }
+.drawer-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-shrink: 0; }
+.shelf-actions[hidden], .quiet-text-btn[hidden], .clip-foot[hidden] { display: none; }
+.clip-foot { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 8px; }
+.drawer-foot-note { font: 9.5px/1.3 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); letter-spacing: .2px; }
+.clip-settings-btn { margin-left: 0; }
+.drawer-status { position: absolute; left: 14px; right: 14px; bottom: 44px; z-index: 4; margin: 0; padding: 6px 9px; color: var(--cream-100, #f7efd9); background: rgba(4, 22, 27, .98); border: 2px solid var(--gold-300, #f2ca84); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 600 10.5px/1.35 "Noto Serif SC Variable", serif; text-align: center; opacity: 0; translate: 0 4px; pointer-events: none; transition: opacity .12s steps(2), translate .12s steps(2); }
+.drawer-status.show { opacity: 1; translate: 0 0; }
+.shelf-actions { display: flex; gap: 6px; align-items: center; }
+.ink-btn { background: transparent !important; color: var(--gold-300, #f2ca84); border: 2px solid #3d7f88 !important; padding: 6px 9px; border-radius: 0; font: 10.5px "Noto Serif SC Variable", serif; letter-spacing: .4px; box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
 .ink-btn:hover { background: #f2ca841a !important; border-color: var(--gold-300, #f2ca84) !important; }
 .ink-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950, #04161b); }
-.ink-btn.solidify-btn { background: var(--gold-300, #f2ca84) !important; color: var(--sea-900, #0a2128); border-color: var(--gold-200, #ffe6ab) !important; padding: 8px 14px; display: flex; gap: 8px; align-items: center; box-shadow: 2px 2px 0 var(--gold-700, #7d5a27); }
+.ink-btn.solidify-btn { background: var(--gold-300, #f2ca84) !important; color: var(--sea-900, #0a2128); border-color: var(--gold-200, #ffe6ab) !important; padding: 6px 10px; display: flex; gap: 6px; align-items: center; box-shadow: 2px 2px 0 var(--gold-700, #7d5a27); }
 .ink-btn.solidify-btn:hover { background: var(--gold-200, #ffe6ab) !important; }
 .ink-btn.solidify-btn small { font-size: 9px; opacity: .62; }
-.quiet-text-btn { background: none; border: none; color: var(--mist-400, #7fa39a); font-size: 10px; padding: 8px 1px; border-bottom: 2px solid #3d7f8866; margin-left: auto; }
+.quiet-text-btn { background: none; border: none; color: var(--mist-400, #7fa39a); font-size: 9.5px; padding: 6px 1px; border-bottom: 2px solid #3d7f8866; margin-left: auto; white-space: nowrap; }
 .quiet-text-btn:hover { color: var(--gold-200, #ffe6ab); }
 
 /* ---- Pet mode: 0.5× keeps the same pixel grid, hiding decorative badges ---- */
@@ -713,15 +848,19 @@ const tankCSS = `
 .tide-root[data-size='pet'] .weather-tag::before { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(-2px / var(--tank-scale)) 0 0 #f2ca8480; }
 .tide-root[data-size='pet']:hover .weather-tag { opacity: 1; pointer-events: auto; }
 .tide-root[data-size='pet'] .top-controls { gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
-.tide-root[data-size='pet'] .rail-toggle { width: calc(36px / var(--tank-scale)); height: calc(36px / var(--tank-scale)); padding: 0; border-radius: 0; border-right-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .control-label { display: none; }
+.tide-root[data-size='pet'] .top-controls button, .tide-root[data-size='pet'] .drag-grip { height: calc(36px / var(--tank-scale)); min-width: 0; padding: 0; gap: 0; }
+.tide-root[data-size='pet'] .rail-toggle { width: calc(36px / var(--tank-scale)); border-radius: 0; border-right-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-toggle .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .drag-grip { grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); width: calc(36px / var(--tank-scale)); height: calc(36px / var(--tank-scale)); padding: 0; border-radius: 0; border-width: 0; }
-.tide-root[data-size='pet'] .drag-grip i { width: calc(3px / var(--tank-scale)); height: calc(3px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .drag-grip { width: calc(36px / var(--tank-scale)); border-radius: 0; border-width: 0; }
+.tide-root[data-size='pet'] .grip-dots { grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .grip-dots i { width: calc(3px / var(--tank-scale)); height: calc(3px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .topbar-reveal { right: calc(8px / var(--tank-scale)); top: calc(8px / var(--tank-scale)); width: calc(32px / var(--tank-scale)); height: calc(32px / var(--tank-scale)); border-width: calc(2px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(2px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
+.tide-root[data-size='pet'] .topbar-reveal .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-rail { right: calc(8px / var(--tank-scale)); top: calc(50% + 8px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); gap: calc(1px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
 .tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; border-top-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .rail-toggle:focus-visible { outline-width: calc(2px / var(--tank-scale)); outline-offset: calc(3px / var(--tank-scale)); }
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle, .drag-grip { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } }
 `;

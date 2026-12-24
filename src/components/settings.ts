@@ -82,7 +82,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const interfaceCard = el('div', { class: 'set-card' });
   interfaceCard.append(
     switchFor('收起右侧照料竖栏', 'railCollapsed', '鱼缸右侧的喂食与设置按钮先收起来。'),
-    switchFor('隐藏右上角工具栏', 'topBarHidden', '右上角的收起按钮和拖拽点先收起来；鼠标移到右上角时会出现。'),
+    switchFor('隐藏右上角工具栏', 'topBarHidden', '右上角按钮和拖拽点先收起；点右上角眼睛或移到附近即可显示。'),
   );
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['界面']), el('span', { class: 'kicker-count' }, ['INTERFACE'])]), interfaceCard]));
   // ---- Companion: how long the tank has been open, and on how many days ----
