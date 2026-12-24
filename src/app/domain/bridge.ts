@@ -13,7 +13,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5, railCollapsed: false,
-  showWater: false, tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
+  showWater: false, showClock: true, tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
  *  Legacy `dragon: false` migrates into a selection without the dragon species; the default includes it. */

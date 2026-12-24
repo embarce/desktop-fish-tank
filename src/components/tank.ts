@@ -142,11 +142,20 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     clockPlate.setAttribute('aria-label', `当前时间 ${time}，${date}`);
   };
 
+  const applyClockVisibility = (): void => {
+    shell.dataset['clock'] = settings.showClock ? 'shown' : 'hidden';
+    clockPlate.setAttribute('aria-hidden', String(!settings.showClock));
+  };
+  const stateNotice = (): string => {
+    const notice = tide(snapshot).notice.slice(0, 4);
+    return settings.showClock ? `${notice} · ${clock()}` : notice;
+  };
   const updateHeader = (): void => {
     const t = tide(snapshot);
-    stateLine.textContent = `潮汐平稳 · ${clock()}`;
+    stateLine.textContent = settings.showClock ? `潮汐平稳 · ${clock()}` : '潮汐平稳';
     description.textContent = [t.notice, selectedFish, hintSmall !== null ? `${hintSmall}s 没有挪动鼠标了。` : ''].filter(Boolean).join(' ');
     document.body.dataset['stress'] = t.stress;
+    applyClockVisibility();
     syncClock(new Date());
   };
   const draw = (time: number) => {
@@ -178,7 +187,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     }
     paintWeather(ctx, settings.weather ?? environment.weather ?? '', time, nightMix);
     paintNightLights(ctx, time, nightMix);
-    paintClock(ctx, now, nightMix);
+    if (settings.showClock) paintClock(ctx, now, nightMix);
   };
   const motion = (now: number) => {
     raf = 0; if (mode !== 'float' || document.hidden) return;
@@ -389,12 +398,20 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     notify(settings.showWater ? '已打开淡淡的浅蓝水体与水流。' : '已隐藏水体，恢复透明背景。');
     nextFrame();
   };
+  const toggleClock = (): void => {
+    settings = { ...settings, showClock: !settings.showClock };
+    void bridge.saveSettings(settings);
+    updateHeader();
+    notify(settings.showClock ? '已显示鱼缸时间。' : '已隐藏鱼缸时间，右键可再次显示。');
+    nextFrame();
+  };
   // ---- Right-click menu: every tank action is reachable in one place ----
   type MenuEntry = { label: string; hint?: string; checked?: boolean; disabled?: boolean; action: () => void };
   const menuEntries = (): MenuEntry[] => [
     { label: '撒一小撮鱼食', hint: 'F', disabled: feedButton.disabled, action: feed },
     { label: settings.sound ? '关闭水声' : '开启水声', hint: 'M', checked: settings.sound, action: amp },
     { label: settings.showWater ? '隐藏鱼缸里的水' : '显示鱼缸里的水', checked: settings.showWater, action: toggleWater },
+    { label: settings.showClock ? '隐藏时间' : '显示时间', checked: settings.showClock, action: toggleClock },
     { label: '认识附近的小家伙', action: () => weatherTag.click() },
     { label: mode === 'shelved' ? '合上潮汐匣 · 回到鱼缸' : '打开潮汐匣', checked: mode === 'shelved', action: () => setMode(mode === 'float' ? 'shelved' : 'float') },
     ...(mode === 'shelved' ? [
@@ -476,7 +493,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
   window.addEventListener('pointermove', pointerIdle, { passive: true });
-  const tema = window.setInterval(() => { stateLine.textContent = `${tide(snapshot).notice.slice(0, 4)} · ${clock()}`; }, 20000);
+  const tema = window.setInterval(() => { stateLine.textContent = stateNotice(); }, 20000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
   // A copy lands in the drawer live; the tank stays in whatever view it was in.
@@ -489,6 +506,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     settings = { ...settings, tankResidents: selection };
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(isClient ? railCollapsed : next.railCollapsed); }
     if (typeof next.showWater === 'boolean') settings.showWater = next.showWater;
+    if (typeof next.showClock === 'boolean') settings.showClock = next.showClock;
+    applyClockVisibility();
+    updateHeader();
     applyResidents(selection);
     nextFrame();
   }));

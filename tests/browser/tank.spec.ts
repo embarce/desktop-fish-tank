@@ -101,13 +101,20 @@ test('right-click menu exposes every tank action', async ({ page }) => {
   await page.locator('.aquarium canvas').click({ button: 'right' });
   await expect(page.locator('.tank-menu')).toBeVisible();
   const labels = await page.locator('.tank-menu .menu-label').allTextContents();
-  for (const label of ['撒一小撮鱼食', '开启水声', '显示鱼缸里的水', '认识附近的小家伙', '打开潮汐匣', '打开鱼缸客户端页面', '切换窗口层级（置顶）', '日常与设置', '收起工具栏', '收好鱼缸']) {
+  for (const label of ['撒一小撮鱼食', '开启水声', '显示鱼缸里的水', '隐藏时间', '认识附近的小家伙', '打开潮汐匣', '打开鱼缸客户端页面', '切换窗口层级（置顶）', '日常与设置', '收起工具栏', '收好鱼缸']) {
     expect(labels).toContain(label);
   }
   await page.locator('.menu-item', { hasText: '显示鱼缸里的水' }).click();
   await expect(page.locator('.tank-menu')).toBeHidden();
   await page.locator('.aquarium canvas').click({ button: 'right' });
   await expect(page.locator('.menu-item', { hasText: '隐藏鱼缸里的水' })).toBeVisible();
+  await page.locator('.menu-item', { hasText: '隐藏时间' }).click();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-clock', 'hidden');
+  await expect(page.locator('.state-read')).toHaveText('潮汐平稳');
+  await page.locator('.aquarium canvas').click({ button: 'right' });
+  await expect(page.locator('.menu-item', { hasText: '显示时间' })).toBeVisible();
+  await page.locator('.menu-item', { hasText: '显示时间' }).click();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-clock', 'shown');
   await page.keyboard.press('Escape');
   await expect(page.locator('.tank-menu')).toBeHidden();
 });
