@@ -58,7 +58,11 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     return el('div', { class: 'set-line' }, [el('div', {}, [el('span', { class: 'set-label' }, [label]), el('small', {}, [subtitle])]), el('label', { class: 'switch' }, [input, el('span')])]);
   };
   const rowGroup = el('div', { class: 'set-card' });
-  rowGroup.append(switchFor(copy.sound[0], 'sound', copy.sound[1]), switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]));
+  rowGroup.append(
+    switchFor(copy.sound[0], 'sound', copy.sound[1]),
+    switchFor('显示鱼缸里的水', 'showWater', '淡淡的浅蓝色水与缓慢水流；关闭时保持全透明壁纸效果。'),
+    switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]),
+  );
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['水声与动作']), el('span', { class: 'kicker-count' }, ['AQUARIUM'])]), rowGroup]));
   // Size is a radio group rather than a switch: two integer-pixel presets, applied at once.
   const sizes: readonly (readonly [string, number])[] = [['桌宠', 0.5], ['标准', 1]];
@@ -247,7 +251,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     el('div', { class: 'set-card storage-card' }, [storageLine, el('p', { class: 'micro storage-note' }, ['设置仍在 aquarium.json；系统采样、剪切板历史与文件中转记录保存在本机 SQLite。潮汐匣重启后会恢复引用与已存入的副本；若系统清理了应用缓存，副本会退回“仅引用”，原件始终不动。'])]),
   ]));
 
-  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.1.0']), '/ 像素礁石'])]));
+  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.0']), '/ 像素礁石'])]));
   root.append(titlebar, content);
   // Reserve native titlebar drag space. Text selection remains available in the city field.
   titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.layers')) void bridge.windowAction('drag'); });

@@ -7,10 +7,11 @@ import { layerControl } from '../app/domain/ponder';
 import * as bridge from '../app/domain/bridge';
 import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
-import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
+import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintClock, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWater, paintWeather } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
 
-export async function mountTank(root: HTMLElement): Promise<void> {
+export async function mountTank(root: HTMLElement, variant: 'float' | 'client' = 'float'): Promise<void> {
+  const isClient = variant === 'client';
   root.innerHTML = `<style>${tankCSS}</style>`;
   const scene = el('div', { class: 'aquarium', 'aria-label': '潮汐窗的像素礁石岛', role: 'group' });
   const canvas = el('canvas', { width: LOGICAL_W * RENDER_SCALE, height: LOGICAL_H * RENDER_SCALE, 'aria-hidden': 'true' });
@@ -32,6 +33,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const stateLine = el('span', { class: 'state-read' });
   top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), stateLine]));
   top.addEventListener('pointerdown', event => {
+    if (isClient) return;
     const target = event.target as Node;
     if (railToggle.contains(target)) return;
     if (event.target === top || topControls.contains(target) || brand.contains(target)) {
@@ -48,9 +50,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const ampButton = button('开启水声（M）', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M');
   const scoopButton = button('打开潮汐匣', 'scoop', 'scoop-btn'); scoopButton.innerHTML = ICON('scoop'); scoopButton.setAttribute('aria-label', '打开潮汐匣'); scoopButton.setAttribute('aria-expanded', 'false'); scoopButton.title = '打开潮汐匣，暂放片刻'; scoopButton.setAttribute('aria-controls', 'shelf');
   const pinButton = button('显示窗口层级', 'pin', 'pin-btn'); pinButton.setAttribute('aria-pressed', 'false');
+  const clientButton = button('打开鱼缸客户端页面', 'window', 'client-btn');
   const gearButton = button('日常与设置', 'gear', 'gear-btn');
-  const closeButton = button('收好鱼缸（Escape）', 'close', 'close-btn');
-  rail.append(feedButton, ampButton, el('span', { class: 'rail-gap' }), scoopButton, pinButton, gearButton, closeButton);
+  const closeButton = button(isClient ? '关闭客户端窗口' : '收好鱼缸（Escape）', 'close', 'close-btn');
+  rail.append(feedButton, ampButton, el('span', { class: 'rail-gap' }), scoopButton, pinButton, clientButton, gearButton, closeButton);
   const tip = el('div', { class: 'tank-tip', role: 'status' });
   scene.append(canvas, top, caption, weatherTag, rail, tip);
 
@@ -75,7 +78,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const back = el('button', { type: 'button', class: 'drawer-back' }); back.innerHTML = ICON('back'); back.setAttribute('aria-label', '合上匣子 · 回到鱼缸'); back.title = '合上匣子（Esc）';
   shelfActions.append(pasteButton, stageButton);
   drawer.append(el('div', { class: 'drawer-head' }, [el('span', { class: 'drawer-symbol' }, ['潮', el('small', {}, ['COLLECT'])]), el('div', { class: 'drawer-heading' }, [el('div', { class: 'drawer-title-line' }, [shelfTitle, count]), el('span', { class: 'drawer-english' }, [el('b', {}, ['PORTER']), ' / 拾起的片刻'])])]), shelfNote, clipboardSection, rows, el('div', { class: 'drawer-foot' }, [shelfActions, allCopy]), back);
-  root.append(el('main', { class: 'tide-root', 'data-mode': 'float' }, [scene, drawer]));
+  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-view': variant }, [scene, drawer]));
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
 
@@ -91,13 +94,22 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let residents: ResidentSelection = clampResidentSelection(settings.tankResidents);
   // The outer native window stays at the user's preset; the inner tray is clipped
   // to its 0.5× footprint. Do not emit a persisted tank-scale event for the tray.
+  // The standalone client window scales the 320×280 logical canvas by an integer
+  // factor so every pixel stays razor sharp when the window is resized.
+  const applyClientZoom = (): void => {
+    const zoom = Math.max(1, Math.floor(Math.min(window.innerWidth / LOGICAL_W, window.innerHeight / LOGICAL_H)));
+    shell.style.setProperty('--client-zoom', String(zoom));
+    shell.dataset['size'] = 'client';
+  };
   const applyScale = (): void => {
+    if (isClient) { applyClientZoom(); return; }
     const next = viewScale(mode, bridge.clampTankScale(petScale), bridge.SHELF_SCALE);
     shell.style.setProperty('--tank-scale', String(next));
     shell.dataset['size'] = mode === 'shelved' || next < 1 ? 'pet' : 'full';
   };
   const syncScale = (_resize: boolean): void => applyScale();
   syncScale(false);
+  if (isClient) window.addEventListener('resize', () => { applyClientZoom(); nextFrame(); });
   let railCollapsed = false;
   const applyRail = (collapsed: boolean): void => {
     railCollapsed = collapsed;
@@ -109,7 +121,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     railToggle.title = label;
     railToggle.setAttribute('aria-pressed', String(collapsed));
   };
-  applyRail(settings.railCollapsed);
+  applyRail(isClient ? false : settings.railCollapsed);
   railToggle.addEventListener('click', () => {
     const next = !railCollapsed;
     applyRail(next);
@@ -153,6 +165,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+    if (settings.showWater) paintWater(ctx, time, nightMix, reduced());
     // Draw order: static reef → the dragon's far side → pillars → residents tucked behind the
     // scenery (cave mouth / kelp) → swaying plants & clam → free-swimming residents, the
     // dragon's near side, food, ripples and bubbles.
@@ -173,6 +186,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     }
     paintWeather(ctx, settings.weather ?? environment.weather ?? '', time, nightMix);
     paintNightLights(ctx, time, nightMix);
+    paintClock(ctx, now, nightMix);
   };
   const motion = (now: number) => {
     raf = 0; if (mode !== 'float' || document.hidden) return;
@@ -269,8 +283,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const setShelf = (next: ShelvedFile[]) => { shelf = next; selected = new Set(shelf.filter(file => !file.needsPermission).map(file => file.id)); refreshShelf(); };
   const setMode = (next: Mode) => {
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
-    syncScale(true);
-    void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
+    if (!isClient) {
+      syncScale(true);
+      void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
+    }
     if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); lastFrame = 0; }
     else nextFrame();
     if (mode === 'shelved') { void bridge.readShelf().then(setShelf).catch(e => notify(String(e))); void loadClipboard(); }
@@ -293,7 +309,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   };
   const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); void bridge.saveSettings(settings); };
   feedButton.addEventListener('click', feed); ampButton.addEventListener('click', amp); scoopButton.addEventListener('click', () => setMode(mode === 'float' ? 'shelved' : 'float'));
-  back.addEventListener('click', () => setMode('float')); gearButton.addEventListener('click', () => void bridge.windowAction('openSettings').catch(e => notify(String(e)))); closeButton.addEventListener('click', () => void bridge.windowAction('close').catch(e => notify(String(e))));
+  back.addEventListener('click', () => setMode('float')); clientButton.addEventListener('click', () => void bridge.windowAction('openClient').catch(e => notify(String(e)))); gearButton.addEventListener('click', () => void bridge.windowAction('openSettings').catch(e => notify(String(e)))); closeButton.addEventListener('click', () => void bridge.windowAction('close').catch(e => notify(String(e))));
   let layer: LayerState = { effective: 'unknown', requested: true, detail: 'app' };
   let layerOperation = 0;
   const showLayer = (next: LayerState) => {
@@ -388,8 +404,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   unlisten.push(await bridge.onSettingsChanged(next => {
     const selection = clampResidentSelection(next.tankResidents);
     settings = { ...settings, tankResidents: selection };
-    if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
+    if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(isClient ? false : next.railCollapsed); }
+    if (typeof next.showWater === 'boolean') settings.showWater = next.showWater;
     applyResidents(selection);
+    nextFrame();
   }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1 }; updateHeader(); nextFrame(); });
@@ -398,7 +416,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('beforeunload', () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); window.clearInterval(tema); window.clearTimeout(noticeTimer); window.clearTimeout(feedTimer); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); for (const stop of unlisten) void stop(); }, { once: true });
   try { snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings(); bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`); } catch (e) { bridge.reportUiIssue('boot', e); notify(`暂时未读到系统数据：${String(e)}`); }
   petScale = bridge.clampTankScale(settings.tankScale);
-  applyRail(settings.railCollapsed);
+  applyRail(isClient ? false : settings.railCollapsed);
   applyResidents(settings.tankResidents, false);
   // The native window is already sized and placed by configure(); startup only
   // syncs CSS here so a reload never moves a manually positioned tank.
@@ -423,7 +441,8 @@ const tankCSS = `
 .monogram .brand-mark { display: block; width: 32px; height: 32px; }
 .brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
 .brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
-.clock-plate { grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; }
+/* Visual clock is painted as a large bitmap pixel clock on the canvas; this node keeps the timer semantics. */
+.clock-plate { grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; opacity: 0; pointer-events: none; }
 .clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
 .clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
 .state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; }
@@ -441,12 +460,16 @@ const tankCSS = `
 .aquarium-caption { position: absolute; left: 14px; top: 95px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .88); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
 .caption-rule { display: none; }
 .tide-line { font-family: "Noto Serif SC Variable", serif; font-size: 11px; letter-spacing: .3px; color: #f1ecd6; margin: 0; line-height: 1.62; white-space: pre-line; }
-.weather-tag { position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .9); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+.weather-tag { position: absolute; left: 14px; bottom: 58px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .9); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 .weather-tag::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; background: var(--gold-300, #f2ca84); box-shadow: 2px -2px 0 0 #f2ca8480; }
 .weather-tag:hover { background: rgba(21, 63, 72, .98); border-color: var(--gold-300, #f2ca84); }
 
-.tank-rail { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
-.tide-root[data-rail='collapsed'] .tank-rail { translate: calc(100% + 12px) 0; opacity: 0; pointer-events: none; }
+.tank-rail { position: absolute; left: 14px; right: 14px; bottom: 12px; display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 2px; padding: 5px 7px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
+.tide-root[data-rail='collapsed'] .tank-rail { translate: 0 calc(100% + 14px); opacity: 0; pointer-events: none; }
+.tide-root[data-mode='shelved'] .tank-rail,
+.tide-root[data-mode='shelved'] .weather-tag,
+.tide-root[data-mode='shelved'] .tank-tip,
+.tide-root[data-mode='shelved'] .hud-bar { opacity: 0; pointer-events: none; }
 .ivory-btn { appearance: none; width: 32px; height: 32px; padding: 8px; background: transparent; border-radius: 0; display: grid; place-items: center; transition: background .1s, color .1s; color: #f1e3c2; }
 .ivory-btn .icon { width: 16px; height: 16px; display: block; }
 .ivory-btn:hover { background: #f0dd9d1f; color: var(--gold-200, #ffe6ab); }
@@ -454,84 +477,76 @@ const tankCSS = `
 .ivory-btn.on, .ivory-btn[aria-pressed='true'] { color: var(--gold-200, #ffe6ab); background: #e9bb6424; box-shadow: inset 0 0 0 2px #f1cd8073; }
 .feed-btn { color: var(--gold-200, #ffe6ab); background: #e5b65a1c; box-shadow: inset 0 0 0 2px #e5b65a40; }
 .feed-btn.cooling, .feed-btn.cooling:hover, .feed-btn.cooling:active { opacity: .42; color: var(--gold-200, #ffe6ab); background: #e5b65a0f; box-shadow: inset 0 0 0 2px #e5b65a26; transform: none; cursor: progress; }
-.rail-gap { height: 0; width: 14px; border-top: 2px solid #f1dfb430; margin: 3px 0; }
+.rail-gap { width: 0; height: 14px; border-left: 2px solid #f1dfb430; margin: 0 4px; }
 .tank-tip { position: absolute; left: 50%; top: 112px; translate: -50% 0; font-size: 11px; line-height: 1.55; max-width: 330px; padding: 6px 12px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); }
 .tank-tip.show { opacity: 1; }
 
-/* ---- Tide shelf drawer ---- */
-.shelf-drawer { display: none; position: absolute; inset: 14px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px 16px; flex-direction: column; overflow: hidden; }
+/* ---- Tide shelf drawer (v0.2.0: full-size layout with readable typography) ---- */
+.shelf-drawer { display: none; position: absolute; inset: 14px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 16px 20px; flex-direction: column; overflow: hidden; }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
-.tide-root[data-size='pet'] .shelf-rows { flex: 1 1 0; min-height: 0; }
-.tide-root[data-size='pet'] .shelf-row { min-height: 34px; padding: 4px 6px; gap: 5px; }
-.tide-root[data-size='pet'] .file-text strong { font-size: 11px; }
-.tide-root[data-size='pet'] .file-text span { font-size: 8px; }
-.tide-root[data-size='pet'] .file-glyph { width: 16px; height: 16px; }
-.tide-root[data-size='pet'] .shelf-actions { gap: 6px; }
-.tide-root[data-size='pet'] .ink-btn { padding: 5px 8px; font-size: 10px; }
-.tide-root[data-size='pet'] .quiet-text-btn { font-size: 10px; }
-.drawer-head { display: flex; align-items: center; gap: 10px; padding-right: 44px; flex-shrink: 0; }
-.drawer-symbol { display: grid; place-items: center; align-content: center; width: 36px; height: 38px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 3px 3px 0 var(--sea-950, #04161b); font: 600 18px/1.1 "Noto Serif SC Variable", serif; }
-.drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
-.drawer-title-line { display: flex; align-items: center; gap: 11px; }
-.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 18px; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 3px; }
-.drawer-count { font: 400 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; color: var(--gold-300, #f2ca84); padding: 4px 7px; border: 1px solid #f2ca8455; background: #f2ca8412; border-radius: 0; letter-spacing: 1px; }
-.drawer-english { display: block; font: 10px/1.4 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); margin-top: 5px; letter-spacing: .5px; }
-.drawer-english b { font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.5px; color: var(--mint-300, #93e6cd); margin-right: 3px; }
-.drawer-back { position: absolute; right: 10px; top: 10px; background: #0f2c35 !important; border: 2px solid #3d7f88aa !important; border-radius: 0; width: 32px; height: 32px; display: grid; place-items: center; padding: 6px; color: var(--gold-300, #f2ca84); box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
+.drawer-head { display: flex; align-items: center; gap: 12px; padding-right: 54px; flex-shrink: 0; }
+.drawer-symbol { display: grid; place-items: center; align-content: center; width: 44px; height: 46px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 3px 3px 0 var(--sea-950, #04161b); font: 600 22px/1.1 "Noto Serif SC Variable", serif; }
+.drawer-symbol small { margin-top: 3px; font: 400 7px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
+.drawer-title-line { display: flex; align-items: center; gap: 12px; }
+.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 22px; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 3px; }
+.drawer-count { font: 400 11px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; color: var(--gold-300, #f2ca84); padding: 5px 8px; border: 1px solid #f2ca8455; background: #f2ca8412; border-radius: 0; letter-spacing: 1px; }
+.drawer-english { display: block; font: 12px/1.4 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); margin-top: 5px; letter-spacing: .5px; }
+.drawer-english b { font: 400 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.5px; color: var(--mint-300, #93e6cd); margin-right: 5px; }
+.drawer-back { position: absolute; right: 12px; top: 12px; background: #0f2c35 !important; border: 2px solid #3d7f88aa !important; border-radius: 0; width: 36px; height: 36px; display: grid; place-items: center; padding: 7px; color: var(--gold-300, #f2ca84); box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
 .drawer-back:hover { background: var(--gold-300, #f2ca84) !important; border-color: var(--gold-200, #ffe6ab) !important; color: var(--sea-900, #0a2128); }
-.drawer-back .icon { width: 16px; height: 16px; display: block; }
-.shelf-note { margin: 8px 0; font: 11px/1.7 "Noto Serif SC Variable", serif; letter-spacing: .3px; color: var(--mist-300, #a9c8be); padding: 7px 10px; background: #04161b59; border: 1px solid #f2ca8433; }
+.drawer-back .icon { width: 18px; height: 18px; display: block; }
+.shelf-note { margin: 10px 0; font: 13px/1.7 "Noto Serif SC Variable", serif; letter-spacing: .3px; color: var(--mist-300, #a9c8be); padding: 8px 12px; background: #04161b59; border: 1px solid #f2ca8433; }
 /* ---- Clipboard preview inside the drawer ---- */
-.clip-section { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; flex-shrink: 0; }
-.clip-heading-end { display: flex; align-items: center; gap: 8px; }
-.clip-toggle { background: #0a2128; border: 1px solid #3d7f88 !important; color: var(--gold-200, #ffe6ab); padding: 3px 6px; font: 10px/1.4 "Noto Serif SC Variable", serif; cursor: pointer; }
+.clip-section { display: flex; flex-direction: column; gap: 7px; margin: 0 0 10px; flex-shrink: 0; }
+.clip-heading-end { display: flex; align-items: center; gap: 10px; }
+.clip-toggle { background: #0a2128; border: 1px solid #3d7f88 !important; color: var(--gold-200, #ffe6ab); padding: 4px 8px; font: 12px/1.4 "Noto Serif SC Variable", serif; cursor: pointer; }
 .clip-toggle[aria-expanded='true'] { border-color: var(--gold-300, #f2ca84) !important; }
 .clip-section:not(.expanded) .clip-rows { display: none; }
-.clip-section.expanded .clip-rows { max-height: 112px; flex-shrink: 1; }
+.clip-section.expanded .clip-rows { max-height: 132px; flex-shrink: 1; }
 .clip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.clip-title { font: 600 12px/1.5 "Noto Serif SC Variable", serif; letter-spacing: 1px; color: var(--gold-200, #ffe6ab); }
-.clip-count { font: 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; color: var(--mist-400, #7fa39a); }
-.clip-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 132px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
-.clip-row { display: flex; align-items: center; gap: 6px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 6px 8px; min-height: 40px; }
+.clip-title { font: 600 14px/1.5 "Noto Serif SC Variable", serif; letter-spacing: 1px; color: var(--gold-200, #ffe6ab); }
+.clip-count { font: 11px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; color: var(--mist-300, #a9c8be); }
+.clip-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; max-height: 148px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
+.clip-row { display: flex; align-items: center; gap: 8px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 8px 10px; min-height: 46px; }
 .clip-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
 .clip-copy { flex: 1; min-width: 0; overflow: hidden; }
-.clip-copy p { margin: 0; font: 11px/1.45 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.clip-copy span { display: block; margin-top: 2px; font: 9px/1.2 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); letter-spacing: .3px; }
-.clip-act { flex-shrink: 0; border: 2px solid var(--sea-600, #2c6b76); background: var(--sea-900, #0a2128); color: var(--gold-300, #f2ca84); padding: 4px 7px; font: 10px/1 "Noto Serif SC Variable", serif; cursor: pointer; }
+.clip-copy p { margin: 0; font: 13px/1.5 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip-copy span { display: block; margin-top: 3px; font: 11px/1.3 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); letter-spacing: .3px; }
+.clip-act { flex-shrink: 0; border: 2px solid var(--sea-600, #2c6b76); background: var(--sea-900, #0a2128); color: var(--gold-300, #f2ca84); padding: 5px 9px; font: 12px/1 "Noto Serif SC Variable", serif; cursor: pointer; }
 .clip-act:hover:not(:disabled) { background: var(--sea-800, #143842); border-color: var(--gold-300, #f2ca84); }
-.clip-act.quiet { border-color: transparent; background: transparent; color: var(--mist-400, #7fa39a); }
+.clip-act.quiet { border-color: transparent; background: transparent; color: var(--mist-300, #a9c8be); }
 .clip-act.quiet:hover:not(:disabled) { color: var(--coral-400, #f07a86); background: #f07a861a; }
 .clip-act:disabled { opacity: .45; cursor: progress; }
-.clip-empty { padding: 8px 2px; font: 10px/1.7 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
-.clip-more { padding: 2px 2px 0; font: 9px/1.5 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
-.shelf-rows { display: flex; flex-direction: column; gap: 6px; list-style: none; padding: 0; margin: 0 0 12px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; flex: 1; min-height: 80px; }
-.shelf-row { display: flex; align-items: center; gap: 10px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 9px 11px; border-radius: 0; min-height: 51px; }
+.clip-empty { padding: 10px 2px; font: 12px/1.7 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); }
+.clip-more { padding: 3px 2px 0; font: 11px/1.5 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
+.shelf-rows { display: flex; flex-direction: column; gap: 8px; list-style: none; padding: 0; margin: 0 0 12px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; flex: 1; min-height: 80px; }
+.shelf-row { display: flex; align-items: center; gap: 12px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 11px 13px; border-radius: 0; min-height: 60px; }
 .shelf-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
-.shelf-row input[type='checkbox'] { appearance: none; width: 16px; height: 16px; margin: 0 2px 0 0; border: 2px solid var(--sea-500, #3f8a93); border-radius: 0; flex-shrink: 0; display: grid; place-items: center; background: var(--sea-950, #04161b); }
+.shelf-row input[type='checkbox'] { appearance: none; width: 20px; height: 20px; margin: 0 2px 0 0; border: 2px solid var(--sea-500, #3f8a93); border-radius: 0; flex-shrink: 0; display: grid; place-items: center; background: var(--sea-950, #04161b); }
 .shelf-row input[type='checkbox']:checked { background: var(--gold-300, #f2ca84); border-color: var(--gold-200, #ffe6ab); }
 .shelf-row input[type='checkbox']:disabled { opacity: .5; }
-.shelf-row input[type='checkbox']:checked::before { content: ''; width: 10px; height: 10px; background: var(--sea-950, #04161b); clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%); }
-.file-glyph { color: var(--gold-300, #f2ca84); width: 22px; height: 22px; flex-shrink: 0; display: grid; place-items: center; }
-.file-glyph .icon { width: 16px; height: 16px; display: block; }
-.file-text { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 3px; }
-.file-text strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 550; color: var(--cream-100, #f7efd9); font-size: 12px; }
-.file-text > span { font-size: 9.5px; color: var(--mist-400, #7fa39a); letter-spacing: .4px; }
-.copy-file, .remove-file { width: 28px; height: 28px; display: grid; place-items: center; padding: 6px !important; border-radius: 0; color: var(--mist-300, #a9c8be); background: transparent !important; }
-.copy-file .icon, .remove-file .icon { width: 16px; height: 16px; display: block; }
+.shelf-row input[type='checkbox']:checked::before { content: ''; width: 12px; height: 12px; background: var(--sea-950, #04161b); clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%); }
+.file-glyph { color: var(--gold-300, #f2ca84); width: 26px; height: 26px; flex-shrink: 0; display: grid; place-items: center; }
+.file-glyph .icon { width: 18px; height: 18px; display: block; }
+.file-text { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 4px; }
+.file-text strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 550; color: var(--cream-100, #f7efd9); font-size: 14px; }
+.file-text > span { font-size: 11.5px; color: var(--mist-300, #a9c8be); letter-spacing: .4px; }
+.copy-file, .remove-file { width: 32px; height: 32px; display: grid; place-items: center; padding: 7px !important; border-radius: 0; color: var(--mist-300, #a9c8be); background: transparent !important; }
+.copy-file .icon, .remove-file .icon { width: 18px; height: 18px; display: block; }
 .copy-file:hover, .remove-file:hover { color: var(--gold-200, #ffe6ab); background: #f2ca841f !important; box-shadow: inset 0 0 0 2px #f2ca8466; }
-.shelf-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; row-gap: 8px; height: 100%; min-height: 160px; text-align: center; color: #8fb1a8; }
-.shelf-empty .empty-glyph { width: 44px; height: 44px; display: grid; place-items: center; border: 2px dashed var(--sea-500, #3f8a93); background: var(--sea-950, #04161b); border-radius: 0; font: 26px/1 "Noto Serif SC Variable", serif; color: var(--gold-300, #f2ca84); }
-.shelf-empty p { margin: 0; font: 18px "Noto Serif SC Variable", serif; color: var(--cream-200, #e4d9be); letter-spacing: 1px; }
-.shelf-empty > span:last-child { font-size: 10px; line-height: 1.85; letter-spacing: .15px; }
-.drawer-foot { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
-.shelf-actions { display: flex; gap: 8px; align-items: center; }
-.ink-btn { background: transparent !important; color: var(--gold-300, #f2ca84); border: 2px solid #3d7f88 !important; padding: 8px 12px; border-radius: 0; font: 11px "Noto Serif SC Variable", serif; letter-spacing: .6px; box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
+.shelf-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; row-gap: 10px; height: 100%; min-height: 160px; text-align: center; color: #a9c8be; }
+.shelf-empty .empty-glyph { width: 52px; height: 52px; display: grid; place-items: center; border: 2px dashed var(--sea-500, #3f8a93); background: var(--sea-950, #04161b); border-radius: 0; font: 30px/1 "Noto Serif SC Variable", serif; color: var(--gold-300, #f2ca84); }
+.shelf-empty p { margin: 0; font: 21px "Noto Serif SC Variable", serif; color: var(--cream-200, #e4d9be); letter-spacing: 1px; }
+.shelf-empty > span:last-child { font-size: 12.5px; line-height: 1.9; letter-spacing: .15px; }
+.drawer-foot { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.shelf-actions { display: flex; gap: 10px; align-items: center; }
+.ink-btn { background: transparent !important; color: var(--gold-300, #f2ca84); border: 2px solid #3d7f88 !important; padding: 10px 14px; border-radius: 0; font: 13px "Noto Serif SC Variable", serif; letter-spacing: .6px; box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
 .ink-btn:hover { background: #f2ca841a !important; border-color: var(--gold-300, #f2ca84) !important; }
 .ink-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950, #04161b); }
-.ink-btn.solidify-btn { background: var(--gold-300, #f2ca84) !important; color: var(--sea-900, #0a2128); border-color: var(--gold-200, #ffe6ab) !important; padding: 8px 14px; display: flex; gap: 8px; align-items: center; box-shadow: 2px 2px 0 var(--gold-700, #7d5a27); }
+.ink-btn.solidify-btn { background: var(--gold-300, #f2ca84) !important; color: var(--sea-900, #0a2128); border-color: var(--gold-200, #ffe6ab) !important; padding: 10px 16px; display: flex; gap: 9px; align-items: center; box-shadow: 2px 2px 0 var(--gold-700, #7d5a27); }
 .ink-btn.solidify-btn:hover { background: var(--gold-200, #ffe6ab) !important; }
-.ink-btn.solidify-btn small { font-size: 9px; opacity: .62; }
-.quiet-text-btn { background: none; border: none; color: var(--mist-400, #7fa39a); font-size: 10px; padding: 8px 1px; border-bottom: 2px solid #3d7f8866; margin-left: auto; }
+.ink-btn.solidify-btn small { font-size: 11px; opacity: .68; }
+.quiet-text-btn { background: none; border: none; color: var(--mist-300, #a9c8be); font-size: 12px; padding: 8px 1px; border-bottom: 2px solid #3d7f8866; margin-left: auto; }
 .quiet-text-btn:hover { color: var(--gold-200, #ffe6ab); }
 
 /* ---- Pet mode: 0.5× keeps the same pixel grid, hiding decorative badges ---- */
@@ -542,7 +557,7 @@ const tankCSS = `
 .tide-root[data-size='pet'] .clock-plate { height: calc(40px / var(--tank-scale)); padding: 0 calc(9px / var(--tank-scale)); gap: calc(2px / var(--tank-scale)); border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
 .tide-root[data-size='pet'] .clock-time { font-size: calc(14px / var(--tank-scale)); letter-spacing: 0; text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #33212a; }
 .tide-root[data-size='pet'] .clock-date { font-size: calc(8px / var(--tank-scale)); letter-spacing: calc(.45px / var(--tank-scale)); text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #0c2e35; }
-.tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
+.tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(48px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
 .tide-root[data-size='pet'] .weather-tag::before { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(-2px / var(--tank-scale)) 0 0 #f2ca8480; }
 .tide-root[data-size='pet']:hover .weather-tag { opacity: 1; pointer-events: auto; }
 .tide-root[data-size='pet'] .top-controls { gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
@@ -550,11 +565,31 @@ const tankCSS = `
 .tide-root[data-size='pet'] .rail-toggle .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .drag-grip { grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); width: calc(36px / var(--tank-scale)); height: calc(36px / var(--tank-scale)); padding: 0; border-radius: 0; border-width: 0; }
 .tide-root[data-size='pet'] .drag-grip i { width: calc(3px / var(--tank-scale)); height: calc(3px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .tank-rail { right: calc(8px / var(--tank-scale)); top: calc(50% + 8px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); gap: calc(1px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
+.tide-root[data-size='pet'] .tank-rail { left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); bottom: calc(6px / var(--tank-scale)); padding: calc(4px / var(--tank-scale)) calc(5px / var(--tank-scale)); gap: calc(1px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); transform: none; }
 .tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; border-top-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-gap { height: calc(14px / var(--tank-scale)); width: 0; margin: 0 calc(3px / var(--tank-scale)); border-left-width: calc(2px / var(--tank-scale)); border-top-width: 0; }
 .tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-toggle:focus-visible { outline-width: calc(2px / var(--tank-scale)); outline-offset: calc(3px / var(--tank-scale)); }
+/* ---- Standalone client window: opaque deep-sea backdrop, integer pixel zoom, bottom toolbar ---- */
+.tide-root[data-view='client'] { width: 100vw; height: 100vh; background: var(--sea-900, #0a2128); transform: none; --client-zoom: 2; }
+.tide-root[data-view='client'] .aquarium { display: grid; place-items: center; pointer-events: none; }
+.tide-root[data-view='client'] .aquarium canvas { position: static; width: calc(320px * var(--client-zoom)); height: calc(280px * var(--client-zoom)); pointer-events: auto; }
+.tide-root[data-view='client'] .plate,
+.tide-root[data-view='client'] .top-controls,
+.tide-root[data-view='client'] .rail-toggle,
+.tide-root[data-view='client'] .client-btn,
+.tide-root[data-view='client'] .pin-btn,
+.tide-root[data-view='client'] .clock-plate { display: none !important; }
+.tide-root[data-view='client'] .hud-bar { top: 14px; left: 14px; right: 14px; }
+.tide-root[data-view='client'] .state-plate { top: 14px; font-size: 11px; }
+.tide-root[data-view='client'] .weather-tag { left: 18px; bottom: 62px; font-size: 12px; }
+.tide-root[data-view='client'] .tank-rail { left: 18px; right: 18px; bottom: 14px; padding: 7px 9px; gap: 4px; }
+.tide-root[data-view='client'] .ivory-btn { width: 38px; height: 38px; padding: 9px; }
+.tide-root[data-view='client'] .ivory-btn .icon { width: 20px; height: 20px; display: block; }
+.tide-root[data-view='client'] .rail-gap { height: 20px; margin: 0 5px; }
+.tide-root[data-view='client'] .tank-tip { top: 62px; font-size: 13px; }
+.tide-root[data-view='client'] .shelf-drawer { inset: 18px; }
+
 @media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle, .drag-grip { transition: none; } }
 `;

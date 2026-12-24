@@ -13,7 +13,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5, railCollapsed: false,
-  tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
+  showWater: false, tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
  *  Legacy `dragon: false` migrates into a selection without the dragon species; the default includes it. */
@@ -29,8 +29,8 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
  * and 1 (640×560); in-between persisted values snap to the nearest preset. */
 export const TANK_SCALE_DEFAULT = 0.5, TANK_SCALE_MIN = 0.5, TANK_SCALE_MAX = 1;
-/** Compact tray uses the same logical square as the pet preset; the user's tank preset is preserved. */
-export const SHELF_SCALE = 0.5;
+/** The drawer opens at the full 640×560 layout so its text remains readable; the user's tank preset is preserved. */
+export const SHELF_SCALE = 1;
 export function clampTankScale(scale: number): number {
   if (!Number.isFinite(scale)) return TANK_SCALE_DEFAULT;
   return scale >= 0.75 ? TANK_SCALE_MAX : TANK_SCALE_MIN;
@@ -218,13 +218,17 @@ export async function getWeather(city: string | null): Promise<Environment> {
 export async function beginTankDrag(): Promise<void> {
   if (isTauri()) await invoke('begin_tank_drag');
 }
-export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings'): Promise<void> {
-  if (!isTauri()) return;
+export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings' | 'openClient'): Promise<void> {
+  if (!isTauri()) {
+    if (action === 'openClient') window.open('?view=client', '_blank');
+    return;
+  }
+  if (action === 'openClient') { await invoke('open_client_window'); return; }
   const current = getCurrentWindow();
   if (action === 'drag') { await current.startDragging(); return; }
   if (action === 'minimize') { await current.minimize(); return; }
   if (action === 'close') {
-    if (current.label === 'settings') { await current.close(); return; }
+    if (current.label === 'settings' || current.label === 'client') { await current.close(); return; }
     const settings = (await getAllWindows()).find(w => w.label === 'settings');
     if (settings && await settings.isVisible()) { await settings.setFocus(); return; }
     await current.close();

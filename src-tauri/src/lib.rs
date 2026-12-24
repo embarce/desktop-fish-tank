@@ -31,6 +31,7 @@ pub struct AppState {
     clipboard: Arc<clipboard::Runtime>,
     memory_busy: Arc<AtomicBool>,
     sampler_stop: Arc<AtomicBool>,
+    shelf_prev_layer: Mutex<Option<Layer>>,
 }
 fn now() -> String { chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }
 
@@ -211,15 +212,42 @@ fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { 
 #[tauri::command]
 async fn set_shelf_open(app: AppHandle, open: bool) -> Result<(), String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
-    window::present_shelf(&tank, open).map_err(|_| "无法切换潮汐匣窗口".to_string())?;
-    if !open {
-        // The compact tray is temporarily normal level; restore the user's
-        // normal/floating choice when they return to the aquarium.
+    let state = app.state::<AppState>();
+    if open {
+        // Remember the exact layer so returning restores the user's choice.
         let current = tank_layer_state(app.clone()).await?;
-        if current.effective == Layer::Normal {
-            if let Ok(layer) = apply_tank_layer(&app, Layer::Floating) { let _ = app.emit("tank-layer", layer); }
+        *state.shelf_prev_layer.lock().unwrap_or_else(|p| p.into_inner()) = Some(current.effective);
+        window::present_shelf(&tank, true).map_err(|_| "无法打开潮汐匣窗口".to_string())?;
+    } else {
+        window::present_shelf(&tank, false).map_err(|_| "无法切换潮汐匣窗口".to_string())?;
+        let prev = state.shelf_prev_layer.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if matches!(prev, Some(Layer::Floating) | Some(Layer::Surfaces)) {
+            if let Ok(layer) = apply_tank_layer(&app, prev.unwrap()) { let _ = app.emit("tank-layer", layer); }
         }
     }
+    Ok(())
+}
+
+/// Open or focus the standalone resizable client window (pixel-crisp, standard decorations).
+#[tauri::command]
+fn open_client_window(app: AppHandle) -> Result<(), String> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    if let Some(client) = app.get_webview_window("client") {
+        if client.is_minimized().unwrap_or(false) { let _ = client.unminimize(); }
+        let _ = client.show();
+        let _ = client.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(&app, "client", WebviewUrl::App("index.html?view=client".into()))
+        .title("潮汐窗 · 鱼缸客户端")
+        .inner_size(960.0, 840.0)
+        .min_inner_size(640.0, 560.0)
+        .resizable(true)
+        .decorations(true)
+        .transparent(false)
+        .visible(true)
+        .build()
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -416,7 +444,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused])
+        .invoke_handler(tauri::generate_handler![open_client_window, tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
@@ -439,6 +467,7 @@ pub fn run() {
                 layer_op: Mutex::new(()), _settings: build_store(app.handle())?,
                 db: database.clone(), db_path, clipboard: clipboard_runtime.clone(),
                 memory_busy: Arc::new(AtomicBool::new(false)), sampler_stop: sampler_stop.clone(),
+                shelf_prev_layer: Mutex::new(None),
             });
             clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime);
             spawn_sampler(app.handle().clone(), sampler_stop);

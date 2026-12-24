@@ -9,9 +9,12 @@ use tauri_plugin_store::StoreExt;
 /// yanks a manually placed tank back to the default corner.
 static USER_POSITION: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static RECORD_MOVES: AtomicBool = AtomicBool::new(true);
+/// True while the tide-shelf drawer is open: suppresses the native grip drag
+/// monitor so clicks on the drawer's top-right "back" button are never swallowed.
+pub static SHELF_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// The compact tray uses the 320×280 desktop-pet footprint, never enlarging it.
-pub const SHELF_SCALE: f64 = MIN_TANK_SCALE;
+/// The drawer uses the full 640×560 layout so its text stays legible.
+pub const SHELF_SCALE: f64 = MAX_TANK_SCALE;
 
 /// Unscaled tank size in logical points (a 2× backing for the 320×280 pixel grid).
 /// Must stay equal to `tauri.conf.json` (`windows[0].width/height`) and to
@@ -67,15 +70,18 @@ mod native_tank {
     /// genuine drag. Async IPC with a synthesized event produced
     /// "Window move completed without beginning" and an inconsistent feel.
     unsafe fn install_drag_monitor(window: &NSWindow) {
+        use crate::window::SHELF_OPEN;
         use block2::RcBlock;
         use objc2::rc::Retained;
         use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
         use std::ptr::NonNull;
+        use std::sync::atomic::Ordering;
 
         let target_number = window.windowNumber();
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             let event = event.as_ref();
             let ptr = NonNull::from(event).as_ptr();
+            if SHELF_OPEN.load(Ordering::SeqCst) { return ptr; }
             if event.r#type() != NSEventType::LeftMouseDown { return ptr; }
             let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
             let Some(win) = win else { return ptr; };
@@ -187,13 +193,14 @@ pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<()
     result
 }
 
-/// Switch between the compact tray and saved aquarium size without changing the
-/// saved setting. Lower the tray's window level while it is open so unrelated
+/// Switch between the readable drawer and saved aquarium size without changing the
+/// saved setting. Lower the drawer's window level while it is open so unrelated
 /// dialogs aren't hidden; pane showing/dismissing restores the layer.
 pub fn present_shelf(tank: &WebviewWindow, open: bool) -> Result<(), Box<dyn std::error::Error>> {
+    SHELF_OPEN.store(open, Ordering::SeqCst);
     if !open {
         // Do not reposition the aquarium when restoring from the tray. The saved
-        // preset is the user's size, not the tray's temporary compact size.
+        // preset is the user's size, not the drawer's temporary full size.
         let scale = stored_scale(&tank.app_handle());
         tank.set_size(tauri::LogicalSize::new(TANK_WIDTH * scale, TANK_HEIGHT * scale))?;
         return Ok(());

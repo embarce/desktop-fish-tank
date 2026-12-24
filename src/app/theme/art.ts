@@ -1755,17 +1755,65 @@ function drawBitmapText(ctx: CanvasRenderingContext2D, text: string, x: number, 
 
 function pad2(n: number): string { return n < 10 ? `0${n}` : String(n); }
 
-/** Top-centre pixel clock + date, drawn over the transparent sky area. */
+/** Optional translucent pale-blue water + gentle pixel current, drawn behind the reef. */
+export function paintWater(ctx: CanvasRenderingContext2D, t: number, night: number, reduced: boolean): void {
+  const dim = 1 - night * .35;
+  // Banded pale-blue wash in 4px pixel steps: subtle over the wallpaper, never opaque.
+  for (let y = 0; y < LOGICAL_H; y += 4) {
+    const k = y / LOGICAL_H;
+    const alpha = (0.11 + k * 0.07) * dim;
+    ctx.fillStyle = `rgba(126, 202, 226, ${alpha.toFixed(3)})`;
+    ctx.fillRect(0, y, LOGICAL_W, 4);
+  }
+  // Broken waterline near the top.
+  ctx.fillStyle = `rgba(210, 244, 252, ${(0.18 * dim).toFixed(3)})`;
+  for (let x = 0; x < LOGICAL_W; x += 8) {
+    const wave = Math.round(Math.sin(x * .08 + (reduced ? 0 : t * .8)));
+    if ((x / 8 + Math.floor(t * .5)) % 3 !== 0) ctx.fillRect(x, 4 + wave, 5, 1);
+  }
+  // Slow drifting current ribbons.
+  const bands: readonly [number, number, number, number][] = [
+    [78, 0.45, 34, 0], [112, 0.7, 42, 1.7], [148, 0.55, 38, 3.1],
+    [186, 0.8, 46, 4.5], [222, 0.5, 30, 2.3],
+  ];
+  for (const [y, drift, len, phase] of bands) {
+    const offset = reduced ? phase * 40 : (t * (9 + drift * 8) + phase * 40) % (LOGICAL_W + len + 40);
+    const x = Math.round(offset - len - 20);
+    ctx.fillStyle = `rgba(196, 236, 248, ${(0.13 * dim).toFixed(3)})`;
+    ctx.fillRect(x, y, len, 1);
+    ctx.fillStyle = `rgba(232, 250, 255, ${(0.10 * dim).toFixed(3)})`;
+    ctx.fillRect(x + 6, y + 2, Math.round(len * .55), 1);
+  }
+  // Tiny rising specks hinting at underwater movement.
+  if (!reduced) {
+    for (let i = 0; i < 10; i++) {
+      const x = Math.round((i * 37 + Math.sin(t * .4 + i) * 6 + LOGICAL_W) % LOGICAL_W);
+      const y = Math.round(LOGICAL_H - ((t * (7 + (i % 3) * 2) + i * 29) % (LOGICAL_H - 40)) - 20);
+      ctx.fillStyle = `rgba(218, 246, 255, ${(0.14 * dim).toFixed(3)})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+/** Top-centre pixel clock + date on a crisp dark plate, drawn over the transparent sky area. */
 export function paintClock(ctx: CanvasRenderingContext2D, now: Date, night: number): void {
   const time = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
   const date = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
-  const tScale = 3, tGap = 3;
+  const tScale = 4, tGap = 3;
   const tW = fontWidth(time, FONT_BIG, tScale, tGap);
-  drawBitmapText(ctx, time, Math.round((LOGICAL_W - tW) / 2), 12, FONT_BIG, tScale, tGap,
-    night > .5 ? '#f0a9c8' : '#f7a1b5', night > .5 ? '#241a44' : '#4a2138', 1);
   const dScale = 2, dGap = 2;
   const dW = fontWidth(date, FONT_MINI, dScale, dGap);
-  drawBitmapText(ctx, date, Math.round((LOGICAL_W - dW) / 2), 41, FONT_MINI, dScale, dGap,
+  const bw = Math.max(tW, dW) + 16, bh = 7 * tScale + 5 * dScale + 16;
+  const bx = Math.round((LOGICAL_W - bw) / 2), by = 8;
+  // 1px pixel frame + stepped shadow, matching the HUD plates.
+  ctx.fillStyle = 'rgba(2, 13, 17, .62)'; ctx.fillRect(bx + 2, by + 2, bw, bh);
+  ctx.fillStyle = night > .5 ? 'rgba(14, 20, 48, .92)' : 'rgba(6, 25, 31, .90)'; ctx.fillRect(bx, by, bw, bh);
+  ctx.fillStyle = '#4b919a';
+  ctx.fillRect(bx, by, bw, 1); ctx.fillRect(bx, by + bh - 1, bw, 1);
+  ctx.fillRect(bx, by, 1, bh); ctx.fillRect(bx + bw - 1, by, 1, bh);
+  drawBitmapText(ctx, time, Math.round((LOGICAL_W - tW) / 2), by + 6, FONT_BIG, tScale, tGap,
+    night > .5 ? '#f5b8d0' : '#ffda9e', night > .5 ? '#241a44' : '#4a2138', 1);
+  drawBitmapText(ctx, date, Math.round((LOGICAL_W - dW) / 2), by + 6 + 7 * tScale + 4, FONT_MINI, dScale, dGap,
     night > .5 ? '#8fd0d0' : '#a2e5c8', night > .5 ? '#0e2b40' : '#15423c', 1);
 }
 

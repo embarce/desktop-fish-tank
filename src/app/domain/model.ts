@@ -125,6 +125,8 @@ export interface Settings {
   tankScale: number;
   /** Whether the right-hand care rail is folded away to leave the water unobstructed. */
   railCollapsed: boolean;
+  /** Whether a subtle pale-blue water wash and slow current are painted over the transparent tank. */
+  showWater: boolean;
   /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
   tankResidents: ResidentSelection;
 }
