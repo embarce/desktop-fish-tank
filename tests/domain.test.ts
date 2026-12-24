@@ -607,14 +607,16 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     expect(pond.tap(160, 16)).toMatchObject({ kind: 'water' });
     pond.setKoiState(60 * 60, false);
     expect(pond.drainEvents()).toEqual([{ kind: 'koi-stage', stage: 'gold' }, { kind: 'koi-ready' }]);
+    expect(pond.gateVisible()).toBe(false);
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'water' });
+    expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
     expect(pond.gateVisible()).toBe(true);
-    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leap' });
     expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leaping' });
   });
   it('leaps the gate and becomes the guardian dragon, which stays unlocked', () => {
     const pond = new Pond(); pond.reset();
     pond.setKoiState(60 * 60, false); pond.drainEvents();
-    pond.tap(160, 16);
+    expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
     let ascended = false, landed = false, gateHeld = false, maxFireworks = 0;
     for (let i = 0; i < 60 * 12 && !landed; i++) {
       pond.step(1 / 60, 'calm', false, false);
@@ -640,14 +642,14 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
   it('calls a leaping koi back before the gate and keeps its progress', () => {
     const pond = new Pond(); pond.reset();
     pond.setKoiState(60 * 60, false); pond.drainEvents();
-    pond.tap(160, 16);
+    expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
     for (let i = 0; i < 30; i++) pond.step(1 / 60, 'calm', false, false);
     expect(pond.cancelLeap()).toBe(true);
     expect(pond.drainEvents()).toEqual([{ kind: 'leap-cancelled' }]);
     expect(pond.fish.some(f => f.koi)).toBe(true);
     expect(pond.koiInfo()!.seconds).toBe(3600);
     // reduced motion settles a started leap at once
-    pond.tap(160, 16); pond.finishLeapNow();
+    expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' }); pond.finishLeapNow();
     expect(pond.drainEvents()).toEqual([{ kind: 'ascended' }]);
     expect(pond.fish.some(f => f.dragon)).toBe(true);
     expect(pond.fish.some(f => f.leap)).toBe(false);
@@ -658,7 +660,7 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     expect(lanes).toEqual([[104, 132], [138, 108], [116, 166], [178, 112], [210, 146], [84, 108], [244, 122], [204, 172], [158, 144]]);
     pond.setKoiState(60 * 60, false); pond.drainEvents();
     for (let i = 0; i < 60 * 30; i++) pond.step(1 / 60, 'calm', true, false);
-    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leap' });
+    expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
   });
 });
 

@@ -1,6 +1,8 @@
 # 开发与贡献
 
-PR 欢迎一切形式的改进：代码清理、Bug 修复、性能、跨平台支持、测试、像素动画与文档。本项目以 [MIT License](../../LICENSE) 发布，提交 PR 即视为同意 contribution 按 MIT 授权。
+语言切换：**简体中文** · [English](https://github.com/embarce/desktop-fish-tank/blob/master/docs/wiki/en/Development.md)
+
+PR 欢迎一切形式的改进：代码清理、Bug 修复、性能、跨平台支持、测试、像素动画与文档。本项目以 [MIT License](https://github.com/embarce/desktop-fish-tank/blob/master/LICENSE) 发布，提交 PR 即视为同意 contribution 按 MIT 授权。
 
 ## 环境
 
@@ -52,7 +54,7 @@ npm run art:logo       # 从 logo.ts 重新导出图标
 - 像素逻辑规格 **320×280**，2× 渲染到 640×560；桌宠模式 0.5×（320×280），只按 0.5 / 1 两档显示以保持锐利。
 - 修改美术请编辑 `art.ts` / `logo.ts` 并用 `scripts/` 中的脚本重新导出，不要手改导出图片。
 - 造景几何与文案的唯一来源是 `src/app/domain/scenery.ts`；像素绘制唯一来源是 `art.ts`；Tauri capabilities 保持最小权限。
-- 美术交付规范见 [美术交付任务书](../art/美术交付任务书.md) 与 [manifest.schema.json](../art/manifest.schema.json)。
+- 美术交付规范见 [美术交付任务书](https://github.com/embarce/desktop-fish-tank/blob/master/docs/art/%E7%BE%8E%E6%9C%AF%E4%BA%A4%E4%BB%98%E4%BB%BB%E5%8A%A1%E4%B9%A6.md) 与 [manifest.schema.json](https://github.com/embarce/desktop-fish-tank/blob/master/docs/art/manifest.schema.json)。
 
 ## PR 流程
 
@@ -68,4 +70,4 @@ npm run art:logo       # 从 logo.ts 重新导出图标
 - 领域/桥接边界重构、类型收紧、补充单测与浏览器回归
 - 新增同网格居民物种、翻译与文档完善
 
-更详细的架构与验证记录见 [ARCHITECTURE.md](../ARCHITECTURE.md)、[VALIDATION.md](../VALIDATION.md) 与 [NEXT.md](../NEXT.md)。
+更详细的架构与验证记录见 [ARCHITECTURE.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/ARCHITECTURE.md)、[VALIDATION.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/VALIDATION.md) 与 [NEXT.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/NEXT.md)。

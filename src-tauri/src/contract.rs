@@ -205,6 +205,54 @@ pub struct CompanionProgress {
 #[serde(rename_all = "lowercase")]
 pub enum Weather { Clear, Cloudy, Rain, Fog, Snow, Wind, Storm }
 
+/// Local-only conch configuration status. Never carries a key or a key suffix.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchStatus {
+    pub configured: bool,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub max_tokens: u32,
+    pub temperature: Option<f64>,
+    /// Last actual verification result: `unconfigured` | `connected` | `needs-check`.
+    pub state: String,
+    /// Short, non-sensitive description of the last verification (no provider payload).
+    pub note: Option<String>,
+}
+
+/// One visible turn sent to the native conch module for the current in-memory session.
+/// `images` holds compressed data URLs (PNG/JPEG/WebP/GIF) for user messages only.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchMessage {
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<String>,
+}
+
+/// One conch answer: the plain text plus whether it was cut short by a length limit.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchAnswer {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// Redacted, actionable failure. Never holds request bodies, headers, keys or provider text.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchFailure {
+    pub code: String,
+    pub message: String,
+    pub retry_after: Option<u32>,
+}
+
+impl std::fmt::Display for ConchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.message) }
+}
+impl std::error::Error for ConchFailure {}
+
 impl ArtSlot {
     pub fn parse(manifest: serde_json::Value) -> Result<ArtManifest, String> {
         let object = manifest.as_object().ok_or("美术包清单必须是对象")?;

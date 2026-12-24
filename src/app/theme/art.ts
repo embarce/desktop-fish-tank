@@ -6,7 +6,7 @@
  */
 import { clampResidentSelection, residentRoster, type ResidentSelection, type ResidentSpecies } from '../domain/model';
 import type { KoiStage } from '../domain/ascension';
-import { PILLARS, type PillarDef } from '../domain/scenery';
+import { CONCH, PILLARS, type PillarDef } from '../domain/scenery';
 
 export const LOGICAL_W = 320;
 export const LOGICAL_H = 280;
@@ -1595,6 +1595,77 @@ function buildClam(open: number): Pix {
 }
 
 const clamPixCache = [buildClam(0), buildClam(1)];
+
+/* ------------------------------------------------------------------ *
+ * Magic conch — original 20×16 golden shell, two slow breathing frames
+ * ------------------------------------------------------------------ */
+/** Mouth pixel inside the 20×16 sprite, where a restrained gold glint appears. */
+export const CONCH_MOUTH = { x: 15, y: 9 } as const;
+
+function buildConch(open: number): Pix {
+  const p = makePix(20, 16);
+  const ink = '#5b3a22', deep = '#a86b2f', shade = '#d2923f', body = '#e9b457', hi = '#f6d080', pale = '#ffe7ad';
+  const lip = open ? '#f2c36c' : '#e2a851';
+  // contact shadow on the sand, stepped rather than blurred
+  rect(p, 3, 13, 14, 1, '#c99968');
+  rect(p, 5, 14, 10, 1, '#d8ab79');
+  // spiral shell: a pointed left tip widening into a rounded golden whorl
+  ellipse(p, 10, 9, 8, 6, ink);
+  ellipse(p, 10, 8.6, 7.2, 5.3, body);
+  ellipse(p, 8.8, 7.2, 5.2, 3.4, hi);
+  ellipse(p, 7.5, 6.5, 2.8, 1.6, pale);
+  // shaded underside and spiral ridges, matching the reef's hard pixel language
+  for (let x = 4; x <= 12; x++) {
+    put(p, x, 12 + (x > 7 ? 1 : 0), shade);
+    put(p, x, 13 + (x > 7 ? 1 : 0), deep);
+  }
+  for (const [x0, y0, x1, y1] of [[5, 6, 6, 11], [8, 4, 9, 12], [11, 4, 12, 12]] as const) {
+    line(p, x0, y0, x1, y1, deep, 1);
+    put(p, x0 - 1, y0 + 1, hi);
+  }
+  // pointed spire on the left
+  line(p, 2, 10, 5, 7, ink, 2);
+  line(p, 2, 10, 5, 9, shade, 1);
+  put(p, 1, 10, ink);
+  // aperture on the right: dark hollow framed by a thick pale lip
+  const top = open ? 6 : 7, bottom = open ? 12 : 11;
+  rect(p, 14, top, 4, bottom - top + 1, ink);
+  rect(p, 15, top + 1, 2, bottom - top - 1, '#6b3c24');
+  rect(p, 14, top, 1, bottom - top + 1, lip);
+  rect(p, 17, top, 1, bottom - top + 1, pale);
+  put(p, 16, top, pale); put(p, 16, bottom, shade);
+  put(p, 18, top + 1, ink); put(p, 18, bottom - 1, ink);
+  outline(p, ink);
+  return p;
+}
+
+const conchPixCache = [buildConch(0), buildConch(1)];
+export function conchPix(frame: number): Pix { return conchPixCache[frame & 1]!; }
+
+export interface ConchPaintOptions {
+  /** 0 = closed, 1 = gently open. Reduced motion holds a single frame. */
+  frame?: number;
+  /** `off` = unconfigured, `blink` = configured connection, `steady` = answering. */
+  glow?: 'off' | 'blink' | 'steady';
+  /** Only used when glow is `blink`; true for the brief lit beat. */
+  lit?: boolean;
+}
+
+/** Paint the conch on the foreground sand, after the reef and moving plants. */
+export function paintConch(ctx: CanvasRenderingContext2D, opts: ConchPaintOptions = {}): void {
+  const frame = opts.frame ?? 0;
+  const glow = opts.glow ?? 'off';
+  drawSprite(ctx, pixCanvas(`conch:${frame}`, () => conchPix(frame)), CONCH.sprite.x, CONCH.sprite.y);
+  if (glow === 'off') return;
+  const x = CONCH.sprite.x + CONCH_MOUTH.x, y = CONCH.sprite.y + CONCH_MOUTH.y;
+  if (glow === 'steady') {
+    ctx.fillStyle = '#fff2c4';
+    ctx.fillRect(x, y, 2, 2);
+  } else if (opts.lit) {
+    ctx.fillStyle = '#ffe6ab';
+    ctx.fillRect(x, y, 1, 1);
+  }
+}
 
 /* ------------------------------------------------------------------ *
  * Reef compositing to canvas

@@ -1,7 +1,7 @@
 //! Frameless window placement, native material clipping, and lifecycle. No transparent hit-test hack.
 use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_store::StoreExt;
 
 /// Last user-chosen top-left corner in physical pixels, captured from real
@@ -221,6 +221,63 @@ pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+const CONCH_WIDTH: f64 = 380.0;
+const CONCH_HEIGHT: f64 = 500.0;
+
+/// First-open placement: default to the centre of the work area (same feel as the
+/// settings window) so the tank never covers it; fall back to positions beside the
+/// tank only when the centre would overlap it, and clamp inside the work area.
+pub fn place_conch(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let conch = app.get_webview_window("conch").ok_or("缺少海螺窗口")?;
+    let tank = app.get_webview_window("tank").ok_or("缺少鱼缸窗口")?;
+    let monitor = conch.primary_monitor()?.or_else(|| tank.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return Ok(()); };
+    let factor = monitor.scale_factor();
+    let work = monitor.work_area();
+    let wx = work.position.x as f64 / factor;
+    let wy = work.position.y as f64 / factor;
+    let ww = work.size.width as f64 / factor;
+    let wh = work.size.height as f64 / factor;
+    let tank_pos = tank.outer_position()?;
+    let tank_size = tank.outer_size()?;
+    let tx = tank_pos.x as f64 / factor;
+    let ty = tank_pos.y as f64 / factor;
+    let tw = tank_size.width as f64 / factor;
+    let th = tank_size.height as f64 / factor;
+    let gap = 12.0;
+    let fits = |x: f64, y: f64| x >= wx && y >= wy && x + CONCH_WIDTH <= wx + ww && y + CONCH_HEIGHT <= wy + wh;
+    let overlaps_tank = |x: f64, y: f64| x < tx + tw && x + CONCH_WIDTH > tx && y < ty + th && y + CONCH_HEIGHT > ty;
+    let centre = (wx + (ww - CONCH_WIDTH) / 2.0, wy + (wh - CONCH_HEIGHT) / 2.0);
+    let candidates = [
+        centre,
+        (tx + (tw - CONCH_WIDTH) / 2.0, ty - CONCH_HEIGHT - gap),
+        (tx - CONCH_WIDTH - gap, ty + (th - CONCH_HEIGHT) / 2.0),
+        (tx + tw + gap, ty + (th - CONCH_HEIGHT) / 2.0),
+        (tx + (tw - CONCH_WIDTH) / 2.0, ty + th + gap),
+    ];
+    let (mut x, mut y) = candidates[0];
+    for (cx, cy) in candidates {
+        if fits(cx, cy) && !overlaps_tank(cx, cy) { x = cx; y = cy; break; }
+    }
+    let clamp = |value: f64, min: f64, max: f64| value.clamp(min, (max - min).max(0.0) + min);
+    x = clamp(x, wx, wx + ww - CONCH_WIDTH);
+    y = clamp(y, wy, wy + wh - CONCH_HEIGHT);
+    let _ = conch.set_size(tauri::LogicalSize::new(CONCH_WIDTH, CONCH_HEIGHT));
+    conch.set_position(tauri::LogicalPosition::new(x, y))?;
+    Ok(())
+}
+
+/// Mirror the tank's always-on-top state onto the conch window. Deliberately
+/// keeps Tauri's floating level instead of the tank's dock-level: at
+/// NSStatusWindowLevel the conch window covered the macOS pinyin candidate
+/// window, blocking IME input.
+pub fn sync_conch_layer(app: &AppHandle, always_on_top: bool, above_dock: bool) {
+    let _ = above_dock;
+    if let Some(conch) = app.get_webview_window("conch") {
+        let _ = conch.set_always_on_top(always_on_top);
+    }
+}
+
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     match (window.label(), event) {
         ("tank", WindowEvent::CloseRequested { .. }) => { let _ = window.app_handle().exit(0); }
@@ -232,6 +289,16 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         ("settings", WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             let _ = window.hide();
+        }
+        // Closing the conch ends this conversation: release the in-flight request,
+        // clear the session token and hide the same webview for the next click.
+        ("conch", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            crate::conch::cancel_inflight();
+            crate::conch::next_generation();
+            let app = window.app_handle();
+            let _ = window.hide();
+            let _ = app.emit("conch-closed", ());
         }
         _ => {}
     }

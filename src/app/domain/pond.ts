@@ -360,12 +360,17 @@ export class Pond {
   }
   /** True while a koi is leaping or the new dragon is still diving back in (the gate stays up for the whole ceremony). */
   ceremony(): boolean { return this.fish.some(fish => fish.leap); }
-  /** The gate is shown only for a ready koi or while its leap/landing ceremony is in progress. */
-  gateVisible(): boolean { return this.gateReady() || this.ceremony(); }
+  /** The gate itself only appears for the leap/landing ceremony; readiness uses a compact prompt instead. */
+  gateVisible(): boolean { return this.ceremony(); }
   /** Whether a koi has ever ascended (the guardian dragon is selectable). */
   isUnlocked(): boolean { return this.unlocked; }
   /** Events since the last call: stage-ups, the koi becoming ready, a cancelled leap, an ascension. */
   drainEvents(): PondEvent[] { const out = this.events; this.events = []; return out; }
+  /** Summon the gate and begin the one-click leap sequence for a ready koi. */
+  beginGateLeap(): TapOutcome {
+    if (!this.gateReady()) return { kind: 'gate', action: 'none' };
+    return this.tapGate();
+  }
   /** Call a leaping koi back before it reaches the gate (the window was hidden, the shelf opened, …). */
   cancelLeap(): boolean {
     const koi = this.fish.find(fish => fish.koi && fish.leap);
@@ -742,7 +747,7 @@ export class Pond {
   tap(x: number, y: number): TapOutcome {
     const spot = spotAt(x, y);
     if (spot) return this.tapSpot(spot);
-    if (this.gateVisible() && gateAt(x, y)) return this.tapGate();
+    if (this.gateVisible() && gateAt(x, y)) return this.beginGateLeap();
     const pillar = pillarAt(x, y);
     if (pillar) return this.tapPillar(pillar, y);
     this.ripples.push({ x, y, age: 0, size: 15 });

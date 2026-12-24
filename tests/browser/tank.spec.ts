@@ -110,6 +110,12 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
       const readyPage = await page.context().newPage();
       await readyPage.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 0.5, tankResidents: { mode: 'single', species: ['koi'] } })));
       await readyPage.goto('/?koiMinutes=60'); await readyPage.evaluate(() => document.fonts.ready);
+      await expect(readyPage.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+      await expect(readyPage.locator('.tide-root')).toHaveAttribute('data-gate-ready', 'on');
+      await expect(readyPage.locator('.gate-prompt')).toBeVisible();
+      await expect(readyPage.locator('.clock-time')).toBeVisible();
+      await readyPage.locator('.gate-prompt').click();
+      await expect(readyPage.locator('.gate-prompt')).toBeHidden();
       await expect(readyPage.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
       await expect(readyPage.locator('.clock-time')).toBeHidden();
       const gateStats = readyPage.locator('.clock-plate .pet-stats');
@@ -225,6 +231,7 @@ test('picks single fish or a school (single species or mixed) live; the koi come
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+  await expect(tank.locator('.gate-prompt')).toBeHidden();
   await expect(tank.locator('.clock-time')).toBeVisible();
   await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
   await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
@@ -297,6 +304,7 @@ test('picks single fish or a school (single species or mixed) live; the koi come
 test('the koi needs an open hour before it may leap the gate; then it becomes 阿曜 and unlocks the dragon', async ({ page }) => {
   await page.goto('/?koiMinutes=58');
   await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+  await expect(page.locator('.gate-prompt')).toBeHidden();
   await expect(page.locator('.clock-time')).toBeVisible();
   await expect(page.locator('.tank-tip')).not.toContainText('可以跃龙门');
   await expect(page.locator('.state-stats')).toContainText('已运行');
@@ -305,10 +313,19 @@ test('the koi needs an open hour before it may leap the gate; then it becomes �
   await page.mouse.click(gate.x, gate.y);
   await expect(page.locator('.tank-tip')).not.toContainText('要满 1 小时才有资格');
   await page.goto('/?koiMinutes=60');
+  // Readiness is a compact prompt and the clock stays in place until the user
+  // invites the gate. Clicking starts the gate descent and leap in one gesture.
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-gate-ready', 'on');
+  await expect(page.locator('.gate-prompt')).toBeVisible();
+  await expect(page.locator('.clock-time')).toBeVisible();
+  await expect(page.locator('.tank-tip')).toContainText('可以跃龙门');
+  await page.locator('.gate-prompt').click();
   // The gate descends over 1.5 s, so an early frame exposes fewer gate pixels
   // than the fully landed gate. The top canvas band contains no other scenery.
   await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
-  await expect(page.locator('.tank-tip')).toContainText('可以跃龙门');
+  await expect(page.locator('.gate-prompt')).toBeHidden();
+  await expect(page.locator('.tank-tip')).toContainText('朝龙门跃去');
   await expect(page.locator('.clock-time')).toBeHidden();
   const gatePixels = () => page.locator('.aquarium canvas').evaluate(canvas => {
     const ctx = (canvas as HTMLCanvasElement).getContext('2d')!;
@@ -321,8 +338,6 @@ test('the koi needs an open hour before it may leap the gate; then it becomes �
   const landed = await gatePixels();
   expect(entering).toBeGreaterThan(0);
   expect(landed).toBeGreaterThan(entering);
-  await page.mouse.click(gate.x, gate.y);
-  await expect(page.locator('.tank-tip')).toContainText('朝龙门跃去');
   await expect(page.locator('.gate-banner')).toHaveClass(/show/);
   await expect(page.locator('.gate-banner')).toContainText('鱼跃龙门');
   await expect(page.locator('.gate-banner')).toContainText('守护龙「阿曜」已解锁');
