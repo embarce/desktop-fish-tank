@@ -654,6 +654,27 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     expect(pond.fish.some(f => f.dragon)).toBe(true);
     expect(pond.fish.some(f => f.leap)).toBe(false);
   });
+  it('lets an unlocked keeper arm a replay without removing normal koi growth', () => {
+    const pond = new Pond(); pond.reset();
+    pond.setKoiState(0, true); pond.drainEvents();
+    expect(pond.gateReady()).toBe(false);
+    pond.setReplayReady(true);
+    expect(pond.gateReady()).toBe(true);
+    expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
+    expect(pond.tap(160, 16)).toMatchObject({ kind: 'gate', action: 'leaping' });
+    expect(pond.cancelLeap()).toBe(true);
+    expect(pond.gateReady()).toBe(true);
+    expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
+    pond.finishLeapNow();
+    expect(pond.koiInfo()).toBeNull();
+    // The normal raising loop is still available for a newly selected koi.
+    pond.setResidents({ mode: 'school', species: ['koi'] });
+    pond.setKoiState(15 * 60, true); pond.drainEvents();
+    expect(pond.koiInfo()).toEqual({ seconds: 900, stage: 'carp' });
+    expect(pond.gateReady()).toBe(false);
+    pond.setReplayReady(true);
+    expect(pond.gateReady()).toBe(true);
+  });
   it('lets a sleeping koi leap at night and keeps the default lanes for the nine fish', () => {
     const pond = new Pond(); pond.reset();
     const lanes = pond.fish.filter(f => f.kind !== 'koi').map(f => [f.hx, f.hy]);

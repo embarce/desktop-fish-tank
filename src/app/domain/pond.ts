@@ -310,6 +310,8 @@ export class Pond {
   /** Open-tank seconds the koi has been raised for, and whether a koi has ever ascended. */
   private koiSeconds = 0;
   private unlocked = false;
+  /** Once unlocked, a settings action may arm one replay without waiting for the hour again. */
+  private replayReady = false;
   private selection: ResidentSelection = clampResidentSelection(undefined);
 
   constructor(selection: ResidentSelection = clampResidentSelection(undefined), unlocked = false) {
@@ -331,6 +333,7 @@ export class Pond {
     this.cancelLeap();
     this.selection = next;
     this.fish = this.buildSchool();
+    if (!this.fish.some(fish => fish.koi)) this.replayReady = false;
     this.sparks = []; this.sparkClock = 0;
     this.fireworks = []; this.bursts = [];
     this.nextVisitAt = Math.max(this.nextVisitAt, this.lifeTime + 25);
@@ -341,6 +344,7 @@ export class Pond {
     const before = koiStage(this.koiSeconds), was = koiQualified(this.koiSeconds);
     const lockChanged = unlocked !== this.unlocked;
     this.koiSeconds = Math.max(0, seconds); this.unlocked = unlocked;
+    if (!this.unlocked) this.replayReady = false;
     // Unlocking lets a selected guardian dragon into the tank.
     if (lockChanged && this.selection.species.includes('dragon')) { this.cancelLeap(); this.fish = this.buildSchool(); return; }
     const koi = this.fish.find(fish => fish.koi);
@@ -356,8 +360,10 @@ export class Pond {
   /** The gate waits for a qualified koi only when the single dragon slot is still free. */
   gateReady(): boolean {
     const koi = this.koiInfo();
-    return !!koi && koiQualified(koi.seconds) && !this.fish.some(fish => fish.dragon);
+    return !!koi && (koiQualified(koi.seconds) || (this.replayReady && this.unlocked)) && !this.fish.some(fish => fish.dragon);
   }
+  /** Permanently unlocked koi may be armed for a replay without resetting their normal growth progress. */
+  setReplayReady(ready: boolean): void { this.replayReady = ready && this.unlocked; }
   /** True while a koi is leaping or the new dragon is still diving back in (the gate stays up for the whole ceremony). */
   ceremony(): boolean { return this.fish.some(fish => fish.leap); }
   /** The gate itself only appears for the leap/landing ceremony; readiness uses a compact prompt instead. */
@@ -398,6 +404,7 @@ export class Pond {
     this.spotBubbleClock = 0; this.lifeTime = 0; this.nextVisitAt = AMBIENT_FIRST_VISIT;
     this.rustle = 0; this.resting = false;
     this.fireworks = []; this.bursts = []; this.events = [];
+    this.replayReady = false;
   }
 
   private buildSchool(): Fish[] {
@@ -787,7 +794,7 @@ export class Pond {
     const koi = this.fish.find(fish => fish.koi);
     if (!koi?.koi) return { kind: 'gate', action: 'none' };
     if (this.fish.some(fish => fish.dragon)) return { kind: 'gate', action: 'dragon' };
-    if (!koiQualified(koi.koi.seconds)) return { kind: 'gate', action: 'young', seconds: koi.koi.seconds };
+    if (!koiQualified(koi.koi.seconds) && !(this.replayReady && this.unlocked)) return { kind: 'gate', action: 'young', seconds: koi.koi.seconds };
     if (koi.leap) return { kind: 'gate', action: 'leaping' };
     const hide = koi.hide;
     if (koi.startle > 0 || (hide && hide.mode !== 'sleep')) return { kind: 'gate', action: 'hiding' };
@@ -1386,7 +1393,7 @@ export class Pond {
     dragon.dragon = body; dragon.leap = { phase: 'land', t: 0 };
     this.fish.push(dragon);
     // The koi is consumed and the dragon's lock opens: the tank persists both.
-    this.koiSeconds = 0; this.unlocked = true;
+    this.koiSeconds = 0; this.unlocked = true; this.replayReady = false;
     this.selection = clampResidentSelection({ mode: this.selection.mode, species: [...this.selection.species.filter(kind => kind !== 'koi' && kind !== 'dragon'), 'dragon'] });
     this.events.push({ kind: 'ascended' });
     this.bursts = [

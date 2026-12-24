@@ -190,6 +190,22 @@ export async function koiUnlock(): Promise<void> {
 export async function onKoiChanged(callback: () => void): Promise<UnlistenFn> {
   return isTauri() ? listen('koi-changed', () => callback()) : async () => {};
 }
+/** Permanently unlocked koi can be prepared for one replay from the settings window. */
+export async function prepareKoiLeap(): Promise<void> {
+  if (isTauri()) { await invoke('prepare_koi_leap'); return; }
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel('lantern-tide-events');
+  channel.postMessage({ type: 'koi-leap-prepared' });
+  channel.close();
+}
+export async function onKoiLeapPrepared(callback: () => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen('koi-leap-prepared', () => callback());
+  if (typeof BroadcastChannel === 'undefined') return async () => {};
+  const channel = new BroadcastChannel('lantern-tide-events');
+  const handler = (event: MessageEvent) => { if (event.data?.type === 'koi-leap-prepared') callback(); };
+  channel.addEventListener('message', handler);
+  return () => { channel.removeEventListener('message', handler); channel.close(); };
+}
 let mockCompanion: CompanionState = { firstLaunchAt: new Date(Date.now() - 11 * 86400_000).toISOString(), runSeconds: 86 * 3600 + 20 * 60, openDays: 9, todaySeconds: 0, lastOpenDay: '' };
 export async function companionState(): Promise<CompanionState> {
   if (isTauri()) return invoke<CompanionState>('companion_state');

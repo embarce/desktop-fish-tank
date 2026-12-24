@@ -347,6 +347,35 @@ test('the koi needs an open hour before it may leap the gate; then it becomes �
   await expect(page.locator('.tide-root')).toHaveAttribute('data-species', /dragon/);
   await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
 });
+test('an unlocked koi can be prepared for a permanent replay from settings while normal raising stays available', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 640, height: 560 }, deviceScaleFactor: 1 });
+  await context.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({
+    tankScale: 1,
+    tankResidents: { mode: 'single', species: ['dragon'] },
+  })));
+  const tank = await context.newPage();
+  const settings = await context.newPage();
+  await tank.goto('/');
+  await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'dragon');
+  const prepare = settings.getByRole('button', { name: '准备鱼跃龙门' });
+  await expect(prepare).toBeVisible();
+  await expect(settings.locator('.koi-replay-line')).toContainText('首次跃门已永久解锁');
+  await expect(tank.locator('.gate-prompt')).toBeHidden();
+  await prepare.click();
+  await expect(settings.locator('.koi-replay-line')).toContainText('已准备好');
+  await expect(settings.getByRole('radio', { name: /龙鲤/ })).toBeChecked();
+  await expect(settings.locator('.species-note').first()).toContainText('鱼苗');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'koi');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate-ready', 'on');
+  await expect(tank.locator('.clock-time')).toBeVisible();
+  await expect(tank.locator('.gate-prompt')).toBeVisible();
+  await tank.locator('.gate-prompt').click();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+  await expect(tank.locator('.gate-prompt')).toBeHidden();
+  await context.close();
+});
 test('the top-right toolbar hides, peeks at the corner, and can be restored from settings', async ({ page, context }) => {
   await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
   await page.reload();
