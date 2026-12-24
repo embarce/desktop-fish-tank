@@ -3,8 +3,7 @@ use crate::contract::{FileCategory, ShelfOrigin, ShelvedFile};
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(non_camel_case_types)]
+#[allow(non_camel_case_types, dead_code)]
 pub type CFRef = *mut core::ffi::c_void;
 
 #[cfg(target_os = "macos")]
@@ -126,6 +125,7 @@ pub(crate) mod mac {
             Ok(())
         })
     }
+    #[allow(dead_code)]
     pub fn tick(active: Option<i32>) -> (u64, Option<String>) {
         use std::ffi::c_void;
         #[repr(C)] struct RawCG { x: f64, y: f64, flags: u64 }
@@ -192,7 +192,7 @@ pub fn set_clipboard(paths: &[PathBuf]) -> Result<(), String> {
 }
 
 /// Foreground context is deliberately opt-in, read-only, and not stored.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 fn foreground_key(value: &str) -> Option<String> {
     let lower = value.to_ascii_lowercase();
     if lower.starts_with("code") || lower.contains("vscode") || lower.contains("jetbrains") || lower.contains("zed") || lower.contains("xcode") { Some("focus".into()) }
@@ -230,7 +230,7 @@ pub fn describe(raw: RawFile, id: u64) -> Result<ShelvedFile, String> {
 }
 
 /// A coarse user-idle hint, never keystrokes or the contents of other applications.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub fn idle_hint() -> (u64, Option<String>) {
     #[cfg(target_os = "macos")]
     { mac::tick(None) }

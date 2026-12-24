@@ -15,6 +15,7 @@ impl DragRect {
             && self.width <= 4096.0 && self.height <= 4096.0
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn contains(self, x: f64, y: f64) -> bool {
         self.is_valid()
             && x >= self.x && x <= self.x + self.width
@@ -30,6 +31,7 @@ pub fn normalize(mut regions: Vec<DragRect>) -> Vec<DragRect> {
     regions
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hit(regions: &[DragRect], x: f64, y: f64) -> bool {
     regions.iter().any(|region| region.contains(x, y))
 }
