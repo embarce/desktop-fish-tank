@@ -43,7 +43,7 @@ fn snapshot(state: State<'_, AppState>) -> Snapshot { state.snapshot.lock().unwr
 fn environment(state: State<'_, AppState>) -> Environment { state.environment.lock().unwrap_or_else(|p| p.into_inner()).clone() }
 
 /// Apply a sampler result to the shared snapshot, persist it to SQLite, and notify windows.
-fn record_sample(app: &AppHandle, result: Option<metrics::Resource>) -> Snapshot {
+fn record_sample(app: &AppHandle, result: Option<metrics::Resource>, ambient: Option<&metrics::Ambient>) -> Snapshot {
     let state = app.state::<AppState>();
     let next = {
         let mut reading = state.snapshot.lock().unwrap_or_else(|p| p.into_inner());
@@ -54,6 +54,7 @@ fn record_sample(app: &AppHandle, result: Option<metrics::Resource>) -> Snapshot
             if result.disk.is_none() { missing.push("disk".to_owned()); }
             metrics::apply_sample(&mut reading, &result, missing);
         }
+        if let Some(ambient) = ambient { metrics::apply_ambient(&mut reading, ambient); }
         reading.revision += 1; reading.sampled_at = now();
         reading.clone()
     };
@@ -68,12 +69,14 @@ fn record_sample(app: &AppHandle, result: Option<metrics::Resource>) -> Snapshot
 async fn sample_now(app: AppHandle) -> Result<Snapshot, String> {
     let job = metrics::sample_resources();
     let result = tauri::async_runtime::spawn_blocking(move || job.join().ok()).await.ok().flatten();
-    Ok(record_sample(&app, result))
+    let ambient = tauri::async_runtime::spawn_blocking(|| { let mut sampler = metrics::AmbientSampler::new(); sampler.force() }).await.ok();
+    Ok(record_sample(&app, result, ambient.as_ref()))
 }
 
 /// Background history sampler. Runs off the UI thread and never starts before AppState exists.
 fn spawn_sampler(app: AppHandle, stop: Arc<AtomicBool>) {
     let spawned = std::thread::Builder::new().name("tide-sampler".into()).spawn(move || {
+        let mut ambient = metrics::AmbientSampler::new();
         loop {
             let mut waited = Duration::ZERO;
             while waited < SAMPLE_INTERVAL {
@@ -84,7 +87,8 @@ fn spawn_sampler(app: AppHandle, stop: Arc<AtomicBool>) {
             }
             if stop.load(Ordering::Relaxed) { return; }
             let result = metrics::sample_resources().join().ok();
-            record_sample(&app, result);
+            let reading = ambient.tick();
+            record_sample(&app, result, Some(&reading));
         }
     });
     if spawned.is_err() { eprintln!("metrics sampler thread could not start"); }
@@ -587,7 +591,7 @@ pub fn run() {
             let _ = ArtSlot::parse(serde_json::to_value(&manifest)?)?;
             let sampler_stop = Arc::new(AtomicBool::new(false));
             app.manage(AppState {
-                snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "memory".into(), "disk".into(), "battery".into()] }),
+                snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, device_temp_c: None, thermal_state: None, fan_rpm_percent: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "memory".into(), "disk".into(), "battery".into(), "charging".into(), "temperature".into(), "thermal-state".into()] }),
                 environment: Mutex::new(Environment { weather: None, hint: None, updated_at: now() }),
                 worker: Arc::new(porter::Worker { inner: Mutex::new(ledger) }), porter_dir: Arc::new(cache_dir), art_manifest: Mutex::new(manifest),
                 layer_op: Mutex::new(()), _settings: build_store(app.handle())?,

@@ -544,3 +544,78 @@ test('whale-maid swimmer 小鲸 is selectable in settings and lives in the tank'
   await tank.waitForTimeout(600);
   await tank.screenshot({ path: '.qa/tank-whale.png' });
 });
+
+test('hardware mapping: labelled preview readings become boiling water, exact status lines and keep transparent water', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 640, height: 560 }, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  await page.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
+  await page.goto('/?temp=94&cpu=88&memory=92&battery=8&charging=0&disk=4');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-size', 'full');
+  // Two 5 s samples confirm the stage; startup quotes wait 10 s.
+  await expect.poll(() => page.evaluate(() => ({ ...document.body.dataset })), { timeout: 18_000 }).toMatchObject({
+    heat: 'boiling', flow: 'surge', pressure: 'critical', tide: 'critical', storage: 'critical',
+  });
+  await expect(page.locator('.state-read')).toContainText('水像烧开了');
+  await expect(page.locator('.tank-tip')).toContainText('设备温度 94°C（实测）');
+  await expect(page.locator('.tank-tip')).toContainText('水已经咕嘟咕嘟了');
+  await expect(page.locator('.state-plate')).toHaveAttribute('aria-label', /水像烧开了.*设备温度 94°C/);
+  // Clicking the status plate opens exact readings and the source, and hides the transient tip to avoid overlap.
+  await page.locator('.state-plate').click();
+  const detail = page.locator('.state-detail');
+  await expect(detail).toBeVisible();
+  await expect(detail).toContainText('潮水很急 · CPU 88%');
+  await expect(detail).toContainText('水色偏浑 · 内存 92%');
+  await expect(detail).toContainText('设备温度 94°C（实测）');
+  await expect(detail).toContainText('电量 8%（未接电）');
+  await expect(detail).toContainText('磁盘可用不足 5%');
+  await expect(page.locator('.tank-tip')).not.toHaveClass(/show/);
+  const boxes = await page.evaluate(() => {
+    const box = (selector: string) => { const r = document.querySelector(selector)!.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
+    return { clock: box('.clock-plate'), detail: box('.state-detail') };
+  });
+  expect(boxes.detail.x).toBeGreaterThanOrEqual(0);
+  expect(boxes.detail.x + boxes.detail.width).toBeLessThanOrEqual(640);
+  expect(boxes.detail.y).toBeGreaterThanOrEqual(boxes.clock.y + boxes.clock.height - 1);
+  // Warm tint / fog use source-atop: empty desktop pixels stay fully transparent.
+  const alpha = await page.evaluate(() => {
+    const canvas = document.querySelector('canvas')!; const ctx = canvas.getContext('2d')!;
+    const points: readonly (readonly [number, number])[] = [[4, 4], [316, 6], [4, 276], [316, 120]];
+    return points.map(([x, y]) => ctx.getImageData(x * 4, y * 4, 1, 1).data[3]);
+  });
+  expect(alpha).toEqual([0, 0, 0, 0]);
+  await context.close();
+});
+
+test('hardware mapping: unknown sensors stay neutral and are explained without invented values', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 640, height: 560 }, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  await page.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
+  await page.goto('/?temp=&thermal=&battery=&disk=');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-size', 'full');
+  await expect.poll(() => page.evaluate(() => ({ ...document.body.dataset }))).toMatchObject({ heat: 'unknown', tide: 'unknown', storage: 'unknown' });
+  await expect(page.locator('.state-read')).toContainText('潮汐平稳');
+  await page.locator('.state-plate').click();
+  const detail = page.locator('.state-detail');
+  await expect(detail).toContainText('未读到温度，不触发沸腾');
+  await expect(detail).toContainText('电量未知，不触发潮位');
+  await expect(detail).toContainText('磁盘可用未知，礁床保持原样');
+  await expect(detail).not.toContainText('°C');
+  await context.close();
+});
+
+test('settings show temperature, thermal state and battery sources, with a mapping switch', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 520, height: 640 }, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  await page.goto('/?view=settings&temp=94&thermal=critical&battery=8&charging=0&disk=4');
+  await page.evaluate(() => document.fonts.ready);
+  const row = (key: string) => page.locator(`.metric-value[data-metric="${key}"]`);
+  await expect(row('temperature')).toHaveText('94°C · 预览');
+  await expect(row('thermal')).toHaveText('critical · 临界');
+  await expect(row('battery')).toHaveText('8% · 未接电 · 预览');
+  await expect(row('disk')).toHaveText('4%');
+  const mapping = page.getByRole('switch', { name: '随系统状态变化' });
+  await expect(mapping).toBeChecked();
+  await mapping.uncheck();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-settings') ?? '{}').hardwareMapping)).toBe(false);
+  await context.close();
+});

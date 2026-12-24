@@ -2,10 +2,17 @@
 export type MetricKey = 'cpu' | 'memory' | 'disk' | 'battery';
 export interface MetricReading { value: number | null; known: boolean; }
 export interface Platform { os: string; capabilities: string[]; }
+export type ThermalState = 'nominal' | 'fair' | 'serious' | 'critical';
 export interface Snapshot {
   revision: number; sampledAt: string;
   cpuPercent: number | null; memoryPercent: number | null; diskFreePercent: number | null;
   batteryPercent: number | null; charging: boolean | null; focusMinutes: number;
+  /** Highest trusted CPU/SoC package or core reading in °C; null when unavailable. */
+  deviceTempC?: number | null;
+  /** Public OS thermal-pressure level; null when the platform has no interface or sampling failed. */
+  thermalState?: ThermalState | null;
+  /** Optional P1 fan speed as a percentage of the device's trusted maximum. */
+  fanRpmPercent?: number | null;
   platform: Platform; errors: string[];
 }
 export type Stress = 'calm' | 'busy' | 'surge';
@@ -130,6 +137,8 @@ export function residentRoster(selection: ResidentSelection, unlocked = true): R
 export interface Settings {
   sound: boolean; ambient: boolean; reducedMotion: boolean; autoWeather: boolean;
   weather: WeatherKind | null; forecastCity: string; contextHint: boolean; wear: boolean; keepAwake: boolean; autoStart: boolean;
+  /** When false, hardware readings still show in settings but the tank stays calm. */
+  hardwareMapping: boolean;
   /** Tank window size as a multiple of its full 640×560 layout (0.5 desktop pet or 1 standard). */
   tankScale: number;
   /** Whether the right-hand care rail is folded away to leave the water unobstructed. */

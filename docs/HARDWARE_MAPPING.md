@@ -1,6 +1,6 @@
 # 潮汐窗 · 硬件读数与水下世界映射
 
-日期：2026-12-23。状态：交互与视觉映射设计稿，尚未实现。
+日期：2026-12-23。状态：已实现（分支 `feat/hardware-mapping`），实现记录见第 15 节。
 
 本文定义硬件读数如何变成鱼缸里的**水、气泡、生物、造景和语录**。核心目标是：电脑状态不靠弹窗喊出来，而是让整缸水自然地“有反应”。
 
@@ -535,4 +535,34 @@ export function pickHardwareQuote(change: HabitatTransition, ctx: QuoteContext):
 4. **磁盘语义**：只动沙地光点和珍珠高光，不改变鱼的行为——是否同意？这样可避免“磁盘少了鱼就挨饿”的坏隐喻。
 5. **低电量表现**：电量只让潮位降低、鱼群下沉和降速 8–18%，是否足够可感知又不影响可玩性。
 6. **语录频次**：硬件档位变化才提示，同维度 20 分钟冷却，critical 才配精确数值；是否认可。
+
+## 15. 实现记录
+
+日期：2026-12-24。MVP 与 P1 的领域、渲染、语录、设置页和原生采样均已落地；第 14 节按推荐项实现（70/80/90°C 默认档、`boiling` 目标 34 颗活跃热泡、磁盘只改沙地光点与珍珠高光、电量只降潮位与游速、硬件语录仅档位变化触发）。
+
+| 文件 | 实际改动 |
+| --- | --- |
+| `src/app/domain/habitat.ts`（新） | `HabitatState`、五维阈值/滞回/连续确认、CPU 15 秒 EMA、温度+系统热状态合并、45 秒冷却、字段陈旧回 `unknown`、`creatureClimate()` 组合 pace/depth/shelter、状态牌详情、`H01–H24` 语录与 `HardwareQuoteDirector`。 |
+| `src/app/domain/tide.ts` | 保留旧 `tide()` / `Stress` 兼容；CPU busy 文案移除“水暖”暗示，改为水流描述。 |
+| `src/app/domain/model.ts` / `bridge.ts` | `Snapshot` 增加 `deviceTempC` / `thermalState` / `fanRpmPercent`；`Settings.hardwareMapping`；浏览器预览支持 `?cpu=&memory=&temp=&thermal=&battery=&charging=&disk=&fan=`，模拟快照带 `preview` 标记并在设置页与状态详情标为“预览”。 |
+| `src/app/domain/pond.ts` | `step()` 接收 `HabitatState`（保留旧四参签名兼容测试）；每鱼 `pace/depthBias`、河豚 60% / 海龟 40% 水流响应、章鱼避热与躲藏偏好、海龟靠柱影、龙盘柱/龙气随水流与高温变化、鱼食受水流轻推；`BubbleDirector` 统一 `breath/current/pressure/heat/user` 预算、硬上限 64/24、成组热泡与水面破泡。 |
+| `src/app/theme/art.ts` | 新增 `paintWaterBack` / `paintWaterFront`：水面折光、CPU 流线、内存像素雾带（`source-atop`）、暖色叠层、两侧蒸汽、热泡破圈、固定热源气孔、沙地微光；`paintReefMotion` 接 flow/pressure/heat/tide/storage，海草、海马、珍珠贝开合与珍珠高光按档位变化；`paintNightLights` 随低潮变暗变少。 |
+| `src/components/tank.ts` | 每帧只消费一份 `HabitatState`；按新图层顺序绘制；状态牌简短状态词 + 点击/悬停精确读数弹层；读屏 `aria-label` 仅档位变化时更新；硬件语录优先级接入顶部提示；减少动态下慢速步进与 24 颗气泡上限；开启水声时高温有极轻气泡音。 |
+| `src/components/settings.ts` | 系统状态新增设备温度、系统热状态、电量三行与来源说明，实时订阅快照；界面卡片新增“随系统状态变化”开关（关闭后鱼缸平静，读数仍保留）。 |
+| `src-tauri/src/{contract,metrics,lib}.rs` | 快照新增可空温度/热状态/风扇字段；Linux 读取 `hwmon`/`thermal_zone` CPU/SoC 温度与 `power_supply` 电池，可选风扇百分比；macOS 用 `NSProcessInfo.thermalState` 与 `pmset` 电池；Windows 用 `GetSystemPowerStatus` 电池；CPU/内存/磁盘仍 5 秒一采，温度/热状态/风扇 10 秒，电池 30 秒；字段失败独立记录，不写历史表。 |
+
+### 平台边界（本机可验证范围）
+
+- macOS 原生只提供系统热压力与电池余量/接电；没有免提权的可信 CPU 封装温度，因此 `deviceTempC` 保持 `null`，不编造度数。设置页显示“未读到”，但系统热状态仍可驱动暖水、沸腾与 `H01–H07`。
+- Windows / Linux 的温度、热状态与风扇适配按公开接口实现；本轮在 macOS 上只完成交叉编译检查，未在真机验证 Linux `hwmon` / Windows 电源状态的实际读数。
+- 风扇为 P1 可选：Linux 在 `hwmon` 同时提供 `fanN_input` 与 `fanN_max` 时给出百分比；其余平台保持 `null`，`H23` 不会凭空出现。
+- 浏览器预览的 `?temp=94&thermal=critical&battery=8&charging=0&disk=4` 使用同一套确认/滞回/冷却逻辑，5 秒一个模拟样本，确认后 10 秒内不会主动说话。
+
+### 验证结果
+
+- `npm test`：64 项领域单测通过，覆盖五维阈值/滞回/确认/冷却/陈旧超时、未知值、组合系数、`H01–H24` 选句与冷却、气泡预算 64/24 与用户泡保留、龙鲤计时不受高温影响。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：34 项原生单测通过（含新增环境字段未知/恢复用例）；`npm run test:rust` 通过。
+- `npx playwright test tests/browser/tank.spec.ts -g "hardware mapping|settings show temperature"`：3 项新增浏览器回归通过（预览沸腾/透明角/状态详情、未知中性、设置页读数与映射开关）。
+- 视觉检查：`640×560` 标准模式与 `320×280` 桌宠模式下的 `normal / warm / hot / boiling` 截图保存在 `.qa/hardware/`（未入库）；沸腾时透明空白像素 alpha 实测为 0，暖色/雾带未铺满桌面；状态牌点击后隐藏顶部提示避免重叠。
+- 已知环境现象：原有 `tests/browser/conch.spec.ts` 的海螺命中区用例依赖白天无居民睡在石洞；本机 23:xx 运行时会因夜间作息把居民放进石洞而失败，与本功能无关。
 

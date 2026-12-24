@@ -7,6 +7,7 @@
 import { clampResidentSelection, residentRoster, type ResidentSelection, type ResidentSpecies } from '../domain/model';
 import type { KoiStage } from '../domain/ascension';
 import { CONCH, PILLARS, type PillarDef } from '../domain/scenery';
+import { HEAT_VENT_INDEXES, HEAT_VENTS, WATER_SURFACE_Y, type HabitatState, type StorageStage } from '../domain/habitat';
 
 export const LOGICAL_W = 320;
 export const LOGICAL_H = 280;
@@ -1555,13 +1556,18 @@ function buildReefPix(): Pix {
   return p;
 }
 export function reefPix(): Pix { return buildReefPix(); }
-export function clamPix(frame: number): Pix { return [buildClam(0), buildClam(1)][frame & 1]!; }
+export function clamPix(frame: number, storage: StorageStage = 'healthy'): Pix { return buildClam(frame & 1, storage); }
 
 /* ------------------------------------------------------------------ *
  * Clam (animated) & seahorse sprites
  * ------------------------------------------------------------------ */
-function buildClam(open: number): Pix {
+function storageGloss(stage: StorageStage): number {
+  return stage === 'critical' ? 0.25 : stage === 'low' ? 0.4 : stage === 'tight' ? 0.6 : 1;
+}
+
+function buildClam(open: number, storage: StorageStage = 'healthy'): Pix {
   const p = makePix(64, 48);
+  const gloss = storageGloss(storage);
   // coordinates local; placed at logical (210, 220)
   const cx = 32, baseY = 36;
   // lower bowl with a dark under-shadow and pale rim
@@ -1574,8 +1580,8 @@ function buildClam(open: number): Pix {
   // dark mouth interior so the pearl pops
   ellipse(p, cx, baseY - 5, 18, 5, '#8a5fa6');
   ellipse(p, cx, baseY - 4, 15, 4, '#684687');
-  // upper lid (flares a little wider when "open")
-  const lidY = baseY - 9 - open;
+  // upper lid (flares a little wider when "open"; 0.5 reads as half-closed)
+  const lidY = Math.round(baseY - 9 - open);
   ellipse(p, cx, lidY, 23, 8.4, '#d8b0e0');
   ellipse(p, cx, lidY - 1, 21.5, 6.6, '#f0d8f1');
   ellipse(p, cx, lidY - 2, 16, 4.4, '#faf0fa');
@@ -1584,17 +1590,24 @@ function buildClam(open: number): Pix {
     line(p, cx + i * 2.2, lidY - 2, ex, ey, i % 2 === 0 ? '#d3a8dc' : '#e3c0e8', 1);
     rect(p, Math.round(ex) - 1, Math.round(ey) - 1, 2, 2, i % 2 === 0 ? '#fff8fe' : '#f4e2f6');
   }
-  // pearl: warm rim, cream body, bright specular block
+  // pearl: warm rim, cream body, specular block that dims with reef storage
   ellipse(p, cx, baseY - 11, 6.2, 6.2, '#b9946a');
-  ellipse(p, cx, baseY - 11.4, 5.4, 5.4, '#f3e0b6');
-  ellipse(p, cx - .5, baseY - 12.2, 4.2, 4.0, '#fffaf0');
-  rect(p, cx - 3, baseY - 16, 2, 2, '#ffffff');
-  put(p, cx + 2, baseY - 8, '#e6cf9f');
+  ellipse(p, cx, baseY - 11.4, 5.4, 5.4, gloss >= 0.55 ? '#f3e0b6' : gloss >= 0.35 ? '#d9c8a5' : '#b5a589');
+  ellipse(p, cx - .5, baseY - 12.2, 4.2, 4.0, gloss >= 0.55 ? '#fffaf0' : gloss >= 0.35 ? '#e6d8bb' : '#c4b497');
+  if (gloss >= 0.5) rect(p, cx - 3, baseY - 16, 2, 2, gloss >= 0.8 ? '#ffffff' : '#e9e1d0');
+  else put(p, cx - 3, baseY - 16, gloss >= 0.35 ? '#c9bda6' : '#978b78');
+  put(p, cx + 2, baseY - 8, gloss >= 0.5 ? '#e6cf9f' : '#a8977a');
   outline(p, '#57407a');
   return p;
 }
 
-const clamPixCache = [buildClam(0), buildClam(1)];
+const clamPixCache = new Map<string, Pix>();
+function clamFrame(open: number, storage: StorageStage): Pix {
+  const key = `${storage}:${open}`;
+  let pix = clamPixCache.get(key);
+  if (!pix) { pix = buildClam(open, storage); clamPixCache.set(key, pix); }
+  return pix;
+}
 
 /* ------------------------------------------------------------------ *
  * Magic conch — original 20×16 golden shell, two slow breathing frames
@@ -1699,6 +1712,236 @@ export function paintReefBase(ctx: CanvasRenderingContext2D): void {
   }
   paintIslandShadow(ctx);
   drawSprite(ctx, reefCanvas(), 0, 0);
+}
+
+/* ------------------------------------------------------------------ *
+ * Water overlays: surface glints, flow lines, memory haze, warmth
+ * ------------------------------------------------------------------ */
+export interface SurfacePop { x: number; y: number; age: number; life: number; size: number; seed: number; }
+export interface WaterPaintOptions {
+  reduced?: boolean;
+  night?: number;
+  /** Surface pop rings produced when heat bubbles reach WATER_SURFACE_Y. */
+  pops?: readonly SurfacePop[];
+}
+
+/** Fixed sand pixels for the reef-storage glints (logical coordinates). */
+const SAND_GLINTS: readonly (readonly [number, number, number])[] = [
+  [34, 240, 0.3], [85, 252, 3.1], [151, 254, 0.9], [281, 243, 1.2], [106, 245, 4.4],
+  [58, 248, 1.7], [124, 252, 5.6], [178, 253, 2.5], [190, 255, 3.8],
+  [268, 252, 5.0], [296, 250, 2.9], [304, 238, 4.7],
+];
+/** Surface refraction dashes: x base, row offset, phase. */
+const SURFACE_GLINTS: readonly (readonly [number, number, number])[] = [
+  [18, 0, .2], [46, 5, 1.1], [74, 2, 2.4], [101, 8, 3.3], [128, 1, 4.1],
+  [154, 6, 5.2], [181, 3, .8], [207, 9, 1.9], [234, 0, 2.8], [260, 5, 3.9],
+  [286, 2, 4.9], [30, 11, 5.8], [112, 13, .5], [196, 12, 1.5], [272, 11, 2.1], [64, 15, 3.6],
+];
+
+function fogBandCount(stage: HabitatState['pressure']['stage']): number {
+  return stage === 'critical' ? 4 : stage === 'tight' ? 2 : 0;
+}
+
+/** Memory haze: low-alpha 2px dashes that only tint already-painted pixels. */
+function paintFogBands(ctx: CanvasRenderingContext2D, t: number, pressure: HabitatState['pressure'], first: number, count: number, reduced: boolean): void {
+  if (count <= 0) return;
+  const alpha = pressure.stage === 'critical' ? 0.032 : 0.026;
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  for (let offset = 0; offset < count; offset++) {
+    const band = first + offset;
+    const y = 92 + band * 38 + Math.round(Math.sin(t * .21 + band * 1.4) * 4);
+    const speed = (3 + band) * (reduced ? .4 : 1);
+    const shift = (t * speed) % 10;
+    ctx.fillStyle = `rgba(196,218,201,${alpha})`;
+    for (let x = -12 + shift; x < LOGICAL_W + 12; x += 10) {
+      ctx.fillRect(Math.round(x), y, band % 2 === 0 ? 5 : 4, 2);
+      if (band % 3 === 0) ctx.fillRect(Math.round(x) + 6, y + 2, 3, 1);
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Water behind the residents: surface refraction, CPU current lines, the rear
+ * memory haze, heat vent hints and sand glints. Draw after paintReefBase().
+ */
+export function paintWaterBack(ctx: CanvasRenderingContext2D, t: number, habitat: HabitatState, opts: WaterPaintOptions = {}): void {
+  const reduced = opts.reduced ?? false;
+  const night = Math.max(0, Math.min(1, opts.night ?? 0));
+  const { flow, pressure, heat, tide, storage } = habitat;
+  const qt8 = Math.floor(t * 8) / 8;
+  const qt12 = Math.floor(t * 12) / 12;
+
+  // ---- Surface refraction: short horizontal dashes below the HUD line.
+  // Low tide drops the band by up to 16 px; charging recovers it as tide.level eases back.
+  const tideDrop = Math.round(Math.max(0, Math.min(1, tide.level)) * 16);
+  const tideGlintFactor = Math.max(.35, 1 - tide.level * .55);
+  const heatFast = heat.stage === 'boiling' ? 1.9 : heat.stage === 'hot' ? 1.55 : heat.stage === 'warm' ? 1.25 : 1;
+  const flowFast = flow.stage === 'surge' ? 1.55 : flow.stage === 'busy' ? 1.25 : 1;
+  const surfaceSpeed = (reduced ? .4 : 1) * heatFast * flowFast;
+  const surfaceCount = Math.max(4, Math.round(SURFACE_GLINTS.length * tideGlintFactor * (pressure.stage === 'critical' ? .75 : 1)));
+  for (let i = 0; i < surfaceCount; i++) {
+    const [baseX, row, phase] = SURFACE_GLINTS[i % SURFACE_GLINTS.length]!;
+    const drift = (phase * 43 + qt8 * surfaceSpeed * 11) % 72;
+    const x = Math.round(12 + ((baseX + drift) % 286));
+    const y = Math.round(WATER_SURFACE_Y + 6 + row + tideDrop + Math.sin(qt8 * .8 + phase) * 1.2);
+    if (y > 108 || x < 8 || x > 312) continue;
+    const len = heat.stage === 'boiling' ? (i % 4 === 0 ? 2 : 1)
+      : heat.stage === 'hot' ? (i % 3 === 0 ? 2 : 1)
+      : (i % 4 === 0 ? 3 : 2);
+    const alpha = Math.min(.42, (.09 + flow.level * .06) * (1 - night * .22) * (1 - pressure.level * .2));
+    ctx.fillStyle = `rgba(205,240,244,${alpha})`;
+    ctx.fillRect(x, y, len, 1);
+  }
+
+  // ---- CPU current: 1–3px bright short dashes drifting right, quantised to 12 fps.
+  if (flow.stage === 'busy' || flow.stage === 'surge') {
+    let count = flow.stage === 'surge' ? Math.round(10 + flow.level * 6) : Math.round(4 + flow.level * 4);
+    count = Math.max(1, Math.round(count * Math.max(.45, 1 - tide.level * .55)));
+    if (reduced) count = Math.max(2, Math.ceil(count / 2));
+    const speed = (flow.stage === 'surge' ? 34 + flow.level * 22 : 18 + flow.level * 10) * (reduced ? .4 : 1);
+    for (let i = 0; i < count; i++) {
+      const y = 66 + ((i * 29 + 7) % 124);
+      const x = Math.round(((i * 67 + qt12 * speed) % 340) - 14);
+      if (x < 8 || x > 309) continue;
+      const len = flow.stage === 'surge' ? 1 + (i % 3) : 1 + (i % 2);
+      const alpha = (flow.stage === 'surge' ? .18 : .12) * (1 - night * .3);
+      ctx.fillStyle = `rgba(206,240,244,${alpha})`;
+      ctx.fillRect(x, y, len, 1);
+      if (flow.stage === 'surge' && i % 4 === 0) {
+        ctx.fillStyle = `rgba(232,250,250,${alpha * .9})`;
+        ctx.fillRect(x, y - 1, 1, 1);
+      }
+    }
+  }
+
+  // ---- Rear memory haze (the front half is drawn after the residents).
+  const bands = fogBandCount(pressure.stage);
+  paintFogBands(ctx, t, pressure, 0, Math.ceil(bands / 2), reduced);
+
+  // ---- Reef storage: 12 → 5 → 2 → 0 fixed sand glints; they fade back in as storage.level eases down.
+  const glintCount = Math.round(SAND_GLINTS.length * (1 - Math.max(0, Math.min(1, storage.level))));
+  for (let i = 0; i < glintCount; i++) {
+    const [x, y, phase] = SAND_GLINTS[i]!;
+    const pulse = Math.sin(t * 1.35 + phase) * .5 + .5;
+    const alpha = (.22 + pulse * .52) * (1 - night * .12);
+    ctx.fillStyle = `rgba(255,226,150,${alpha})`;
+    ctx.fillRect(x, y, 1, 1);
+    if (pulse > .62) ctx.fillRect(x + 1, y, 1, 1);
+  }
+}
+
+/**
+ * Water in front of the residents: warm source-atop tint, front memory haze,
+ * steam, surface refraction near boiling and bubble burst rings. Drawn after
+ * the night overlay and before weather particles.
+ */
+export function paintWaterFront(ctx: CanvasRenderingContext2D, t: number, habitat: HabitatState, opts: WaterPaintOptions = {}): void {
+  const reduced = opts.reduced ?? false;
+  const night = Math.max(0, Math.min(1, opts.night ?? 0));
+  const qt8 = Math.floor(t * 8) / 8;
+  const { pressure, heat } = habitat;
+  const level = Math.max(0, Math.min(1, heat.level));
+
+  // ---- Low tide dims the water slightly without painting an opaque wash; source-atop keeps empty pixels transparent.
+  if (habitat.tide.level > .002) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.fillStyle = `rgba(8,20,34,${Math.min(.12, habitat.tide.level * .12)})`;
+    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+    ctx.restore();
+  }
+
+  // ---- Warm tint: only affects already-drawn pixels, so empty desktop pixels stay transparent.
+  if (level > .002) {
+    let alpha: number;
+    if (level <= 1 / 3) alpha = (level / (1 / 3)) * .03;
+    else if (level <= 2 / 3) alpha = .03 + ((level - 1 / 3) / (1 / 3)) * .045;
+    else alpha = .075 + ((level - 2 / 3) / (1 / 3)) * .04;
+    if (heat.stage === 'boiling') {
+      const pulse = reduced ? 0 : .5 + .5 * Math.sin(t * Math.PI * 2);
+      alpha += .02 * pulse + (reduced ? .02 : 0);
+    }
+    alpha = Math.min(.145, alpha);
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.fillStyle = `rgba(255,138,76,${alpha})`;
+    ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+    ctx.restore();
+  }
+
+  // ---- Charging tide: 12 mint-gold one-pixel motes drifting up from the lower water; no charge-speed estimate.
+  if (habitat.tide.stage === 'charging') {
+    const drift = reduced ? .4 : 1;
+    for (let i = 0; i < 12; i++) {
+      const speed = (6 + ((i * 5) % 7)) * drift;
+      const u = ((qt8 * speed / 82 + i * .137) % 1 + 1) % 1;
+      const x = Math.round(24 + ((i * 47 + Math.sin(u * 4 + i * 1.3) * 8) % 272 + 272) % 272);
+      const y = Math.round(212 - u * 86);
+      const flicker = .38 + .38 * (Math.sin(t * 2.1 + i * 1.7) * .5 + .5);
+      ctx.fillStyle = i % 2 === 0 ? `rgba(176,240,208,${flicker})` : `rgba(255,226,150,${flicker})`;
+      ctx.fillRect(x, y, 1, 1);
+      if (u > .55) { ctx.fillStyle = `rgba(255,244,214,${flicker * .55})`; ctx.fillRect(x, y + 1, 1, 1); }
+    }
+  }
+
+  // ---- Front memory haze over fish and scenery.
+  const bands = fogBandCount(pressure.stage);
+  paintFogBands(ctx, t, pressure, Math.ceil(bands / 2), Math.floor(bands / 2), reduced);
+
+  // ---- Steam: side columns only, x 24–72 and x 248–296, y 24–62.
+  if (heat.stage === 'hot' || heat.stage === 'boiling') {
+    if (reduced) {
+      // Two static 1px steam hints instead of rising movement.
+      ctx.fillStyle = `rgba(255,232,206,${.32 * (night > .5 ? .8 : 1)})`;
+      ctx.fillRect(48, 46, 1, 12);
+      ctx.fillRect(272, 42, 1, 16);
+    } else {
+      const wisps = heat.stage === 'boiling' ? 4 : 2;
+      for (let i = 0; i < wisps; i++) {
+        const side = i % 2;
+        const slot = Math.floor(i / 2);
+        const zone = side === 0 ? [24, 72] : [248, 296];
+        const span = zone[1]! - zone[0]!;
+        const cycle = heat.stage === 'boiling' ? 2.4 : 3.6;
+        const u = ((t / cycle + i * .27) % 1 + 1) % 1;
+        const baseX = zone[0]! + span * (slot === 0 ? .46 : .62) + Math.sin(u * 4.2 + i * 1.7) * 5;
+        for (let k = 0; k < 3; k++) {
+          const yy = Math.round(60 - u * 32 - k * 3);
+          if (yy < 24 || yy > WATER_SURFACE_Y) continue;
+          const xx = Math.round(baseX + Math.sin((u + k * .1) * 3.1 + i) * (1 + k * .5));
+          const alpha = (1 - u) * (.34 - k * .07) * (night > .5 ? .8 : 1);
+          ctx.fillStyle = `rgba(255,227,196,${Math.max(0, alpha)})`;
+          ctx.fillRect(xx, yy, 1, 1 + (k === 0 && heat.stage === 'boiling' ? 1 : 0));
+        }
+      }
+    }
+  }
+
+  // ---- Surface pop rings + splash pixels from hot bubbles reaching y≈62.
+  for (const pop of opts.pops ?? []) {
+    const k = Math.max(0, Math.min(1, pop.age / pop.life));
+    const fade = 1 - k;
+    const radius = 1 + Math.round(pop.size * (.4 + k * 1.3));
+    const x = Math.round(pop.x), y = Math.round(pop.y);
+    ctx.fillStyle = `rgba(236,248,242,${fade * .72})`;
+    if (radius <= 1) {
+      ctx.fillRect(x, y, 2, 1);
+    } else {
+      const rx = radius + 1, ry = Math.max(1, Math.round(radius * .45));
+      ctx.fillRect(x - rx, y, 1, 1); ctx.fillRect(x + rx, y, 1, 1);
+      ctx.fillRect(x, y - ry, 1, 1); ctx.fillRect(x, y + ry, 1, 1);
+      if (radius >= 3) { ctx.fillRect(x - Math.round(rx * .7), y - ry, 1, 1); ctx.fillRect(x + Math.round(rx * .7), y - ry, 1, 1); }
+    }
+    const drops = 2 + (pop.seed % 3);
+    for (let d = 0; d < drops; d++) {
+      const dx = ((pop.seed * 7 + d * 13) % 9) - 4;
+      const dy = -1 - ((pop.seed + d * 5) % 4) - Math.round(k * 4);
+      ctx.fillStyle = `rgba(255,231,204,${fade * .75})`;
+      ctx.fillRect(x + dx, y + dy, 1, 1);
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -1830,6 +2073,12 @@ export function fireworkColor(color: number, k: number): string {
 /** Ambient state the scenery motion reacts to (all optional so old callers keep the calm daytime look). */
 export interface ReefMotionOptions {
   tempo?: 'calm' | 'busy' | 'surge';
+  /** Derived habitat state; when supplied these replace the legacy tempo energy/Look. */
+  flow?: HabitatState['flow'];
+  pressure?: HabitatState['pressure'];
+  heat?: HabitatState['heat'];
+  tide?: HabitatState['tide'];
+  storage?: HabitatState['storage'];
   reduced?: boolean;
   /** 0..1 night mix: the water settles down after dark. */
   night?: number;
@@ -1852,8 +2101,16 @@ export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number, opts: 
   const night = Math.max(0, Math.min(1, opts.night ?? 0));
   const rustle = Math.max(0, Math.min(1, opts.rustle ?? 0));
   const kelpPeek = Math.max(0, Math.min(1, opts.kelpPeek ?? 0));
+  const flowStage = opts.flow?.stage ?? tempo;
+  const pressureStage = opts.pressure?.stage ?? 'normal';
+  const heatStage = opts.heat?.stage ?? 'normal';
+  const tideStage = opts.tide?.stage ?? 'normal';
+  const storageStage = opts.storage?.stage ?? 'healthy';
+  const pressureLevel = Math.max(0, Math.min(1, opts.pressure?.level ?? 0));
+  const flowLevel = Math.max(0, Math.min(1, opts.flow?.level ?? (flowStage === 'surge' ? 1 : flowStage === 'busy' ? 0.6 : 0)));
   // Water energy: a busy machine stirs the tank, night calms it, reduced motion keeps it barely moving.
-  const energy = reduced ? .25 : (tempo === 'surge' ? 1.5 : tempo === 'busy' ? 1.22 : 1) * (1 - night * .25);
+  const baseEnergy = flowStage === 'surge' ? 1.45 : flowStage === 'busy' ? 1.22 : 1;
+  const energy = reduced ? .25 : (opts.flow ? baseEnergy : (tempo === 'surge' ? 1.5 : tempo === 'busy' ? 1.22 : 1)) * (1 - night * .25);
   const amp = energy * (1 + rustle * .9);
   const stepHz = 2.4 + rustle * 2.4;
   const swayT = Math.floor(t * stepHz) / stepHz;
@@ -1868,9 +2125,13 @@ export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number, opts: 
     [92, 243, 54, 2.6, 4, GREEN_D, GREEN, GREEN_L],
   ];
   for (const [bx, by, height, phase, width, dark, mid, light] of blades) {
-    for (let y = 0; y < height; y += 2) {
-      const k = y / height; // 0 rooted, 1 tip
-      let bend = (Math.sin(k * 3.1 + phase + swayT * 1.35) * 6.5 * k + Math.sin(swayT * .85 + phase * 1.7) * 2.4 * k) * amp;
+    // Heat makes the blades droop slightly; high memory pulls them in a little.
+    const droop = heatStage === 'boiling' ? 2 : heatStage === 'hot' ? 1 : 0;
+    const effectiveHeight = Math.max(12, height - droop);
+    for (let y = 0; y < effectiveHeight; y += 2) {
+      const k = y / effectiveHeight; // 0 rooted, 1 tip
+      let bend = (Math.sin(k * 3.1 + phase + swayT * 1.35) * 6.5 * k + Math.sin(swayT * .85 + phase * 1.7) * 2.4 * k) * amp * (heatStage === 'hot' ? .9 : heatStage === 'boiling' ? .8 : 1);
+      if (pressureLevel > 0) bend += (64 - bx) * .075 * pressureLevel * k;
       if (opts.kelpHidden) {
         // blades around the occupant lean toward it and shiver when it peeks out
         const near = Math.max(0, 1 - Math.abs(bx - 64) / 36);
@@ -1878,7 +2139,7 @@ export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number, opts: 
         bend += Math.sin(t * 8.4 + phase) * 1.5 * near * kelpPeek;
       }
       const x = Math.round(bx + bend);
-      const yy = by - height + y;
+      const yy = by - effectiveHeight + y;
       const w = k > .84 ? 2 : k > .5 ? width - 1 : width;
       ctx.fillStyle = dark; ctx.fillRect(x, yy, w, 2);
       ctx.fillStyle = mid; ctx.fillRect(x, yy, Math.max(1, w - 1), 1);
@@ -1913,19 +2174,42 @@ export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number, opts: 
   // --- a perched resident makes the coral tips catch the light ---
   if (opts.coralPerched) {
     const tw = Math.floor(t * 3) % 3;
-    ctx.fillStyle = 'rgba(255,241,214,.78)';
-    ctx.fillRect(247 + (tw - 1) * 6, 193 - (tw === 1 ? 5 : 2), 1, 1);
-    ctx.fillStyle = 'rgba(255,209,220,.7)';
-    ctx.fillRect(259, 206 + (tw === 2 ? 1 : 0), 1, 1);
+    if (pressureStage !== 'critical') {
+      ctx.fillStyle = pressureStage === 'tight' ? 'rgba(255,241,214,.55)' : 'rgba(255,241,214,.78)';
+      ctx.fillRect(247 + (tw - 1) * 6, 193 - (tw === 1 ? 5 : 2), 1, 1);
+    }
+    if (pressureStage === 'normal') {
+      ctx.fillStyle = 'rgba(255,209,220,.7)';
+      ctx.fillRect(259, 206 + (tw === 2 ? 1 : 0), 1, 1);
+    }
   }
-  // --- seahorse bobbing near the left reeds ---
-  const seaFrame = Math.floor(t * (reduced ? 1 : 2.4)) % 2;
-  const bob = Math.floor(t * (reduced ? .5 : 1.6)) % 2;
-  drawSprite(ctx, spriteCanvas('seahorse', seaFrame), 42, 146 + bob);
-  // --- clam gently breathing ---
-  const clamOpen = Math.floor(t * (reduced ? .35 : 1.1 + energy * .18)) % 2;
-  const clamPix = clamPixCache[clamOpen]!;
-  drawSprite(ctx, pixCanvas(`clam:${clamOpen}`, () => clamPix), 210, 220);
+  // --- seahorse bobbing near the left reeds (flow speeds it, heat/low tide sink it) ---
+  const seaFrame = Math.floor(t * (reduced ? 1 : 2.4 + flowLevel * 1.4)) % 2;
+  const seaFlow = reduced ? .5 : 1.6 + flowLevel * 1.1;
+  const bob = Math.floor(t * seaFlow) % 2;
+  const pressSink = pressureStage === 'tight' ? 1 : pressureStage === 'critical' ? 2 : 0;
+  const heatSink = heatStage === 'hot' ? 4 : heatStage === 'boiling' ? 8 : 0;
+  const tideSink = tideStage === 'low' || tideStage === 'charging' ? 2 : tideStage === 'critical' ? 3 : 0;
+  drawSprite(ctx, spriteCanvas('seahorse', seaFrame), 42, 146 + bob + pressSink + heatSink + tideSink);
+  // --- clam gently breathing; pressure half-closes it, heat/boiling/night close it ---
+  let clamOpen = Math.floor(t * (reduced ? .35 : 1.1 + energy * .18)) % 2;
+  if (night > .5 || heatStage === 'boiling') clamOpen = 0;
+  else if (heatStage === 'hot') clamOpen = clampOpen(clamOpen * 0.5);
+  if (pressureStage === 'tight' || pressureStage === 'critical') clamOpen = clampOpen(Math.min(clamOpen, 0.5));
+  const clamPix = clamFrame(clamOpen, storageStage);
+  drawSprite(ctx, pixCanvas(`clam:${storageStage}:${clamOpen}`, () => clamPix), 210, 220);
+  // Heat vents on the reef foot, drawn over the pillars: 1 warm, 3 hot, 5 boiling, 1–2px dark gold hints.
+  for (const index of HEAT_VENT_INDEXES[heatStage]) {
+    const vent = HEAT_VENTS[index]!;
+    ctx.fillStyle = 'rgba(158,100,44,.82)';
+    ctx.fillRect(vent.x - 1, vent.y, 2, 1);
+    ctx.fillStyle = 'rgba(243,180,98,.5)';
+    ctx.fillRect(vent.x, vent.y - 1, 1, 1);
+  }
+}
+
+function clampOpen(value: number): number {
+  return value >= 0.75 ? 1 : value >= 0.25 ? 0.5 : 0;
 }
 
 /* ------------------------------------------------------------------ *
@@ -2047,16 +2331,20 @@ export function paintWeather(ctx: CanvasRenderingContext2D, kind: string, t: num
   }
 }
 
-/** Warm firefly-like pixels that only appear at night. */
-export function paintNightLights(ctx: CanvasRenderingContext2D, t: number, night: number): void {
+/** Warm firefly-like pixels that only appear at night; low tide dims and thins them. */
+export function paintNightLights(ctx: CanvasRenderingContext2D, t: number, night: number, tideLevel = 0): void {
   if (night < .2) return;
   const spots: readonly [number, number, number][] = [[62, 132, 0.2], [96, 108, 1.7], [214, 118, 3.1], [246, 156, 4.4], [286, 206, 2.2], [132, 168, 5.2], [36, 196, .9]];
-  for (const [x, y, phase] of spots) {
+  const tide = Math.max(0, Math.min(1, tideLevel));
+  const count = Math.max(2, Math.round(spots.length * (1 - tide * .5)));
+  const brightness = (1 - tide * .4) * night;
+  for (let i = 0; i < count; i++) {
+    const [x, y, phase] = spots[i]!;
     const pulse = Math.sin(t * 1.6 + phase) * .5 + .5;
     if (pulse < .35) continue;
-    ctx.fillStyle = `rgba(255,224,140,${(0.35 + pulse * .5) * night})`;
+    ctx.fillStyle = `rgba(255,224,140,${(0.35 + pulse * .5) * brightness})`;
     ctx.fillRect(x, y, 2, 2);
-    ctx.fillStyle = `rgba(255,214,120,${0.22 * night})`;
+    ctx.fillStyle = `rgba(255,214,120,${0.22 * brightness})`;
     ctx.fillRect(x - 1, y, 1, 2); ctx.fillRect(x + 2, y, 1, 2); ctx.fillRect(x, y - 1, 2, 1); ctx.fillRect(x, y + 2, 2, 1);
   }
 }
@@ -2070,13 +2358,22 @@ export function drawPellet(ctx: CanvasRenderingContext2D, x: number, y: number):
   ctx.fillStyle = '#e8a24a'; ctx.fillRect(px + 1, py + 1, 3, 2);
   ctx.fillStyle = '#ffd27a'; ctx.fillRect(px + 1, py + 1, 2, 1);
 }
-export function drawBubble(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, alpha: number): void {
-  ctx.fillStyle = `rgba(214,244,255,${alpha})`;
+export function drawBubble(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, alpha: number, tint: 'pale' | 'gold' | 'coral' | 'mint' = 'pale'): void {
+  const [cr, cg, cb] = tint === 'gold' ? [255, 226, 150] : tint === 'coral' ? [255, 177, 138] : tint === 'mint' ? [176, 240, 210] : [214, 244, 255];
+  ctx.fillStyle = `rgba(${cr},${cg},${cb},${alpha})`;
   const ix = Math.round(x), iy = Math.round(y);
   if (r >= 2) {
-    ctx.fillRect(ix - 1, iy - 2, 2, 1); ctx.fillRect(ix - 1, iy + 1, 2, 1);
-    ctx.fillRect(ix - 2, iy - 1, 1, 2); ctx.fillRect(ix + 1, iy - 1, 1, 2);
-    ctx.fillStyle = `rgba(255,255,255,${alpha * .85})`; ctx.fillRect(ix - 1, iy - 1, 1, 1);
+    if (r >= 3) {
+      ctx.fillRect(ix - 1, iy - 3, 3, 1); ctx.fillRect(ix - 1, iy + 2, 3, 1);
+      ctx.fillRect(ix - 3, iy - 1, 1, 3); ctx.fillRect(ix + 2, iy - 1, 1, 3);
+      ctx.fillRect(ix - 2, iy - 2, 1, 1); ctx.fillRect(ix + 1, iy - 2, 1, 1);
+      ctx.fillRect(ix - 2, iy + 1, 1, 1); ctx.fillRect(ix + 1, iy + 1, 1, 1);
+      ctx.fillStyle = `rgba(255,255,255,${alpha * .85})`; ctx.fillRect(ix - 2, iy - 2, 1, 1);
+    } else {
+      ctx.fillRect(ix - 1, iy - 2, 2, 1); ctx.fillRect(ix - 1, iy + 1, 2, 1);
+      ctx.fillRect(ix - 2, iy - 1, 1, 2); ctx.fillRect(ix + 1, iy - 1, 1, 2);
+      ctx.fillStyle = `rgba(255,255,255,${alpha * .85})`; ctx.fillRect(ix - 1, iy - 1, 1, 1);
+    }
   } else {
     ctx.fillRect(ix, iy, 1, 1);
   }

@@ -5,13 +5,14 @@ import { KOI_STAGE_LABELS, koiAgeText, koiCountdownText, koiStageUpText, koiYoun
 import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion, type CompanionState } from '../app/domain/companion';
 import { tide, viewScale } from '../app/domain/tide';
 import { fixed } from '../app/domain/tide';
+import { calmHabitat, createHabitatState, evolveHabitat, habitatStatus, HardwareQuoteDirector, type HabitatState } from '../app/domain/habitat';
 import { clampResidentSelection, residentSelectionKey, type ClipboardEntry, type ClipboardState, type Environment, type KoiState, type LayerState, type Mode, type ResidentSelection, type Settings, type ShelvedFile, type Snapshot } from '../app/domain/model';
 import { layerControl } from '../app/domain/ponder';
 import * as bridge from '../app/domain/bridge';
 import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
 import { clipTime, formatBytes } from '../app/domain/status';
-import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWeather } from '../app/theme/art';
+import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
 
@@ -52,7 +53,16 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const hudBar = el('div', { class: 'hud-bar' }, [brand, clockPlate, topControls]);
   const stateLine = el('span', { class: 'state-read' });
   const stateStats = el('span', { class: 'state-stats' });
-  top.append(hudBar, el('div', { class: 'state-plate' }, [el('span', { class: 'led' }), el('div', { class: 'state-copy' }, [stateLine, stateStats])]), topbarReveal);
+  const stateDetail = el('div', { class: 'state-detail', id: 'state-detail' });
+  const statePlate = el('button', { type: 'button', class: 'state-plate', 'aria-label': '潮汐平稳', 'aria-expanded': 'false', 'aria-controls': 'state-detail', title: '点击或悬停查看真实读数与来源' }, [
+    el('span', { class: 'led' }), el('div', { class: 'state-copy' }, [stateLine, stateStats]), stateDetail,
+  ]);
+  statePlate.addEventListener('click', () => {
+    const expanded = statePlate.getAttribute('aria-expanded') !== 'true';
+    statePlate.setAttribute('aria-expanded', String(expanded));
+    if (expanded) tip.classList.remove('show');
+  });
+  top.append(hudBar, statePlate, topbarReveal);
   top.addEventListener('pointerdown', event => {
     const target = event.target as Node;
     if (dragHandle.contains(target) || brand.contains(target)) {
@@ -251,6 +261,9 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
   let sessionSeconds = 0, gateDrop = 0, gateAnimClock = 0, ticks = 0, lastTick = performance.now();
   let topBarHidden = false, peekTimer = 0, bannerTimer = 0;
+  let habitat: HabitatState = createHabitatState(performance.now());
+  const quoteDirector = new HardwareQuoteDirector(Date.now());
+  let hardwareLine = '', lastStateKey = '', nextHeatSoundAt = 0;
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
   let raf = 0; let lastFrame = 0; let nightMix = 0;
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -270,12 +283,39 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     clockPlate.setAttribute('aria-label', `当前时间 ${time}，${date}`);
   };
 
+  const viewHabitat = (): HabitatState => settings.hardwareMapping ? habitat : calmHabitat(habitat);
   const updateHeader = (): void => {
     const t = tide(snapshot);
-    stateLine.textContent = `潮汐平稳 · ${clock()}`;
-    description.textContent = [t.notice, selectedFish, hintSmall !== null ? `${hintSmall}s 没有挪动鼠标了。` : ''].filter(Boolean).join(' ');
+    const visual = viewHabitat();
+    const status = habitatStatus(visual, snapshot);
+    stateLine.textContent = `${status.label} · ${clock()}`;
+    const lines = status.lines.length ? status.lines : ['潮汐平稳 · 所有已接入维度正常'];
+    stateDetail.replaceChildren(...lines.map(line => el('span', {}, [line])));
+    // Screen-reader label changes once per stage transition, not on every live percentage tick.
+    const stageKey = [visual.flow.stage, visual.pressure.stage, visual.heat.stage, visual.tide.stage, visual.storage.stage].join('|');
+    if (stageKey !== lastStateKey) { lastStateKey = stageKey; statePlate.setAttribute('aria-label', status.ariaLabel); }
+    description.textContent = [hardwareLine || t.notice, selectedFish, hintSmall !== null ? `${hintSmall}s 没有挪动鼠标了。` : ''].filter(Boolean).join(' ');
     document.body.dataset['stress'] = t.stress;
+    document.body.dataset['habitat'] = status.primary ?? 'calm';
+    document.body.dataset['flow'] = visual.flow.stage;
+    document.body.dataset['pressure'] = visual.pressure.stage;
+    document.body.dataset['heat'] = visual.heat.stage;
+    document.body.dataset['tide'] = visual.tide.stage;
+    document.body.dataset['storage'] = visual.storage.stage;
     syncClock(new Date());
+  };
+  const applyHabitat = (sample: boolean): void => {
+    const now = Date.now();
+    const transition = evolveHabitat({ snapshot, previous: habitat, now, reducedMotion: reduced(), sample });
+    habitat = transition.state;
+    if (sample && settings.hardwareMapping) {
+      const notice = quoteDirector.observe(transition, snapshot, now);
+      if ((notice.quote || notice.precise) && mode === 'float') {
+        if (notice.quote) hardwareLine = notice.quote.text;
+        notify([notice.precise, notice.quote?.text].filter(Boolean).join('\n'));
+      }
+    }
+    updateHeader();
   };
   const draw = (time: number) => {
     const now = new Date();
@@ -304,15 +344,18 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     const promptShown = pond.gateReady() && !pond.ceremony() && gateDrop <= .001 ? 'on' : 'off';
     if (shell.dataset['gateReady'] !== promptShown) shell.dataset['gateReady'] = promptShown;
     paintDragonGate(ctx, time, { drop: easedDrop, lit: gate ? 1 : 0 });
-    // Draw order: static reef → the dragon's far side → pillars → residents tucked behind the
-    // scenery (cave mouth / kelp) → swaying plants & clam → free-swimming residents, the
-    // dragon's near side, food, ripples and bubbles.
+    const visual = viewHabitat();
+    // Draw order: static reef → water behind the residents → the dragon's far side → pillars →
+    // residents tucked behind scenery → swaying plants & clam → conch → free swimmers, food,
+    // bubbles → night tint → water front (warmth/haze/steam/pops) → weather & night lights.
     paintReefBase(ctx);
+    paintWaterBack(ctx, time, visual, { reduced: reduced(), night: nightMix });
     pond.paintDragonBack(ctx);
     paintPillars(ctx);
     pond.paintTucked(ctx);
     paintReefMotion(ctx, time, {
       tempo: tide(snapshot).stress, reduced: reduced(), night: nightMix, rustle: pond.rustle,
+      flow: visual.flow, pressure: visual.pressure, heat: visual.heat, tide: visual.tide, storage: visual.storage,
       kelpHidden: !!pond.spotOccupant('kelp'), kelpPeek: pond.peekAt('kelp'),
       coralPerched: !!pond.spotOccupant('coral'),       caveHidden: !!pond.spotOccupant('cave'),
     });
@@ -329,20 +372,42 @@ export async function mountTank(root: HTMLElement): Promise<void> {
       ctx.fillStyle = `rgba(24,30,92,${Math.round(nightMix * .40 * 100) / 100})`;
       ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H); ctx.restore();
     }
+    paintWaterFront(ctx, time, visual, { reduced: reduced(), night: nightMix, pops: pond.pops });
     paintWeather(ctx, settings.weather ?? environment.weather ?? '', time, nightMix);
-    paintNightLights(ctx, time, nightMix);
+    paintNightLights(ctx, time, nightMix, visual.tide.level);
+  };
+  const maybeHeatSound = (nowMs: number): void => {
+    if (!settings.sound || mode !== 'float' || document.hidden) return;
+    const stage = viewHabitat().heat.stage;
+    if (stage !== 'hot' && stage !== 'boiling') return;
+    const seconds = nowMs / 1000;
+    if (seconds < nextHeatSoundAt) return;
+    audio.bubblePop(stage === 'boiling' ? .32 : .5);
+    nextHeatSoundAt = seconds + (stage === 'boiling' ? .35 + Math.random() * .6 : 1.5 + Math.random() * 1.5);
+  };
+  const stepFrame = (nowMs: number): void => {
+    const dt = lastFrame === 0 ? 0 : (nowMs - lastFrame) / 1000; lastFrame = nowMs;
+    pond.step(dt, tide(snapshot).stress, asleepHour(), reduced(), viewHabitat());
+    draw(nowMs / 1000);
+    drainPond();
+    maybeHeatSound(nowMs);
   };
   const motion = (now: number) => {
     raf = 0; if (mode !== 'float' || document.hidden) return;
-    const dt = lastFrame === 0 ? 0 : (now - lastFrame) / 1000; lastFrame = now;
-    pond.step(dt, tide(snapshot).stress, asleepHour(), reduced()); draw(now / 1000);
-    drainPond();
+    stepFrame(now);
     // Keep the loop alive even on the first frame (dt === 0): otherwise the whole tank freezes
-    // after one paint. Reduced-motion switches to a slow redraw timer instead of RAF.
+    // after one paint. Reduced-motion switches to a slow stepping timer instead of RAF so the
+    // slower bubbles and warmth still read even when motion is damped.
     if (!reduced()) raf = requestAnimationFrame(motion);
-    else if (!motionTick) { lastFrame = 0; motionTick = window.setInterval(() => draw(performance.now() / 1000), 500); }
+    else if (!motionTick) motionTick = window.setInterval(() => {
+      if (mode !== 'float' || document.hidden) return;
+      // A few small substeps keep bubbles on real-time cadence while every creature stays at 0.30× pace.
+      for (let i = 0; i < 5; i++) pond.step(.09, tide(snapshot).stress, asleepHour(), true, viewHabitat());
+      const nowMs = performance.now();
+      draw(nowMs / 1000); drainPond(); maybeHeatSound(nowMs);
+    }, 500);
   };
-  let motionTick = 0; const startDraw = () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); raf = 0; lastFrame = 0; if (mode === 'float' && !document.hidden) raf = requestAnimationFrame(motion); };
+  let motionTick = 0; const startDraw = () => { cancelAnimationFrame(raf); window.clearInterval(motionTick); motionTick = 0; raf = 0; lastFrame = 0; if (mode === 'float' && !document.hidden) raf = requestAnimationFrame(motion); };
   let drawerNoticeTimer = 0;
   const announceDrawer = (message: string): void => {
     drawerStatus.textContent = message;
@@ -382,6 +447,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     companion = rollCompanionDay(tickCompanion(companion, dt), localDay(new Date()));
     if (pond.koiInfo()) koi = { ...koi, seconds: koi.seconds + dt };
     pond.setKoiState(koi.seconds, koi.unlocked);
+    applyHabitat(false);
     drainPond();
     renderStats();
     if (++ticks % 30 === 0) flushProgress();
@@ -563,7 +629,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (mode === 'float') { window.clearTimeout(drawerNoticeTimer); drawerStatus.classList.remove('show'); }
     syncScale(true);
     void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
-    if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); lastFrame = 0; }
+    if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); motionTick = 0; lastFrame = 0; }
     else nextFrame();
     if (mode === 'shelved') { void bridge.readShelf().then(setShelf).catch(e => notify(String(e))); void loadClipboard(); }
     if (mode === 'float') void bridge.clipboardKind().then(kind => { if (kind === 'files') refreshDrawer(); }).catch(() => {});
@@ -686,10 +752,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
   window.addEventListener('pointermove', pointerIdle, { passive: true });
-  const tema = window.setInterval(() => { stateLine.textContent = `${tide(snapshot).notice.slice(0, 4)} · ${clock()}`; }, 20000);
+  const tema = window.setInterval(() => updateHeader(), 20000);
   const clockTick = window.setInterval(tickClock, 1000);
   const unlisten: (() => void | Promise<void>)[] = [];
-  unlisten.push(await bridge.onSnapshot(s => { snapshot = s; updateHeader(); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
+  unlisten.push(await bridge.onSnapshot(s => { snapshot = s; applyHabitat(true); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
   // A copy lands in the drawer live; the tank stays in whatever view it was in.
   unlisten.push(await bridge.onClipboardHistory(rows => {
     const previous = clipStateCache?.count ?? 0;
@@ -704,9 +770,12 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   unlisten.push(await bridge.onSettingsChanged(next => {
     const selection = clampResidentSelection(next.tankResidents);
     settings = { ...settings, tankResidents: selection };
+    if (typeof next.hardwareMapping === 'boolean') settings.hardwareMapping = next.hardwareMapping;
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
     if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
     applyResidents(selection);
+    updateHeader();
+    nextFrame();
   }));
   unlisten.push(await bridge.onKoiLeapPrepared(() => {
     pond.setReplayReady(true);
@@ -717,7 +786,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
-  window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1 }; updateHeader(); nextFrame(); });
+  window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } nextFrame(); });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
   window.addEventListener('beforeunload', () => { flushProgress(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
@@ -738,7 +807,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   // The native window is already sized and placed by configure(); startup only
   // syncs CSS here so a reload never moves a manually positioned tank.
   syncScale(false);
-  updateHeader(); nextFrame(); void bridge.sampleNow().catch(e => notify(String(e)));
+  applyHabitat(true); nextFrame(); void bridge.sampleNow().catch(e => notify(String(e)));
   const currentLayerCheck = ++layerOperation;
   void bridge.currentLayer().then(state => { if (currentLayerCheck === layerOperation) showLayer(state); }).catch(() => { if (currentLayerCheck === layerOperation) showLayer({ effective: 'unknown', requested: true, detail: 'error' }); });
 }
@@ -769,7 +838,12 @@ const tankCSS = `
 .gate-prompt:active { translate: -50% 1px; box-shadow: 2px 2px 0 rgba(2, 13, 17, .65); }
 .gate-prompt-title { font: 600 11px/1 "Noto Serif SC Variable", serif; letter-spacing: 1px; }
 .gate-prompt-hint { padding-left: 7px; border-left: 1px solid #f2ca8470; font: 9px/1 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); letter-spacing: .3px; }
-.state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; }
+.state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-family: inherit; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; pointer-events: auto; cursor: pointer; text-align: left; }
+.state-plate:hover, .state-plate[aria-expanded='true'] { border-color: var(--gold-300, #f2ca84); color: var(--cream-100, #f7efd9); }
+.state-plate:focus-visible { outline: 2px solid var(--gold-200, #ffe6ab); outline-offset: 2px; }
+.state-detail { display: none; position: absolute; left: 0; top: calc(100% + 6px); z-index: 12; min-width: 212px; max-width: 302px; flex-direction: column; gap: 3px; padding: 6px 9px; background: rgba(4, 22, 27, .98); border: 2px solid var(--sea-500, #3f8a93); box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); color: var(--cream-100, #f7efd9); pointer-events: none; }
+.state-plate:hover .state-detail, .state-plate:focus-visible .state-detail, .state-plate[aria-expanded='true'] .state-detail { display: flex; }
+.state-detail span { display: block; font: 500 10px/1.45 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: .2px; white-space: nowrap; }
 .state-copy { display: flex; flex-direction: column; gap: 2px; }
 .state-stats { font-size: 9px; color: #b9d8cf; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pet-stats { display: none; flex-direction: column; align-items: center; justify-content: center; gap: calc(1px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0 0; padding: calc(2px / var(--tank-scale)) 0 0; background: none; border: 0; border-top: calc(1px / var(--tank-scale)) solid rgba(75, 145, 154, .42); border-radius: 0; box-shadow: none; font-family: "Noto Serif SC Variable", "Songti SC", serif; font-size: calc(8px / var(--tank-scale)); font-weight: 500; line-height: 1.15; letter-spacing: calc(.3px / var(--tank-scale)); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: auto; cursor: pointer; transition: color .12s steps(2); }
@@ -836,7 +910,7 @@ const tankCSS = `
 .feed-btn { color: var(--gold-200, #ffe6ab); background: #e5b65a1c; box-shadow: inset 0 0 0 2px #e5b65a40; }
 .feed-btn.cooling, .feed-btn.cooling:hover, .feed-btn.cooling:active { opacity: .42; color: var(--gold-200, #ffe6ab); background: #e5b65a0f; box-shadow: inset 0 0 0 2px #e5b65a26; transform: none; cursor: progress; }
 .rail-gap { height: 0; width: 14px; border-top: 2px solid #f1dfb430; margin: 3px 0; }
-.tank-tip { position: absolute; left: 50%; top: 112px; translate: -50% 0; font-size: 11px; line-height: 1.55; max-width: 330px; padding: 6px 12px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); }
+.tank-tip { position: absolute; left: 50%; top: 112px; translate: -50% 0; font-size: 11px; line-height: 1.55; max-width: 330px; padding: 6px 12px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; white-space: pre-line; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); }
 .tank-tip.show { opacity: 1; }
 
 /* ---- Tide shelf drawer: counter-scaled so 320×280 still gets 1:1 readable UI ---- */
