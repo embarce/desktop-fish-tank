@@ -38,6 +38,17 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
+/// Take the one-in-flight slot. Dropping the guard releases it.
+#[derive(Debug)]
+struct BusyGuard;
+impl Drop for BusyGuard { fn drop(&mut self) { BUSY.store(false, Ordering::SeqCst); } }
+
+fn acquire_busy(busy_message: &'static str) -> Result<BusyGuard, ConchFailure> {
+    BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map(|_| BusyGuard)
+        .map_err(|_| fail("busy", busy_message))
+}
+
 pub fn next_generation() -> u64 { GENERATION.fetch_add(1, Ordering::SeqCst) + 1 }
 pub fn current_generation() -> u64 { GENERATION.load(Ordering::SeqCst) }
 pub fn cancel_inflight() { CANCELLED.store(true, Ordering::SeqCst); }
@@ -426,12 +437,7 @@ pub fn status(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
 /// Validate a candidate base URL/key/model with one short real generation request,
 /// then replace the local config atomically only on success.
 pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
-    if !BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-        return Err(fail("busy", "海螺正在回答上一句，请稍候。"));
-    }
-    struct Release;
-    impl Drop for Release { fn drop(&mut self) { BUSY.store(false, Ordering::SeqCst); } }
-    let _release = Release;
+    let _busy = acquire_busy("海螺正在回答上一句，请稍候。")?;
 
     let base = normalize_base_url(&base_url)?;
     let key = api_key.trim().to_owned();
@@ -470,12 +476,7 @@ pub fn remove_config(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
 
 /// One short turn. No fixed persona/system prompt, bounded context, optional images.
 pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<String, ConchFailure> {
-    if !BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
-        return Err(fail("busy", "海螺还在回答上一句，请等它说完。"));
-    }
-    struct Release;
-    impl Drop for Release { fn drop(&mut self) { BUSY.store(false, Ordering::SeqCst); } }
-    let _release = Release;
+    let _busy = acquire_busy("海螺还在回答上一句，请等它说完。")?;
 
     CANCELLED.store(false, Ordering::SeqCst);
     let generation = current_generation();
@@ -575,5 +576,14 @@ mod tests {
         let kept: Vec<&str> = raw.iter().filter_map(|item| item["id"].as_str())
             .filter(|id| !is_non_text_model(id)).collect();
         assert_eq!(kept, ["tencent/hy4.1-flash", "openai/gpt-4.1-mini"]);
+    }
+    #[test]
+    fn busy_gate_releases_on_drop() {
+        let guard = acquire_busy("busy").expect("first acquire must succeed");
+        assert_eq!(acquire_busy("busy").unwrap_err().code, "busy");
+        drop(guard);
+        // The slot must be free again right after the request path drops its guard.
+        let guard = acquire_busy("busy").expect("release must free the slot");
+        drop(guard);
     }
 }
