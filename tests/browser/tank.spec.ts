@@ -44,10 +44,12 @@ test('the care rail folds away into a small bottom button and restores', async (
   await page.reload();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
   await expect(page.locator('.drag-grip')).toHaveCount(0);
+  const toggle = page.locator('.rail-toggle');
+  const openBox = await toggle.boundingBox();
+  expect(openBox).not.toBeNull();
   await page.getByRole('button', { name: '收起工具栏' }).click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
   await expect(page.locator('.rail-actions')).toBeHidden();
-  const toggle = page.locator('.rail-toggle');
   await expect(toggle).toBeVisible();
   await expect(toggle).toHaveCSS('pointer-events', 'auto');
   const box = await toggle.boundingBox();
@@ -55,11 +57,14 @@ test('the care rail folds away into a small bottom button and restores', async (
   expect(box!.width).toBeLessThanOrEqual(24);
   expect(box!.height).toBeLessThanOrEqual(24);
   expect(box!.y + box!.height).toBeGreaterThan(520);
+  expect(box).toEqual(openBox);
   await page.reload();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
+  await expect(await toggle.boundingBox()).toEqual(openBox);
   await page.getByRole('button', { name: '展开工具栏' }).click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
   await expect(page.locator('.feed-btn')).toBeVisible();
+  await expect(await toggle.boundingBox()).toEqual(openBox);
 });
 
 test('the compact top HUD stays inside safe bounds at both native scales', async ({ browser }) => {

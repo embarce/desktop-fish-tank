@@ -44,10 +44,12 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' });
   railToggle.innerHTML = ICON('collapse');
   railToggle.dataset['tip'] = '收起工具栏';
-  rail.append(railActions, railToggle);
+  // The fold button lives outside the rail so its position and size stay
+  // identical whether the toolbar is expanded or collapsed.
+  rail.append(railActions);
   const tip = el('div', { class: 'tank-tip', role: 'status' });
   const contextMenu = el('div', { class: 'tank-menu', role: 'menu', 'aria-label': '鱼缸功能菜单', 'aria-hidden': 'true' });
-  scene.append(canvas, top, caption, weatherTag, rail, tip);
+  scene.append(canvas, top, caption, weatherTag, rail, railToggle, tip);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -597,8 +599,9 @@ const tankCSS = `
 .clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
 .state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; }
 .led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
-/* Compact fold control lives in the top-right corner of the bottom toolbar (v0.3.0). */
-.rail-toggle { position: absolute; right: 3px; top: 3px; z-index: 1; width: 18px; height: 18px; padding: 2px; display: grid; place-items: center; background: transparent; border: 1px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, box-shadow .1s; }
+/* Compact fold control sits at the toolbar's top-right corner and never moves
+   or resizes when the toolbar folds away (v0.3.6). */
+.rail-toggle { position: absolute; right: 19px; bottom: 19px; z-index: 7; width: 18px; height: 18px; padding: 2px; display: grid; place-items: center; background: transparent; border: 1px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; pointer-events: auto; transition: background .1s, color .1s, box-shadow .1s; }
 .rail-toggle .icon { width: 10px; height: 10px; display: block; }
 .rail-toggle.is-hovered { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
 .rail-toggle:active { background: rgba(242, 202, 132, .2); box-shadow: inset 0 0 0 1px #f2ca8455; }
@@ -612,10 +615,9 @@ const tankCSS = `
 
 .tank-rail { position: absolute; z-index: 6; left: 14px; right: 14px; bottom: 14px; display: flex; flex-direction: row; justify-content: center; align-items: center; padding: 5px 25px 5px 7px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
 .rail-actions { display: flex; flex-direction: row; align-items: center; gap: 2px; }
-/* Collapsed: the whole rail sinks to the bottom, leaving only the small fold button. */
-.tide-root[data-rail='collapsed'] .tank-rail { left: auto; right: 14px; bottom: 6px; width: 22px; height: 22px; padding: 0; translate: 0 0; opacity: 1; pointer-events: auto; }
-.tide-root[data-rail='collapsed'] .rail-actions { display: none; }
-.tide-root[data-rail='collapsed'] .rail-toggle { position: static; width: 100%; height: 100%; border: 0; }
+/* Collapsed: only the rail disappears; the fold button stays put at the same size. */
+.tide-root[data-rail='collapsed'] .tank-rail { display: none; }
+.tide-root[data-mode='shelved'] .rail-toggle,
 .tide-root[data-mode='shelved'] .tank-rail,
 .tide-root[data-mode='shelved'] .weather-tag,
 .tide-root[data-mode='shelved'] .tank-tip,
@@ -723,11 +725,10 @@ const tankCSS = `
 .tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(48px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
 .tide-root[data-size='pet'] .weather-tag::before { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(-2px / var(--tank-scale)) 0 0 #f2ca8480; }
 .tide-root[data-size='pet']:hover .weather-tag { opacity: 1; pointer-events: auto; }
-.tide-root[data-size='pet'] .rail-toggle { right: calc(3px / var(--tank-scale)); top: calc(3px / var(--tank-scale)); width: calc(18px / var(--tank-scale)); height: calc(18px / var(--tank-scale)); padding: calc(2px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-toggle { right: calc(13px / var(--tank-scale)); bottom: calc(13px / var(--tank-scale)); width: calc(18px / var(--tank-scale)); height: calc(18px / var(--tank-scale)); padding: calc(2px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-toggle .icon { width: calc(10px / var(--tank-scale)); height: calc(10px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-rail { left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); bottom: calc(8px / var(--tank-scale)); padding: calc(4px / var(--tank-scale)) calc(25px / var(--tank-scale)) calc(4px / var(--tank-scale)) calc(5px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); transform: none; }
 .tide-root[data-size='pet'] .rail-actions { gap: calc(1px / var(--tank-scale)); }
-.tide-root[data-rail='collapsed'][data-size='pet'] .tank-rail { left: auto; right: calc(8px / var(--tank-scale)); bottom: calc(4px / var(--tank-scale)); width: calc(22px / var(--tank-scale)); height: calc(22px / var(--tank-scale)); padding: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
 .tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { height: calc(14px / var(--tank-scale)); width: 0; margin: 0 calc(3px / var(--tank-scale)); border-left-width: calc(2px / var(--tank-scale)); border-top-width: 0; }
@@ -746,8 +747,7 @@ const tankCSS = `
 .tide-root[data-view='client'] .weather-tag { left: 18px; bottom: 62px; font-size: 12px; }
 .tide-root[data-view='client'] .tank-rail { left: 18px; right: 18px; bottom: 14px; padding: 7px 30px 7px 9px; }
 .tide-root[data-view='client'] .rail-actions { gap: 4px; }
-.tide-root[data-view='client'] .rail-toggle { right: 5px; top: 5px; width: 20px; height: 20px; padding: 3px; }
-.tide-root[data-view='client'][data-rail='collapsed'] .tank-rail { right: 18px; bottom: 8px; width: 26px; height: 26px; padding: 0; }
+.tide-root[data-view='client'] .rail-toggle { right: 25px; bottom: 21px; width: 20px; height: 20px; padding: 3px; }
 .tide-root[data-view='client'] .ivory-btn { width: 38px; height: 38px; padding: 9px; }
 .tide-root[data-view='client'] .ivory-btn .icon { width: 20px; height: 20px; display: block; }
 .tide-root[data-view='client'] .rail-gap { height: 20px; margin: 0 5px; }
