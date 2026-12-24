@@ -42,11 +42,19 @@ mod native_tank {
     use objc2::msg_send;
     use objc2_app_kit::{NSColor, NSEvent, NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowLevel, NSStatusWindowLevel};
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
     pub const TANK_LEVEL: NSWindowLevel = NSStatusWindowLevel + 1;
-    /// Retained real `LeftMouseDown` NSEvent (raw pointer as usize), recorded
-    /// passively by the local monitor and consumed by `begin_drag`.
-    static DOWN_EVENT: Mutex<Option<usize>> = Mutex::new(None);
+    /// A real `LeftMouseDown` NSEvent retained while the button is held. The
+    /// monitor never swallows or replays events; it only decides when to start
+    /// AppKit's native window drag from inside the live event stream.
+    struct Press { down: usize, at: Instant, x: f64, y: f64 }
+    static PRESS: Mutex<Option<Press>> = Mutex::new(None);
+    static DRAGGING: AtomicBool = AtomicBool::new(false);
+    /// Hold this long before a mouse movement starts a window drag.
+    const HOLD: Duration = Duration::from_millis(260);
+    const MOVE_TOLERANCE: f64 = 6.0;
 
     pub fn set_shelf_level(ptr: *mut c_void) {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
@@ -73,25 +81,26 @@ mod native_tank {
         install_drag_monitor(window);
     }
 
-    /// Passively record the real `LeftMouseDown` NSEvent for the tank window.
-    /// The monitor NEVER swallows or replays events, so normal clicks, buttons,
-    /// and AppKit's own drag tracking always receive the untouched event stream.
-    /// When the frontend detects a long press it calls `begin_drag`, which hands
-    /// this retained mouseDown to `performWindowDragWithEvent:`.
+    unsafe fn retain_event(event: *mut NSEvent) { let _: () = msg_send![&*event, retain]; }
+    unsafe fn release_event(event: *mut NSEvent) { let _: () = msg_send![&*event, release]; }
+    fn clear_press() {
+        let prev = PRESS.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(press) = prev { unsafe { release_event(press.down as *mut NSEvent); } }
+    }
+
+    /// Passively observe real mouse events on the tank window and start AppKit's
+    /// `performWindowDragWithEvent:` on the first movement after a long press.
+    /// Doing it here (inside `NSApplication.sendEvent:`, before the webview sees
+    /// the event, with the genuine mouseDown still held) avoids the IPC round-trip
+    /// race that broke the earlier frontend-timer approach. The monitor returns
+    /// every event untouched so clicks, buttons and hover keep working normally.
     unsafe fn install_drag_monitor(window: &NSWindow) {
-        use crate::window::SHELF_OPEN;
+        use crate::window::{DRAG_ARMED, SHELF_OPEN};
         use block2::RcBlock;
         use objc2::rc::Retained;
-        use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+        use objc2_app_kit::{NSEventMask, NSEventType};
+        use objc2_foundation::NSPoint;
         use std::ptr::NonNull;
-        use std::sync::atomic::Ordering;
-
-        unsafe fn retain_event(event: *mut NSEvent) { let _: () = msg_send![&*event, retain]; }
-        unsafe fn release_event(event: *mut NSEvent) { let _: () = msg_send![&*event, release]; }
-        fn clear_down() {
-            let prev = DOWN_EVENT.lock().unwrap_or_else(|p| p.into_inner()).take();
-            if let Some(ptr) = prev { unsafe { release_event(ptr as *mut NSEvent); } }
-        }
 
         let target_number = window.windowNumber();
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -104,13 +113,48 @@ mod native_tank {
             if win.windowNumber() != target_number { return ptr; }
             match kind {
                 NSEventType::LeftMouseDown => {
-                    clear_down();
+                    clear_press();
                     if !SHELF_OPEN.load(Ordering::SeqCst) {
                         retain_event(ptr);
-                        *DOWN_EVENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(ptr as usize);
+                        let loc: NSPoint = msg_send![&*event, locationInWindow];
+                        *PRESS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Press {
+                            down: ptr as usize, at: Instant::now(), x: loc.x as f64, y: loc.y as f64,
+                        });
+                        eprintln!("[tank-drag] mouseDown tracked");
                     }
                 }
-                NSEventType::LeftMouseUp | NSEventType::LeftMouseDragged => clear_down(),
+                NSEventType::LeftMouseDragged => {
+                    // Take the press under the lock, release the lock BEFORE calling AppKit:
+                    // performWindowDragWithEvent: runs a nested event loop that can re-enter this monitor.
+                    let press = {
+                        let mut guard = PRESS.lock().unwrap_or_else(|p| p.into_inner());
+                        let Some(press) = guard.as_ref() else { return ptr; };
+                        if !DRAG_ARMED.load(Ordering::SeqCst) || SHELF_OPEN.load(Ordering::SeqCst) {
+                            guard.take()
+                        } else {
+                            let loc: NSPoint = msg_send![&*event, locationInWindow];
+                            let dx = loc.x as f64 - press.x;
+                            let dy = loc.y as f64 - press.y;
+                            let moved_far = dx * dx + dy * dy > MOVE_TOLERANCE * MOVE_TOLERANCE;
+                            let held = press.at.elapsed() >= HOLD;
+                            if held || moved_far { guard.take() } else { return ptr; }
+                        }
+                    };
+                    if let Some(press) = press {
+                        let down = press.down as *mut NSEvent;
+                        if press.at.elapsed() >= HOLD
+                            && DRAG_ARMED.load(Ordering::SeqCst)
+                            && !SHELF_OPEN.load(Ordering::SeqCst)
+                            && !DRAGGING.swap(true, Ordering::SeqCst)
+                        {
+                            eprintln!("[tank-drag] long press confirmed, starting native window drag");
+                            win.performWindowDragWithEvent(&*down);
+                            DRAGGING.store(false, Ordering::SeqCst);
+                        }
+                        release_event(down);
+                    }
+                }
+                NSEventType::LeftMouseUp => clear_press(),
                 _ => {}
             }
             ptr
@@ -122,36 +166,15 @@ mod native_tank {
         std::mem::forget(monitor);
     }
 
-    /// Take the retained mouseDown event (caller releases it after use).
-    unsafe fn take_drag_event() -> Option<*mut NSEvent> {
-        DOWN_EVENT.lock().unwrap_or_else(|p| p.into_inner()).take().map(|p| p as *mut NSEvent)
-    }
-
-    /// Start a native window drag from the retained real mouseDown (or the
-    /// current mouseDown event if available). Runs on Tauri's main thread.
-    pub unsafe fn begin_drag(ptr: *mut c_void) {
-        use objc2::rc::Retained;
-        use objc2_app_kit::{NSApplication, NSEventType};
-
-        let window = &*ptr.cast::<NSWindow>();
-        let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
-        if let Some(down) = take_drag_event() {
-            window.performWindowDragWithEvent(&*down);
-            let _: () = msg_send![&*down, release];
-        } else if let Some(event) = app.currentEvent() {
-            if event.r#type() == NSEventType::LeftMouseDown {
-                window.performWindowDragWithEvent(&event);
-            }
-        }
-    }
+    pub fn dragging() -> bool { DRAGGING.load(Ordering::SeqCst) }
 }
 
+#[cfg(target_os = "macos")]
+pub fn native_dragging() -> bool { native_tank::dragging() }
 #[cfg(target_os = "macos")]
 pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::is_above_dock(ptr) }
 #[cfg(target_os = "macos")]
 pub unsafe fn native_surface_front(ptr: *mut std::ffi::c_void) { native_tank::raise_above_dock(ptr); }
-#[cfg(target_os = "macos")]
-pub unsafe fn native_begin_drag(ptr: *mut std::ffi::c_void) { native_tank::begin_drag(ptr); }
 /// Size the window to a scale of its full 640×560 layout, respecting the user's position.
 pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<(), Box<dyn std::error::Error>> {
     let Some(monitor) = tank.primary_monitor()? else { return Ok(()); };

@@ -448,10 +448,11 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   document.addEventListener('pointerdown', event => {
     if (contextMenu.classList.contains('open') && !contextMenu.contains(event.target as Node)) closeMenu();
   });
-  // Long-press drag: a 320ms hold on the tank / toolbar blank area asks the
-  // native side to start a real window drag using the recorded mouseDown event.
-  // Any movement before the threshold cancels it so taps keep working normally.
-  const HOLD_MS = 320;
+  // Long-press drag: the native macOS monitor owns the real timing and starts
+  // AppKit's window drag on the first movement after a long press, using the
+  // genuine mouseDown event. The frontend only tells it which press areas are
+  // drag-friendly, and keeps a late fallback timer in case native events are lost.
+  const HOLD_MS = 420;
   const MOVE_TOLERANCE = 6;
   let pressTimer: number | null = null;
   let pressOrigin: { x: number; y: number } | null = null;
@@ -459,6 +460,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     if (pressTimer !== null) window.clearTimeout(pressTimer);
     pressTimer = null;
     pressOrigin = null;
+    void bridge.armTankDrag(false).catch(() => {});
   };
   const dragAllowed = (target: EventTarget | null): boolean => {
     const node = target as Element | null;
@@ -468,7 +470,10 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   root.addEventListener('pointerdown', event => {
     cancelPress();
-    if (event.button !== 0 || !dragAllowed(event.target)) return;
+    if (event.button !== 0) return;
+    const allowed = dragAllowed(event.target);
+    void bridge.armTankDrag(allowed).catch(() => {});
+    if (!allowed) return;
     pressOrigin = { x: event.clientX, y: event.clientY };
     pressTimer = window.setTimeout(() => {
       pressTimer = null;

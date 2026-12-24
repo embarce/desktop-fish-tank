@@ -252,7 +252,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     el('div', { class: 'set-card storage-card' }, [storageLine, el('p', { class: 'micro storage-note' }, ['设置仍在 aquarium.json；系统采样、剪切板历史与文件中转记录保存在本机 SQLite。潮汐匣重启后会恢复引用与已存入的副本；若系统清理了应用缓存，副本会退回“仅引用”，原件始终不动。'])]),
   ]));
 
-  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.3.3']), '/ 像素礁石'])]));
+  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.3.4']), '/ 像素礁石'])]));
   root.append(titlebar, content);
   // Reserve native titlebar drag space. Text selection remains available in the city field.
   titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.layers')) void bridge.windowAction('drag'); });

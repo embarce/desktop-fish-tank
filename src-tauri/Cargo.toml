@@ -1,6 +1,6 @@
 [package]
 name = "lantern-tide"
-version = "0.3.3"
+version = "0.3.4"
 description = "A little aquarium that understands what your computer is doing."
 authors = ["Lantern Tide contributors"]
 edition = "2021"

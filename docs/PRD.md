@@ -15,6 +15,7 @@
 | v0.3.1 | 2026-12-24 | 长按拖动稳定性修复 | tag `v0.3.1` | 修复长按监视器 `RefCell already borrowed` 崩溃，并让短按补发 mouseDown 事件使点击正常触发 |
 | v0.3.2 | 2026-12-24 | 长按拖动真正生效 | tag `v0.3.2` | 原生监视器改为被动记录真实 mouseDown、不再吞事件；前端长按 320ms 触发原生 `performWindowDragWithEvent:`，拖动窗口真正可移动 |
 | v0.3.3 | 2026-12-24 | 右键菜单时间开关 | tag `v0.3.3` | 右键菜单新增「隐藏时间 / 显示时间」，同步隐藏画布点阵时钟与状态栏时间，并在设置页提供开关、偏好持久化 |
+| v0.3.4 | 2026-12-24 | 长按拖动彻底重构 | tag `v0.3.4` | 长按判定与 `performWindowDragWithEvent:` 启动改在 macOS 原生事件流内完成，消除前端 IPC 往返与暂存 mouseDown 被清空的竞态；官方 `start_dragging()` 作为兜底 |
 
 ---
 
@@ -124,7 +125,7 @@
 
 ---
 
-## 7. v0.3.3 · 右键菜单时间开关（当前版本）
+## 7. v0.3.3 · 右键菜单时间开关
 
 ### 7.1 需求与实现
 
@@ -142,7 +143,25 @@
 
 ---
 
-## 8. 后续版本模板（复制后填写）
+## 8. v0.3.4 · 长按拖动彻底重构（当前版本）
+
+### 8.1 问题与修复
+
+| # | 问题 | 根因 | 修复方案 | 改动文件 |
+| --- | --- | --- | --- | --- |
+| 1 | 用户再次反馈「还是不能长按拖动」 | v0.3.2 的链路是「前端 320ms 定时器 → IPC → Rust 取回暂存的 mouseDown → `performWindowDragWithEvent:`」。用户长按结束一动鼠标，首个 `LeftMouseDragged` 到达本地监视器时会立刻清空暂存的 mouseDown；同时 IPC 往返存在时延，Rust 收到命令时往往已无可用 mouseDown，`NSApp.currentEvent()` 又是 dragged 而非 down，于是拖动不启动 | ① 长按计时与拖动启动全部移到 macOS 本地事件监视器内：被动记录真实 `LeftMouseDown`（保留引用、不吞任何事件），收到 `LeftMouseDragged` 时若按住 ≥260ms 且 `DRAG_ARMED`、非潮汐匣，直接在 `NSApplication.sendEvent:` 事件流内调用 `win.performWindowDragWithEvent(down)`，然后释放锁再调 AppKit 以避免重入；② 前端 `pointerdown` 只同步 `armTankDrag`（标识按下区域是否可拖），420ms 定时器降级为兜底；③ 兜底改走 Tauri 官方 `start_dragging()`（tao `drag_window` 会处理 `currentEvent` 并合成 `LeftMouseDown`），并用 `DRAGGING` 标志防止重复启动 | `src-tauri/src/window.rs`（`install_drag_monitor`、`native_dragging`）、`src-tauri/src/lib.rs`（`begin_tank_drag`）、`src/components/tank.ts`（`armTankDrag` 同步） |
+| 2 | 版本同步 | 修复发版 | 四处版本号升至 `v0.3.4` 并打 tag | `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src/components/settings.ts`、`docs/PRD.md` |
+
+### 8.2 验收标准
+
+- 短按水面互动、按钮点击、右键菜单均正常，不会误拖。
+- 在鱼缸画布或底部工具栏空白处按住约 0.26 秒后移动鼠标，窗口随鼠标移动；原生日志出现 `[tank-drag] long press confirmed, starting native window drag`。
+- 按住不足 0.26 秒就移动超过 6px，或按在按钮/抽屉/菜单上，不触发拖动。
+- `npm run check`、`cargo check`、`npx playwright test` 全通过；桌面应用重启加载新二进制。
+
+---
+
+## 9. 后续版本模板（复制后填写）
 
 ```markdown
 ## vX.Y.Z · 一句话主题（YYYY-MM-DD）
@@ -161,11 +180,11 @@
 
 ---
 
-## 9. 版本管理操作手册
+## 10. 版本管理操作手册
 
 所有命令在 `desktop-fish-tank` 目录下执行。
 
-### 9.1 查看版本与历史
+### 10.1 查看版本与历史
 
 ```sh
 git tag -l -n1          # 列出所有版本标签及说明
@@ -173,9 +192,9 @@ git branch -a           # 列出所有分支
 git log --oneline -10   # 查看提交历史
 ```
 
-### 9.2 回到某个版本（回退）
+### 10.2 回到某个版本（回退）
 
-一键回退：双击工作区根目录的 **`回退版本.command`**，从列表选择 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1` / `v0.3.2` / `v0.3.3`；或双击 `回退到v0.1.0.command` 直达基线版。脚本会基于所选 tag 新建 `rollback-<版本>` 分支，不会覆盖 `master` 和现有标签。
+一键回退：双击工作区根目录的 **`回退版本.command`**，从列表选择 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1` / `v0.3.2` / `v0.3.3` / `v0.3.4`；或双击 `回退到v0.1.0.command` 直达基线版。脚本会基于所选 tag 新建 `rollback-<版本>` 分支，不会覆盖 `master` 和现有标签。
 
 手动回退到任意版本（以 v0.2.0 为例）：
 
@@ -185,15 +204,15 @@ git checkout v0.2.0
 
 > 这是「分离 HEAD」状态，只用于查看或临时运行；若要继续改代码，建议用下面的切分支方式，避免丢失提交。
 
-### 9.3 将某个版本拿出一个分支（推荐）
+### 10.3 将某个版本拿出一个分支（推荐）
 
 ```sh
 git checkout -b feature/from-v0.2.0 v0.2.0
 ```
 
-这样会在 `v0.2.0` 的基础上新建 `feature/from-v0.2.0` 分支，不影响 `master` 和 `v0.3.3`。以后想基于任意版本做实验，把 `v0.2.0` 换成对应 tag 即可（如 `v0.1.0`、`v0.3.3`）。
+这样会在 `v0.2.0` 的基础上新建 `feature/from-v0.2.0` 分支，不影响 `master` 和 `v0.3.4`。以后想基于任意版本做实验，把 `v0.2.0` 换成对应 tag 即可（如 `v0.1.0`、`v0.3.4`）。
 
-### 9.4 发布新版本
+### 10.4 发布新版本
 
 ```sh
 # 1. 同步升级 package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json / settings.ts 页脚
