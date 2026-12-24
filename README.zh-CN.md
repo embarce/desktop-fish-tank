@@ -118,6 +118,12 @@ npm run check:logo     # 校验所有导出图标与 16px/32px 像素母版逐�
 
 先发 [docs/art/美术交付任务书.md](docs/art/美术交付任务书.md)，再附 [docs/art/交付模板.md](docs/art/交付模板.md)。让它们只交一个目录，不碰代码、不重绘 UI、不把鱼、龙、海龟、章鱼、泳者、海马、贝壳和背景烤进同一张图。系统会用 `node scripts/check-art.mjs --root /该交付目录` 校核；[docs/art/manifest.schema.json](docs/art/manifest.schema.json) 是机读结构（v3：19 个逻辑像素槽位、水平帧条、二值 alpha、调色板上限）。当前 `src/assets/art` 已带一份由同一绘制数据导出的 0.4.0 包（19 槽）并通过 `npm run check:art`；运行时仍直接由 `art.ts` 绘制，**WebP 热切换加载尚未接入**。泳者等新居民为原创像素造型，不复制任何既有动漫 IP。旧矢量玻璃缸规格与原 21 槽候选稿归档在 `scripts/_legacy_vector/`，不再使用。
 
+## 安装与文档
+
+- [安装与运行说明](docs/release/INSTALL.md)（含未签名包在 macOS / Windows 上的放行步骤）
+- [发布流程与无签名打包说明](docs/release/RELEASING.md)
+- [Wiki 文档入口](docs/wiki/Home.md)：[功能指南](docs/wiki/Features.md) · [常见问题](docs/wiki/FAQ.md) · [开发与贡献](docs/wiki/Development.md)
+
 ## 许可与数据
 
 本仓库以 [MIT License](LICENSE) 开源，可自由使用、修改与再分发（需保留版权与许可声明）。依赖、开源中文字体、图标与接口服务各有条款，见 [docs/CREDITS.md](docs/CREDITS.md)。设计规格与程序化示例是团队自己的方向参考，用户文件夹下的图片、字体、天气和图标的正式许可请随美术包交付。
