@@ -270,6 +270,11 @@ export async function getWeather(city: string | null): Promise<Environment> {
 export async function beginTankDrag(): Promise<void> {
   if (isTauri()) await invoke('begin_tank_drag');
 }
+export interface TankDragRegion { x: number; y: number; width: number; height: number }
+/** Sync the native macOS drag hit-test with the real DOM affordances. */
+export async function setTankDragRegions(regions: TankDragRegion[]): Promise<void> {
+  if (isTauri()) await invoke('set_tank_drag_regions', { regions });
+}
 export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings'): Promise<void> {
   if (!isTauri()) return;
   const current = getCurrentWindow();

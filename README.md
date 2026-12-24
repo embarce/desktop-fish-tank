@@ -11,9 +11,9 @@
 English | [简体中文](README.zh-CN.md)
 
 <p align="center">
-  <img src="docs/art/direction.png" alt="Lantern Tide pixel art direction board" width="640" />
+  <img src="docs/screenshots/tank-preview.png" alt="Lantern Tide live tank with koi, Dragon Gate and pixel HUD" width="640" />
 </p>
-<p align="center"><sub>Art direction board rendered by the in-code pixel engine — not a screenshot of a third-party asset pack.</sub></p>
+<p align="center"><sub>Live render from the in-code pixel engine (browser preview at 2×): koi, Dragon Gate, reef scenery and HUD. All pixel art is drawn in code.</sub></p>
 
 Lantern Tide is a transparent, desktop-corner aquarium built with **Tauri 2**, **TypeScript**, and **Canvas**. A school of pixel residents swims over your wallpaper beside a warm sandy reef, a breathing shell, a seahorse, and a live pixel clock. The Rust side samples system metrics and manages local storage; the pixel scene is drawn from a single procedural source in `src/app/theme/art.ts` and can be exported as a 19-slot WebP pack.
 

@@ -45,6 +45,7 @@ test('the care rail folds away and restores without losing the drag grip', async
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
   await page.getByRole('button', { name: '收起工具栏' }).click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
+  await expect(page.locator('.rail-toggle .control-label')).toHaveText('展开');
   await expect(page.locator('.tank-rail')).toHaveCSS('pointer-events', 'none');
   await expect(page.locator('.drag-grip')).toBeVisible();
   await page.reload();
@@ -96,19 +97,27 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
       await expect(page.locator('.clock-time')).toBeVisible();
       await expect(page.locator('.clock-plate .pet-stats')).toBeVisible();
       expect(boxes.clock.y + boxes.clock.height).toBeLessThan(72);
-      // With the Dragon Gate up (a koi in the tank) the clock face steps aside while the companion
-      // footer survives as a compact plaque underneath the gate.
+      // A koi that is still growing leaves the normal clock in place.
       const gatePage = await page.context().newPage();
       await gatePage.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 0.5, tankResidents: { mode: 'single', species: ['koi'] } })));
       await gatePage.goto('/'); await gatePage.evaluate(() => document.fonts.ready);
-      await expect(gatePage.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
-      await expect(gatePage.locator('.clock-time')).toBeHidden();
-      const gateStats = gatePage.locator('.clock-plate .pet-stats');
+      await expect(gatePage.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+      await expect(gatePage.locator('.clock-time')).toBeVisible();
+      await expect(gatePage.locator('.clock-plate .pet-stats')).toBeVisible();
+      await gatePage.close();
+      // Once the koi has grown for an hour the gate takes over the top centre;
+      // the companion footer survives as a compact plaque underneath it.
+      const readyPage = await page.context().newPage();
+      await readyPage.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 0.5, tankResidents: { mode: 'single', species: ['koi'] } })));
+      await readyPage.goto('/?koiMinutes=60'); await readyPage.evaluate(() => document.fonts.ready);
+      await expect(readyPage.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+      await expect(readyPage.locator('.clock-time')).toBeHidden();
+      const gateStats = readyPage.locator('.clock-plate .pet-stats');
       await expect(gateStats).toBeVisible();
       const gateBox = (await gateStats.boundingBox())!;
       expect(gateBox.y).toBeGreaterThanOrEqual(30);
       expect(gateBox.y + gateBox.height).toBeLessThan(72);
-      await gatePage.close();
+      await readyPage.close();
     }
     const toggle = page.locator('.rail-toggle');
     const resting = await toggle.evaluate(node => getComputedStyle(node).backgroundColor);
@@ -135,6 +144,31 @@ test('drawer controls stay within the native bounds and its rows scroll instead 
   const size = await page.locator('.shelf-rows').evaluate(node => ({ scroll: node.scrollHeight, client: node.clientHeight, overflow: getComputedStyle(node).overflowY }));
   expect(size.scroll).toBeGreaterThanOrEqual(size.client); expect(size.overflow).toBe('auto');
   await page.screenshot({ path: '.qa/porter.png' });
+});
+test('the compact drawer keeps clipboard text readable and gives each item local actions', async ({ page }) => {
+  await page.locator('.scoop-btn').click();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-mode', 'shelved');
+  await expect(page.getByRole('tab', { name: /文件/ })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: /剪贴板/ }).click();
+  await expect(page.getByRole('tab', { name: /剪贴板/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.clip-row')).toHaveCount(3);
+  await expect(page.locator('.clip-row').first()).toContainText('潮汐窗 · 周五交付清单');
+  await expect(page.locator('.shelf-actions')).toBeHidden();
+  await expect(page.locator('.clip-foot')).toBeVisible();
+  const readability = await page.locator('.clip-row p').first().evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    return { width: rect.width, height: rect.height, fontSize: parseFloat(getComputedStyle(node).fontSize) };
+  });
+  expect(readability.width).toBeGreaterThan(150);
+  expect(readability.height).toBeGreaterThan(14);
+  expect(readability.fontSize).toBeGreaterThanOrEqual(11);
+  await page.locator('.clip-row').first().getByRole('button', { name: /复制到剪贴板/ }).click();
+  await expect(page.locator('.drawer-status')).toContainText('已写回系统剪贴板');
+  await expect(page.locator('.drawer-status')).toHaveCSS('opacity', '1');
+  await page.locator('.clip-row').first().getByRole('button', { name: /删除剪贴板记录/ }).click();
+  await expect(page.locator('.clip-row')).toHaveCount(2);
+  await expect(page.locator('.drawer-status')).toContainText('已删除这条剪贴板记录');
+  await page.screenshot({ path: '.qa/clipboard-drawer.png' });
 });
 test('settings persist only explicit local preferences, with unsupported features marked unavailable', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 520, height: 640 }, deviceScaleFactor: 2 });
@@ -190,7 +224,8 @@ test('picks single fish or a school (single species or mixed) live; the koi come
   const settings = await context.newPage(); await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
-  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+  await expect(tank.locator('.clock-time')).toBeVisible();
   await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
   await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
   await expect(settings.locator('.resident-preview')).toContainText('龙鲤 ×1');
@@ -199,7 +234,8 @@ test('picks single fish or a school (single species or mixed) live; the koi come
   const dragonBox = settings.getByRole('checkbox', { name: /守护龙/ });
   await expect(dragonBox).toBeDisabled();
   await expect(settings.locator('.species-note').last()).toContainText('未解锁');
-  // The koi is a species like any other: unchecking it leaves the nine-fish school and takes the gate away.
+  // The koi is a species like any other: unchecking it leaves the nine-fish school,
+  // and adding it back still keeps the gate hidden until the one-hour mark.
   const koiBox = settings.getByRole('checkbox', { name: /龙鲤/ });
   await koiBox.uncheck();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel');
@@ -207,6 +243,8 @@ test('picks single fish or a school (single species or mixed) live; the koi come
   await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
   await koiBox.check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+  await expect(tank.locator('.clock-time')).toBeVisible();
   // Single fish: keeps the first species, then switches to the blue tang alone.
   await settings.getByRole('radio', { name: '单条' }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'single');
@@ -258,16 +296,31 @@ test('picks single fish or a school (single species or mixed) live; the koi come
 });
 test('the koi needs an open hour before it may leap the gate; then it becomes 阿曜 and unlocks the dragon', async ({ page }) => {
   await page.goto('/?koiMinutes=58');
-  await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
+  await expect(page.locator('.clock-time')).toBeVisible();
+  await expect(page.locator('.tank-tip')).not.toContainText('可以跃龙门');
   await expect(page.locator('.state-stats')).toContainText('已运行');
   const box = (await page.locator('.aquarium canvas').boundingBox())!;
   const gate = { x: box.x + 160 / 320 * box.width, y: box.y + 16 / 280 * box.height };
   await page.mouse.click(gate.x, gate.y);
-  await expect(page.locator('.tank-tip')).toContainText('要满 1 小时才有资格');
+  await expect(page.locator('.tank-tip')).not.toContainText('要满 1 小时才有资格');
   await page.goto('/?koiMinutes=60');
-  // The tank finishes mounting (settings, koi state, residents) a moment after load: wait for the gate and the ready notice.
+  // The gate descends over 1.5 s, so an early frame exposes fewer gate pixels
+  // than the fully landed gate. The top canvas band contains no other scenery.
   await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'on');
   await expect(page.locator('.tank-tip')).toContainText('可以跃龙门');
+  await expect(page.locator('.clock-time')).toBeHidden();
+  const gatePixels = () => page.locator('.aquarium canvas').evaluate(canvas => {
+    const ctx = (canvas as HTMLCanvasElement).getContext('2d')!;
+    const data = ctx.getImageData(134 * 2, 0, 52 * 2, 60).data;
+    let count = 0; for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) count++;
+    return count;
+  });
+  const entering = await gatePixels();
+  await page.waitForTimeout(1650);
+  const landed = await gatePixels();
+  expect(entering).toBeGreaterThan(0);
+  expect(landed).toBeGreaterThan(entering);
   await page.mouse.click(gate.x, gate.y);
   await expect(page.locator('.tank-tip')).toContainText('朝龙门跃去');
   await expect(page.locator('.gate-banner')).toHaveClass(/show/);
@@ -283,11 +336,19 @@ test('the top-right toolbar hides, peeks at the corner, and can be restored from
   await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
   await page.reload();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'shown');
+  await expect(page.locator('.top-controls .control-label')).toHaveText(['收起', '拖动', '隐藏']);
+  await expect(page.locator('.rail-toggle')).toHaveAttribute('data-tip', '收起右侧照料栏');
   await page.getByRole('button', { name: '隐藏右上角工具栏' }).click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'hidden');
   await expect(page.locator('.top-controls')).toHaveCSS('pointer-events', 'none');
-  await page.mouse.move(600, 30);
+  await expect(page.locator('.topbar-reveal')).toBeVisible();
+  await page.mouse.move(560, 30);
   await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'peek');
+  await page.mouse.move(200, 300);
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'hidden', { timeout: 3000 });
+  await page.locator('.topbar-reveal').click();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'peek');
+  await expect(page.locator('.top-controls')).toHaveAttribute('aria-hidden', 'false');
   await page.mouse.move(200, 300);
   await expect(page.locator('.tide-root')).toHaveAttribute('data-topbar', 'hidden', { timeout: 3000 });
   await page.reload();

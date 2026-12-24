@@ -3,6 +3,7 @@
 mod clipboard;
 mod contract;
 mod db;
+mod drag_region;
 mod memory;
 mod metrics;
 mod native;
@@ -233,6 +234,13 @@ fn begin_tank_drag(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
     tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
+}
+
+/// Replace the macOS native drag hit-test with the actual DOM rectangles for
+/// the drag handle and brand plaque. Empty means no native drag interception.
+#[tauri::command]
+fn set_tank_drag_regions(regions: Vec<window::DragRegion>) {
+    window::set_drag_regions(regions);
 }
 
 /// Resize the tank window to a scale of its full 640×560 layout and re-park it in
@@ -468,7 +476,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;

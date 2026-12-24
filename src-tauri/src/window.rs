@@ -1,5 +1,6 @@
 //! Frameless window placement, native material clipping, and lifecycle. No transparent hit-test hack.
 use std::sync::atomic::{AtomicBool, Ordering};
+use serde::Deserialize;
 use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_store::StoreExt;
 
@@ -9,6 +10,26 @@ use tauri_plugin_store::StoreExt;
 /// yanks a manually placed tank back to the default corner.
 static USER_POSITION: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static RECORD_MOVES: AtomicBool = AtomicBool::new(true);
+static DRAG_REGIONS: std::sync::Mutex<Vec<crate::drag_region::DragRect>> = std::sync::Mutex::new(Vec::new());
+
+/// IPC shape for the current DOM drag affordances, in logical viewport points.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragRegion { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+/// Replace the native hit-test rectangles. The monitor never guesses fixed
+/// coordinates or intercepts toolbar buttons that happen to sit nearby.
+pub fn set_drag_regions(regions: Vec<DragRegion>) {
+    let clean = crate::drag_region::normalize(regions.into_iter().map(|region| crate::drag_region::DragRect {
+        x: region.x, y: region.y, width: region.width, height: region.height,
+    }).collect());
+    *DRAG_REGIONS.lock().unwrap_or_else(|p| p.into_inner()) = clean;
+}
+
+fn drag_region_at(x: f64, y: f64) -> bool {
+    let regions = DRAG_REGIONS.lock().unwrap_or_else(|p| p.into_inner());
+    crate::drag_region::hit(&regions, x, y)
+}
 
 /// The compact tray uses the 320×280 desktop-pet footprint, never enlarging it.
 pub const SHELF_SCALE: f64 = MIN_TANK_SCALE;
@@ -82,20 +103,10 @@ mod native_tank {
             if win.windowNumber() != target_number { return ptr; }
             let loc = event.locationInWindow();
             let frame = win.frame();
-            // AppKit's locationInWindow has a bottom-left origin; UI uses top-left.
+            // AppKit's locationInWindow has a bottom-left origin; DOM rects use top-left.
             let x = loc.x;
             let y = frame.size.height - loc.y;
-            let w = frame.size.width;
-            // Right-hand grip sits 6–10px from the edge at both 0.5× and 1×;
-            // the fold button sits just to its left and stays clickable.
-            let in_grip = if w >= 500.0 {
-                x >= w - 46.0 && x <= w - 6.0 && y >= 6.0 && y <= 48.0
-            } else {
-                x >= w - 43.0 && x <= w - 6.0 && y >= 6.0 && y <= 48.0
-            };
-            // The brand badge is only visible at full 1× size.
-            let in_brand = w >= 500.0 && x >= 6.0 && x <= 180.0 && y >= 6.0 && y <= 52.0;
-            if in_grip || in_brand {
+            if super::drag_region_at(x, y) {
                 win.performWindowDragWithEvent(event);
                 return std::ptr::null_mut();
             }
@@ -107,38 +118,24 @@ mod native_tank {
         // window <-> block retain cycle and Send/Sync wrappers on AppKit objects.
         std::mem::forget(monitor);
     }
-    /// Start a native drag from the grab handle. Tauri's `startDragging` crosses
-    /// IPC asynchronously, so by the time AppKit runs it `currentEvent` is often
-    /// nil or no longer a mouseDown, and `performWindowDragWithEvent` silently
-    /// does nothing. Hand AppKit the real mouseDown while it is still current,
-    /// otherwise synthesize an equivalent one at the cursor position.
+    /// Fallback for IPC calls that arrive while the real mouseDown is still
+    /// current. Never synthesize a press: a synthetic event with no active drag
+    /// session makes AppKit log "Window move completed without beginning".
     pub unsafe fn begin_drag(ptr: *mut c_void) {
         use objc2::rc::Retained;
-        use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
-        use objc2_foundation::NSDate;
+        use objc2_app_kit::{NSApplication, NSWindow as AppKitWindow, NSEventType};
 
         let window = &*ptr.cast::<NSWindow>();
         let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
-        let (flags, timestamp, event_number) = match app.currentEvent() {
-            Some(event) if event.r#type() == NSEventType::LeftMouseDown => {
-                window.performWindowDragWithEvent(&event);
-                return;
-            }
-            Some(event) => (event.modifierFlags(), event.timestamp(), event.eventNumber()),
-            None => (NSEventModifierFlags::empty(), NSDate::timeIntervalSinceReferenceDate_class(), 1),
-        };
-        let Some(down) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            NSEventType::LeftMouseDown,
-            NSEvent::mouseLocation(),
-            flags,
-            timestamp,
-            window.windowNumber(),
-            None,
-            event_number,
-            1,
-            1.0,
-        ) else { return; };
-        window.performWindowDragWithEvent(&down);
+        let Some(event) = app.currentEvent() else { return; };
+        if event.r#type() != NSEventType::LeftMouseDown { return; }
+        let event_window: Option<Retained<AppKitWindow>> = msg_send![&*event, window];
+        let Some(event_window) = event_window else { return; };
+        if event_window.windowNumber() != window.windowNumber() { return; }
+        let loc = event.locationInWindow();
+        let y = window.frame().size.height - loc.y;
+        if !super::drag_region_at(loc.x, y) { return; }
+        window.performWindowDragWithEvent(&event);
     }
 }
 
