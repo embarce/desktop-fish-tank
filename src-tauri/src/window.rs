@@ -86,8 +86,8 @@ mod native_tank {
         use std::time::Instant;
 
         const HOLD_MS: u128 = 320;
-        struct Hold { down: Option<*mut NSEvent>, at: Instant }
-        let hold = Rc::new(RefCell::new(Hold { down: None, at: Instant::now() }));
+        struct Hold { down: Option<*mut NSEvent>, at: Instant, replaying: bool }
+        let hold = Rc::new(RefCell::new(Hold { down: None, at: Instant::now(), replaying: false }));
         let target_number = window.windowNumber();
 
         unsafe fn redeliver(event: *mut NSEvent) {
@@ -103,14 +103,21 @@ mod native_tank {
             let ptr = NonNull::from(event).as_ptr();
             if SHELF_OPEN.load(Ordering::SeqCst) || !DRAG_ARMED.load(Ordering::SeqCst) { return ptr; }
             if event.r#type() != NSEventType::LeftMouseDown { return ptr; }
+            // A replayed mouseDown must reach the webview unchanged, otherwise
+            // short clicks would lose their down event and never fire.
+            if down_hold.borrow().replaying { return ptr; }
             let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
             let Some(win) = win else { return ptr; };
             if win.windowNumber() != target_number { return ptr; }
             retain_event(ptr);
-            let mut state = down_hold.borrow_mut();
-            if let Some(prev) = state.down.take() { release_event(prev); }
-            state.down = Some(ptr);
-            state.at = Instant::now();
+            {
+                // Drop the borrow before returning to AppKit; nested monitors
+                // can re-enter while we hold the event.
+                let mut state = down_hold.borrow_mut();
+                if let Some(prev) = state.down.take() { release_event(prev); }
+                state.down = Some(ptr);
+                state.at = Instant::now();
+            }
             // Hold it until mouseUp / mouseDragged reveals tap vs long press.
             std::ptr::null_mut()
         });
@@ -126,17 +133,29 @@ mod native_tank {
             let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
             let Some(win) = win else { return ptr; };
             if win.windowNumber() != target_number { return ptr; }
-            let mut state = hold.borrow_mut();
-            let Some(down) = state.down.take() else { return ptr; };
-            let held = state.at.elapsed().as_millis() >= HOLD_MS;
+            // Copy the held state out and release the RefCell borrow before any
+            // AppKit call: `sendEvent:` / `performWindowDragWithEvent` can
+            // synchronously re-enter our local monitors (RefCell already borrowed).
+            let (down, held) = {
+                let mut state = hold.borrow_mut();
+                match state.down.take() {
+                    Some(down) => (Some(down), state.at.elapsed().as_millis() >= HOLD_MS),
+                    None => (None, false),
+                }
+            };
+            let Some(down) = down else { return ptr; };
             if kind == NSEventType::LeftMouseDragged && held {
+                hold.borrow_mut().replaying = true;
                 win.performWindowDragWithEvent(&*down);
+                hold.borrow_mut().replaying = false;
                 release_event(down);
                 return std::ptr::null_mut();
             }
             // Short tap (or a long press released without moving): replay the
             // held mouseDown before this event so the webview sees a normal click.
+            hold.borrow_mut().replaying = true;
             redeliver(down);
+            hold.borrow_mut().replaying = false;
             release_event(down);
             ptr
         });
