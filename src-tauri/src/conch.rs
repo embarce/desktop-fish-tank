@@ -451,13 +451,29 @@ pub fn status(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     Ok(ConchStatus { configured, base_url: if configured { base_url } else { None }, model: if configured { model } else { None }, state: state.into(), note: if configured { note } else { None } })
 }
 
+/// Decide which key a save actually uses. Blank means "keep the saved key" —
+/// unless the Base URL changed, where re-entering is required so an old key is
+/// never silently sent to a new address.
+fn resolve_key_on_save(candidate: &str, stored_base: Option<&str>, new_base: &str, previous_key: Option<&str>) -> Result<String, ConchFailure> {
+    if !candidate.is_empty() { return Ok(candidate.to_owned()); }
+    if stored_base == Some(new_base) { return Ok(previous_key.unwrap_or_default().to_owned()); }
+    if previous_key.is_some() {
+        return Err(fail("key-required", "Base URL 已经更换，请重新填写 API Key；旧密钥不会自动发往新地址。"));
+    }
+    Ok(String::new())
+}
+
 /// Validate a candidate base URL/key/model with one short real generation request,
 /// then replace the local config atomically only on success.
 pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
     let _busy = acquire_busy("海螺正在回答上一句，请稍候。")?;
 
     let base = normalize_base_url(&base_url)?;
-    let key = api_key.trim().to_owned();
+    let store = conch_store(&app)?;
+    let previous = conch_entry(&store);
+    let stored_base = stored_string(&previous, "baseUrl");
+    let previous_key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?;
+    let key = resolve_key_on_save(api_key.trim(), stored_base.as_deref(), &base, previous_key.as_deref())?;
     validate_key(&key)?;
     let candidate_model = model.trim();
     let resolved_model = if candidate_model.is_empty() {
@@ -465,9 +481,6 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
         fetch_models(&base, &key)?.into_iter().next()
             .ok_or_else(|| fail("empty-models", "没有拿到可用模型，请手工填写模型 ID。"))?
     } else { validate_model(candidate_model)? };
-    let store = conch_store(&app)?;
-    let previous = conch_entry(&store);
-    let previous_key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?;
     let test_messages = vec![json!({ "role": "user", "content": "只回一个字：在" })];
     let _ = post_chat(&base, &key, &resolved_model, test_messages, 16, TEST_TIMEOUT)?;
     // Success: replace keychain and store together; restore the old key if saving fails.
@@ -593,6 +606,16 @@ mod tests {
         let kept: Vec<&str> = raw.iter().filter_map(|item| item["id"].as_str())
             .filter(|id| !is_non_text_model(id)).collect();
         assert_eq!(kept, ["tencent/hy4.1-flash", "openai/gpt-4.1-mini"]);
+    }
+    #[test]
+    fn blank_key_keeps_saved_key_unless_base_url_changed() {
+        assert_eq!(resolve_key_on_save("sk-new", Some("https://a/v1"), "https://a/v1", Some("sk-old")).unwrap(), "sk-new");
+        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://a/v1", Some("sk-old")).unwrap(), "sk-old");
+        // No stored key (local unauthenticated endpoint) stays keyless.
+        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://a/v1", None).unwrap(), "");
+        // A changed base URL must never inherit the old key silently.
+        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://b/v1", Some("sk-old")).unwrap_err().code, "key-required");
+        assert_eq!(resolve_key_on_save("", None, "https://b/v1", None).unwrap(), "");
     }
     #[test]
     fn busy_gate_releases_on_drop() {

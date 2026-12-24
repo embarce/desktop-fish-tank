@@ -224,8 +224,9 @@ pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 const CONCH_WIDTH: f64 = 380.0;
 const CONCH_HEIGHT: f64 = 500.0;
 
-/// First-open placement: prefer right of the tank, then left, then below/above,
-/// always clamped inside the monitor's work area and never covering the tank's first choice.
+/// First-open placement: default to the centre of the work area (same feel as the
+/// settings window) so the tank never covers it; fall back to positions beside the
+/// tank only when the centre would overlap it, and clamp inside the work area.
 pub fn place_conch(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let conch = app.get_webview_window("conch").ok_or("缺少海螺窗口")?;
     let tank = app.get_webview_window("tank").ok_or("缺少鱼缸窗口")?;
@@ -245,15 +246,18 @@ pub fn place_conch(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let th = tank_size.height as f64 / factor;
     let gap = 12.0;
     let fits = |x: f64, y: f64| x >= wx && y >= wy && x + CONCH_WIDTH <= wx + ww && y + CONCH_HEIGHT <= wy + wh;
+    let overlaps_tank = |x: f64, y: f64| x < tx + tw && x + CONCH_WIDTH > tx && y < ty + th && y + CONCH_HEIGHT > ty;
+    let centre = (wx + (ww - CONCH_WIDTH) / 2.0, wy + (wh - CONCH_HEIGHT) / 2.0);
     let candidates = [
-        (tx + tw + gap, ty),
-        (tx - CONCH_WIDTH - gap, ty),
-        (tx + (tw - CONCH_WIDTH) / 2.0, ty + th + gap),
+        centre,
         (tx + (tw - CONCH_WIDTH) / 2.0, ty - CONCH_HEIGHT - gap),
+        (tx - CONCH_WIDTH - gap, ty + (th - CONCH_HEIGHT) / 2.0),
+        (tx + tw + gap, ty + (th - CONCH_HEIGHT) / 2.0),
+        (tx + (tw - CONCH_WIDTH) / 2.0, ty + th + gap),
     ];
     let (mut x, mut y) = candidates[0];
     for (cx, cy) in candidates {
-        if fits(cx, cy) { x = cx; y = cy; break; }
+        if fits(cx, cy) && !overlaps_tank(cx, cy) { x = cx; y = cy; break; }
     }
     let clamp = |value: f64, min: f64, max: f64| value.clamp(min, (max - min).max(0.0) + min);
     x = clamp(x, wx, wx + ww - CONCH_WIDTH);

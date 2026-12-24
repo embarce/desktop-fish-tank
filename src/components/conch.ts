@@ -10,6 +10,7 @@ const ERROR_ACTIONS: Record<string, { label: string; action: 'settings' | 'retry
   'invalid-key': { label: '检查密钥', action: 'settings' },
   'invalid-key-format': { label: '检查密钥', action: 'settings' },
   'no-key': { label: '去设置', action: 'settings' },
+  'key-required': { label: '去填密钥', action: 'settings' },
   'keychain-unavailable': { label: '去设置', action: 'settings' },
   'model-not-found': { label: '换一个模型', action: 'settings' },
   'invalid-model': { label: '换一个模型', action: 'settings' },

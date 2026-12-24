@@ -222,7 +222,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   // ---- Magic conch: user-chosen endpoint, local credential store, optional model ----
   const conchBadge = el('span', { class: 'conch-state-badge', role: 'status' }, ['尚未配置']);
   const conchBase = el('input', { class: 'conch-field conch-base', type: 'text', name: 'conch-base', autocomplete: 'off', spellcheck: false, value: bridge.DEFAULT_CONCH_BASE_URL, placeholder: 'http:// 或 https:// 的兼容接口地址', 'aria-label': 'Base URL' });
-  const conchSecret = el('input', { class: 'conch-field conch-secret', type: 'password', name: 'conch-key', autocomplete: 'off', spellcheck: false, placeholder: '可留空；填写后会发往上方地址', 'aria-label': 'API Key' });
+  const conchSecret = el('input', { class: 'conch-field conch-secret', type: 'password', name: 'conch-key', autocomplete: 'off', spellcheck: false, placeholder: '留空沿用已保存的密钥', 'aria-label': 'API Key' });
   const conchReveal = el('button', { type: 'button', class: 'conch-reveal', 'aria-label': '临时查看密钥', 'aria-pressed': 'false' }, ['显示']);
   const conchModels = el('datalist', { id: 'conch-model-list' });
   const conchModel = el('input', { class: 'conch-field conch-model', type: 'text', name: 'conch-model', list: 'conch-model-list', autocomplete: 'off', spellcheck: false, placeholder: '留空则自动取第一个可用模型', 'aria-label': '模型' });
@@ -240,7 +240,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
       el('div', { class: 'conch-model-wrap' }, [conchBase]),
     ]),
     el('div', { class: 'conch-field-row' }, [
-      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['API Key']), el('small', {}, ['默认遮蔽；留空则不携带密钥，保存后不再回显。'])]),
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['API Key']), el('small', {}, ['默认遮蔽；留空沿用已保存的密钥，更换 Base URL 后需重新填写。'])]),
       el('div', { class: 'conch-secret-wrap' }, [conchSecret, conchReveal]),
     ]),
     el('div', { class: 'conch-field-row' }, [
