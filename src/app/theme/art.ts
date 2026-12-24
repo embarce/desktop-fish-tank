@@ -1717,9 +1717,23 @@ const FONT_MINI: Record<string, readonly string[]> = {
   '8': ['###', '#.#', '###', '#.#', '###'], '9': ['###', '#.#', '###', '..#', '###'],
   '-': ['...', '...', '###', '...', '...'],
 };
+/** Fine 7×9 single-stroke digits: at 2× they read as delicate 2px pixels instead of chunky 4px blocks. */
+const FONT_FINE: Record<string, readonly string[]> = {
+  '0': ['.#####.', '#.....#', '#.....#', '#.....#', '#.....#', '#.....#', '#.....#', '#.....#', '.#####.'],
+  '1': ['...#...', '..##...', '.#.#...', '...#...', '...#...', '...#...', '...#...', '...#...', '.#####.'],
+  '2': ['.#####.', '#.....#', '......#', '......#', '.....#.', '....#..', '...#...', '..#....', '#######'],
+  '3': ['.#####.', '#.....#', '......#', '......#', '..####.', '......#', '......#', '#.....#', '.#####.'],
+  '4': ['.....#.', '....##.', '...#.#.', '..#..#.', '.#...#.', '#######', '.....#.', '.....#.', '.....#.'],
+  '5': ['#######', '#......', '#......', '######.', '......#', '......#', '......#', '#.....#', '.#####.'],
+  '6': ['..####.', '.#.....', '#......', '######.', '#.....#', '#.....#', '#.....#', '#.....#', '.#####.'],
+  '7': ['#######', '......#', '.....#.', '....#..', '...#...', '..#....', '..#....', '..#....', '..#....'],
+  '8': ['.#####.', '#.....#', '#.....#', '#.....#', '.#####.', '#.....#', '#.....#', '#.....#', '.#####.'],
+  '9': ['.#####.', '#.....#', '#.....#', '#.....#', '.######', '......#', '......#', '.....#.', '.###...'],
+  ':': ['..', '..', '.#', '.#', '..', '.#', '.#', '..', '..'],
+};
 
 function fontWidth(text: string, font: Record<string, readonly string[]>, scale: number, gap: number): number {
-  let w = 0; for (const ch of text) { const glyph = font[ch] ?? FONT_BIG['0']!; w += glyph[0]!.length * scale + gap; }
+  let w = 0; for (const ch of text) { const glyph = font[ch] ?? font['0'] ?? FONT_BIG['0']!; w += glyph[0]!.length * scale + gap; }
   return w - gap;
 }
 function drawBitmapText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, font: Record<string, readonly string[]>, scale: number, gap: number, color: string, shadow: string, shadowOff = 1): void {
@@ -1795,15 +1809,15 @@ export function paintWater(ctx: CanvasRenderingContext2D, t: number, night: numb
   }
 }
 
-/** Top-centre pixel clock + date on a crisp dark plate, drawn over the transparent sky area. */
+/** Top-centre fine pixel clock + date on a compact dark plate (~30% smaller than v0.2.0). */
 export function paintClock(ctx: CanvasRenderingContext2D, now: Date, night: number): void {
   const time = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
   const date = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
-  const tScale = 4, tGap = 3;
-  const tW = fontWidth(time, FONT_BIG, tScale, tGap);
-  const dScale = 2, dGap = 2;
+  const tScale = 2, tGap = 2;
+  const tW = fontWidth(time, FONT_FINE, tScale, tGap);
+  const dScale = 2, dGap = 1;
   const dW = fontWidth(date, FONT_MINI, dScale, dGap);
-  const bw = Math.max(tW, dW) + 16, bh = 7 * tScale + 5 * dScale + 16;
+  const bw = Math.max(tW, dW) + 14, bh = 9 * tScale + 5 * dScale + 11;
   const bx = Math.round((LOGICAL_W - bw) / 2), by = 8;
   // 1px pixel frame + stepped shadow, matching the HUD plates.
   ctx.fillStyle = 'rgba(2, 13, 17, .62)'; ctx.fillRect(bx + 2, by + 2, bw, bh);
@@ -1811,9 +1825,9 @@ export function paintClock(ctx: CanvasRenderingContext2D, now: Date, night: numb
   ctx.fillStyle = '#4b919a';
   ctx.fillRect(bx, by, bw, 1); ctx.fillRect(bx, by + bh - 1, bw, 1);
   ctx.fillRect(bx, by, 1, bh); ctx.fillRect(bx + bw - 1, by, 1, bh);
-  drawBitmapText(ctx, time, Math.round((LOGICAL_W - tW) / 2), by + 6, FONT_BIG, tScale, tGap,
+  drawBitmapText(ctx, time, Math.round((LOGICAL_W - tW) / 2), by + 5, FONT_FINE, tScale, tGap,
     night > .5 ? '#f5b8d0' : '#ffda9e', night > .5 ? '#241a44' : '#4a2138', 1);
-  drawBitmapText(ctx, date, Math.round((LOGICAL_W - dW) / 2), by + 6 + 7 * tScale + 4, FONT_MINI, dScale, dGap,
+  drawBitmapText(ctx, date, Math.round((LOGICAL_W - dW) / 2), by + 5 + 9 * tScale + 3, FONT_MINI, dScale, dGap,
     night > .5 ? '#8fd0d0' : '#a2e5c8', night > .5 ? '#0e2b40' : '#15423c', 1);
 }
 

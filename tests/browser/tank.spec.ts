@@ -39,14 +39,22 @@ test('keyboard feeding, sound, and all control buttons have accessible names', a
   for (const [i, a] of rects.entries()) for (const [j, b] of rects.entries()) if (i !== j) expect(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y).toBe(false);
   await page.screenshot({ path: '.qa/tank.png' }); // Generated QA only, ignored in git.
 });
-test('the care rail folds away and restores without losing the drag grip', async ({ page }) => {
+test('the care rail folds away into a small bottom button and restores', async ({ page }) => {
   await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
   await page.reload();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
+  await expect(page.locator('.drag-grip')).toHaveCount(0);
   await page.getByRole('button', { name: '收起工具栏' }).click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
-  await expect(page.locator('.tank-rail')).toHaveCSS('pointer-events', 'none');
-  await expect(page.locator('.drag-grip')).toBeVisible();
+  await expect(page.locator('.rail-actions')).toBeHidden();
+  const toggle = page.locator('.rail-toggle');
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveCSS('pointer-events', 'auto');
+  const box = await toggle.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.width).toBeLessThanOrEqual(24);
+  expect(box!.height).toBeLessThanOrEqual(24);
+  expect(box!.y + box!.height).toBeGreaterThan(520);
   await page.reload();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'collapsed');
   await page.getByRole('button', { name: '展开工具栏' }).click();
@@ -67,18 +75,19 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
     await expect(root).toHaveAttribute('data-size', setup.size);
     const boxes = await page.evaluate(() => {
       const box = (selector: string) => { const rect = document.querySelector(selector)!.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; };
-      return { clock: box('.clock-plate'), controls: box('.top-controls'), rail: box('.tank-rail'), toggle: box('.rail-toggle'), grip: box('.drag-grip'), weather: box('.weather-tag') };
+      return { clock: box('.clock-plate'), rail: box('.tank-rail'), toggle: box('.rail-toggle'), weather: box('.weather-tag') };
     });
-    for (const item of [boxes.clock, boxes.controls, boxes.rail, boxes.weather]) {
+    for (const item of [boxes.clock, boxes.rail, boxes.weather]) {
       expect(item.x).toBeGreaterThanOrEqual(setup.margin - .01); expect(item.y).toBeGreaterThanOrEqual(setup.margin - .01);
       expect(item.x + item.width).toBeLessThanOrEqual(setup.width - setup.margin + .01);
       expect(item.y + item.height).toBeLessThanOrEqual(setup.height - setup.margin + .01);
     }
     expect(boxes.clock.width).toBeLessThanOrEqual(setup.width * .32);
-    expect(boxes.clock.x + boxes.clock.width).toBeLessThan(boxes.controls.x);
-    expect(boxes.controls.y + boxes.controls.height).toBeLessThan(boxes.rail.y);
-    expect(boxes.toggle.height).toBeCloseTo(boxes.grip.height, 1);
-    expect(boxes.grip.x).toBeCloseTo(boxes.toggle.x + boxes.toggle.width, 1);
+    expect(boxes.clock.y + boxes.clock.height).toBeLessThan(boxes.rail.y);
+    expect(boxes.toggle.x).toBeGreaterThanOrEqual(boxes.rail.x);
+    expect(boxes.toggle.x + boxes.toggle.width).toBeLessThanOrEqual(boxes.rail.x + boxes.rail.width + .01);
+    expect(boxes.toggle.y).toBeGreaterThanOrEqual(boxes.rail.y);
+    expect(boxes.toggle.height).toBeLessThanOrEqual(setup.size === 'pet' ? 40 : 22);
     const toggle = page.locator('.rail-toggle');
     const resting = await toggle.evaluate(node => getComputedStyle(node).backgroundColor);
     await toggle.hover(); await expect.poll(() => toggle.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(resting);
@@ -86,6 +95,21 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
     expect(await toggle.evaluate(node => getComputedStyle(node).outlineStyle)).toBe('solid');
     await context.close();
   }
+});
+
+test('right-click menu exposes every tank action', async ({ page }) => {
+  await page.locator('.aquarium canvas').click({ button: 'right' });
+  await expect(page.locator('.tank-menu')).toBeVisible();
+  const labels = await page.locator('.tank-menu .menu-label').allTextContents();
+  for (const label of ['撒一小撮鱼食', '开启水声', '显示鱼缸里的水', '认识附近的小家伙', '打开潮汐匣', '打开鱼缸客户端页面', '切换窗口层级（置顶）', '日常与设置', '收起工具栏', '收好鱼缸']) {
+    expect(labels).toContain(label);
+  }
+  await page.locator('.menu-item', { hasText: '显示鱼缸里的水' }).click();
+  await expect(page.locator('.tank-menu')).toBeHidden();
+  await page.locator('.aquarium canvas').click({ button: 'right' });
+  await expect(page.locator('.menu-item', { hasText: '隐藏鱼缸里的水' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.tank-menu')).toBeHidden();
 });
 test('feeding has a cooldown so the feeding animation can finish', async ({ page }) => {
   const feed = page.locator('.feed-btn');

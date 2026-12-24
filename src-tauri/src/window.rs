@@ -9,9 +9,12 @@ use tauri_plugin_store::StoreExt;
 /// yanks a manually placed tank back to the default corner.
 static USER_POSITION: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static RECORD_MOVES: AtomicBool = AtomicBool::new(true);
-/// True while the tide-shelf drawer is open: suppresses the native grip drag
-/// monitor so clicks on the drawer's top-right "back" button are never swallowed.
+/// True while the tide-shelf drawer is open: suppresses the native long-press
+/// drag monitor so clicks inside the drawer are never swallowed.
 pub static SHELF_OPEN: AtomicBool = AtomicBool::new(false);
+/// Updated by the web view as the pointer moves: true over the canvas, the
+/// toolbar's blank space, and other drag-friendly background areas.
+pub static DRAG_ARMED: AtomicBool = AtomicBool::new(true);
 
 /// The drawer uses the full 640×560 layout so its text stays legible.
 pub const SHELF_SCALE: f64 = MAX_TANK_SCALE;
@@ -65,86 +68,81 @@ mod native_tank {
         window.orderFrontRegardless();
         install_drag_monitor(window);
     }
-    /// Intercept mouseDown on the grab handle / brand badge before the webview
-    /// sees it, handing AppKit the real NSEvent so the Window Server starts a
-    /// genuine drag. Async IPC with a synthesized event produced
-    /// "Window move completed without beginning" and an inconsistent feel.
+    /// Turn a long press (~320ms) anywhere on the drag-friendly tank surface
+    /// into a genuine native window drag. The mouseDown is held briefly: a short
+    /// click is replayed to AppKit before mouseUp so taps and buttons behave
+    /// normally, while a long press followed by movement hands the *real*
+    /// mouseDown to `performWindowDragWithEvent` (synthesized events from async
+    /// IPC previously produced "Window move completed without beginning").
     unsafe fn install_drag_monitor(window: &NSWindow) {
-        use crate::window::SHELF_OPEN;
+        use crate::window::{DRAG_ARMED, SHELF_OPEN};
         use block2::RcBlock;
         use objc2::rc::Retained;
-        use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+        use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventType};
+        use std::cell::RefCell;
         use std::ptr::NonNull;
+        use std::rc::Rc;
         use std::sync::atomic::Ordering;
+        use std::time::Instant;
 
+        const HOLD_MS: u128 = 320;
+        struct Hold { down: Option<*mut NSEvent>, at: Instant }
+        let hold = Rc::new(RefCell::new(Hold { down: None, at: Instant::now() }));
         let target_number = window.windowNumber();
-        let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+
+        unsafe fn redeliver(event: *mut NSEvent) {
+            let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
+            let _: () = msg_send![&*app, sendEvent: &*event];
+        }
+        unsafe fn retain_event(event: *mut NSEvent) { let _: () = msg_send![&*event, retain]; }
+        unsafe fn release_event(event: *mut NSEvent) { let _: () = msg_send![&*event, release]; }
+
+        let down_hold = Rc::clone(&hold);
+        let down_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             let event = event.as_ref();
             let ptr = NonNull::from(event).as_ptr();
-            if SHELF_OPEN.load(Ordering::SeqCst) { return ptr; }
+            if SHELF_OPEN.load(Ordering::SeqCst) || !DRAG_ARMED.load(Ordering::SeqCst) { return ptr; }
             if event.r#type() != NSEventType::LeftMouseDown { return ptr; }
             let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
             let Some(win) = win else { return ptr; };
             if win.windowNumber() != target_number { return ptr; }
-            let loc = event.locationInWindow();
-            let frame = win.frame();
-            // AppKit's locationInWindow has a bottom-left origin; UI uses top-left.
-            let x = loc.x;
-            let y = frame.size.height - loc.y;
-            let w = frame.size.width;
-            // Right-hand grip sits 6–10px from the edge at both 0.5× and 1×;
-            // the fold button sits just to its left and stays clickable.
-            let in_grip = if w >= 500.0 {
-                x >= w - 46.0 && x <= w - 6.0 && y >= 6.0 && y <= 48.0
-            } else {
-                x >= w - 43.0 && x <= w - 6.0 && y >= 6.0 && y <= 48.0
-            };
-            // The brand badge is only visible at full 1× size.
-            let in_brand = w >= 500.0 && x >= 6.0 && x <= 180.0 && y >= 6.0 && y <= 52.0;
-            if in_grip || in_brand {
-                win.performWindowDragWithEvent(event);
+            retain_event(ptr);
+            let mut state = down_hold.borrow_mut();
+            if let Some(prev) = state.down.take() { release_event(prev); }
+            state.down = Some(ptr);
+            state.at = Instant::now();
+            // Hold it until mouseUp / mouseDragged reveals tap vs long press.
+            std::ptr::null_mut()
+        });
+        let down_mask = NSEventMask::from_bits_retain(1 << NSEventType::LeftMouseDown.0);
+        let down_monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(down_mask, &down_block);
+        std::mem::forget(down_monitor);
+
+        let follow_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            let event = event.as_ref();
+            let ptr = NonNull::from(event).as_ptr();
+            let kind = event.r#type();
+            if kind != NSEventType::LeftMouseUp && kind != NSEventType::LeftMouseDragged { return ptr; }
+            let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
+            let Some(win) = win else { return ptr; };
+            if win.windowNumber() != target_number { return ptr; }
+            let mut state = hold.borrow_mut();
+            let Some(down) = state.down.take() else { return ptr; };
+            let held = state.at.elapsed().as_millis() >= HOLD_MS;
+            if kind == NSEventType::LeftMouseDragged && held {
+                win.performWindowDragWithEvent(&*down);
+                release_event(down);
                 return std::ptr::null_mut();
             }
+            // Short tap (or a long press released without moving): replay the
+            // held mouseDown before this event so the webview sees a normal click.
+            redeliver(down);
+            release_event(down);
             ptr
         });
-        let mask = NSEventMask::from_bits_retain(1 << NSEventType::LeftMouseDown.0);
-        let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
-        // Lives for the desktop pet's lifetime; leaking the handle avoids a
-        // window <-> block retain cycle and Send/Sync wrappers on AppKit objects.
-        std::mem::forget(monitor);
-    }
-    /// Start a native drag from the grab handle. Tauri's `startDragging` crosses
-    /// IPC asynchronously, so by the time AppKit runs it `currentEvent` is often
-    /// nil or no longer a mouseDown, and `performWindowDragWithEvent` silently
-    /// does nothing. Hand AppKit the real mouseDown while it is still current,
-    /// otherwise synthesize an equivalent one at the cursor position.
-    pub unsafe fn begin_drag(ptr: *mut c_void) {
-        use objc2::rc::Retained;
-        use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
-        use objc2_foundation::NSDate;
-
-        let window = &*ptr.cast::<NSWindow>();
-        let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
-        let (flags, timestamp, event_number) = match app.currentEvent() {
-            Some(event) if event.r#type() == NSEventType::LeftMouseDown => {
-                window.performWindowDragWithEvent(&event);
-                return;
-            }
-            Some(event) => (event.modifierFlags(), event.timestamp(), event.eventNumber()),
-            None => (NSEventModifierFlags::empty(), NSDate::timeIntervalSinceReferenceDate_class(), 1),
-        };
-        let Some(down) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            NSEventType::LeftMouseDown,
-            NSEvent::mouseLocation(),
-            flags,
-            timestamp,
-            window.windowNumber(),
-            None,
-            event_number,
-            1,
-            1.0,
-        ) else { return; };
-        window.performWindowDragWithEvent(&down);
+        let follow_mask = NSEventMask::from_bits_retain((1 << NSEventType::LeftMouseUp.0) | (1 << NSEventType::LeftMouseDragged.0));
+        let follow_monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(follow_mask, &follow_block);
+        std::mem::forget(follow_monitor);
     }
 }
 
@@ -152,9 +150,6 @@ mod native_tank {
 pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::is_above_dock(ptr) }
 #[cfg(target_os = "macos")]
 pub unsafe fn native_surface_front(ptr: *mut std::ffi::c_void) { native_tank::raise_above_dock(ptr); }
-#[cfg(target_os = "macos")]
-pub unsafe fn native_begin_drag(ptr: *mut std::ffi::c_void) { native_tank::begin_drag(ptr); }
-
 /// Size the window to a scale of its full 640×560 layout, respecting the user's position.
 pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<(), Box<dyn std::error::Error>> {
     let Some(monitor) = tank.primary_monitor()? else { return Ok(()); };

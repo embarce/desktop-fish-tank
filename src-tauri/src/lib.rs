@@ -251,15 +251,21 @@ fn open_client_window(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Start a native drag of the frameless tank window from the grab handle or brand badge.
+/// Tell the macOS local drag monitor whether the pointer is currently over a
+/// drag-friendly area (canvas, toolbar blank space, HUD background).
+#[tauri::command]
+fn arm_tank_drag(allowed: bool) {
+    window::DRAG_ARMED.store(allowed, Ordering::SeqCst);
+}
+
+/// Fallback drag trigger for non-macOS platforms. On macOS the local monitor
+/// owns long-press dragging with the real NSEvent.
 #[tauri::command]
 fn begin_tank_drag(app: AppHandle) -> Result<(), String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     #[cfg(target_os = "macos")]
-    if let Ok(ptr) = tank.ns_window() {
-        unsafe { window::native_begin_drag(ptr as *mut std::ffi::c_void); }
-        return Ok(());
-    }
+    { let _ = tank; return Ok(()); }
+    #[cfg(not(target_os = "macos"))]
     tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
 }
 
@@ -444,7 +450,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![open_client_window, tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused])
+        .invoke_handler(tauri::generate_handler![open_client_window, tank_layer_state, set_tank_layer, arm_tank_drag, begin_tank_drag, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
