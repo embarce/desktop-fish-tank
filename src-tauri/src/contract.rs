@@ -210,6 +210,7 @@ pub enum Weather { Clear, Cloudy, Rain, Fog, Snow, Wind, Storm }
 #[serde(rename_all = "camelCase")]
 pub struct ConchStatus {
     pub configured: bool,
+    pub base_url: Option<String>,
     pub model: Option<String>,
     /// Last actual verification result: `unconfigured` | `connected` | `needs-check`.
     pub state: String,
@@ -218,11 +219,14 @@ pub struct ConchStatus {
 }
 
 /// One visible turn sent to the native conch module for the current in-memory session.
+/// `images` holds compressed data URLs (PNG/JPEG/WebP/GIF) for user messages only.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConchMessage {
     pub role: String,
     pub text: String,
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 /// Redacted, actionable failure. Never holds request bodies, headers, keys or provider text.

@@ -313,25 +313,26 @@ export async function onTankScale(callback: (scale: number) => void): Promise<Un
 
 /* ---- Magic conch: local credential status and official OpenAI Responses API ---- */
 
-export const DEFAULT_CONCH_MODEL = 'gpt-4.1-mini';
+export const DEFAULT_CONCH_BASE_URL = 'https://api.openai.com/v1';
 export const CONCH_INPUT_LIMIT = 500;
+export const CONCH_MAX_IMAGES = 3;
 const conchPreview = () => new URLSearchParams(location.search).get('conchDemo') === '1';
 export const conchDemoMode = () => !isTauri() && conchPreview();
 export function mockConchStatus(): ConchStatus {
   return conchPreview()
-    ? { configured: true, model: `${DEFAULT_CONCH_MODEL} · 演示`, state: 'connected', note: '浏览器预览为演示状态' }
-    : { configured: false, model: null, state: 'unconfigured', note: null };
+    ? { configured: true, baseUrl: DEFAULT_CONCH_BASE_URL, model: '演示模型', state: 'connected', note: '浏览器预览为演示状态' }
+    : { configured: false, baseUrl: null, model: null, state: 'unconfigured', note: null };
 }
 export async function getConchStatus(): Promise<ConchStatus> {
   return isTauri() ? invoke<ConchStatus>('conch_status') : mockConchStatus();
 }
-export async function fetchConchModels(apiKey: string): Promise<string[]> {
-  if (!isTauri()) throw { code: 'demo-only', message: '浏览器预览不接收真实密钥，也不直连 OpenAI。' } as ConchFailure;
-  return invoke<string[]>('conch_models', { apiKey });
+export async function fetchConchModels(baseUrl: string, apiKey: string): Promise<string[]> {
+  if (!isTauri()) throw { code: 'demo-only', message: '浏览器预览不接收真实密钥，也不直连外部服务。' } as ConchFailure;
+  return invoke<string[]>('conch_models', { baseUrl, apiKey });
 }
-export async function saveConchConfig(apiKey: string, model: string): Promise<ConchStatus> {
+export async function saveConchConfig(baseUrl: string, apiKey: string, model: string): Promise<ConchStatus> {
   if (!isTauri()) throw { code: 'demo-only', message: '浏览器预览不保存真实密钥；请在桌面版里配置。' } as ConchFailure;
-  return invoke<ConchStatus>('conch_save_config', { apiKey, model });
+  return invoke<ConchStatus>('conch_save_config', { baseUrl, apiKey, model });
 }
 export async function removeConchConfig(): Promise<ConchStatus> {
   if (!isTauri()) return mockConchStatus();
@@ -340,8 +341,11 @@ export async function removeConchConfig(): Promise<ConchStatus> {
 export async function askConch(messages: ConchMessage[]): Promise<string> {
   if (conchDemoMode()) {
     await new Promise(resolve => setTimeout(resolve, 420));
-    const last = messages[messages.length - 1]?.text.trim() ?? '';
-    return `这是一句演示回话：关于「${last.slice(0, 24)}${last.length > 24 ? '…' : ''}」，潮水先替你留一点安静。桌面版连接你自己的 OpenAI 账户后，我才会真的开口。`;
+    const last = messages[messages.length - 1];
+    const text = last?.text.trim() ?? '';
+    const images = last?.images?.length ?? 0;
+    const subject = [text.slice(0, 24) + (text.length > 24 ? '…' : ''), images ? `${images} 张图片` : ''].filter(Boolean).join(' 与 ');
+    return `这是一句演示回话：关于「${subject || '这张图'}」，潮水先替你留一点安静。桌面版连上你填写的服务后，我才会真的开口。`;
   }
   return invoke<string>('conch_ask', { messages });
 }

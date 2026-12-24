@@ -710,10 +710,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   }));
   unlisten.push(await bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; pond.setKoiState(koi.seconds, koi.unlocked); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
-  const applyConchStatus = (next: ConchStatus) => {
-    conchStatus = next;
-    if (bridge.conchDemoMode()) window.dispatchEvent(new CustomEvent('lantern-conch-status', { detail: next }));
-  };
+  const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1 }; updateHeader(); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } nextFrame(); });

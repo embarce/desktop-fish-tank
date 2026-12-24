@@ -479,19 +479,14 @@ fn pick_art(state: State<'_, AppState>) -> ArtManifest { state.art_manifest.lock
 fn conch_status(app: AppHandle) -> Result<ConchStatus, String> { conch::status(&app) }
 
 #[tauri::command]
-async fn conch_models(app: AppHandle, api_key: String) -> Result<Vec<String>, ConchFailure> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let key = if api_key.trim().is_empty() {
-            conch::stored_key(&app).ok().flatten().ok_or_else(|| conch::redacted_fail("no-key", "请先填写 OpenAI API Key。"))?
-        } else { api_key.trim().to_owned() };
-        conch::fetch_models(&key)
-    })
-    .await.map_err(|_| ConchFailure { code: "busy".into(), message: "读取模型列表时线程中断，请再试一次。".into(), retry_after: None })?
+async fn conch_models(base_url: String, api_key: String) -> Result<Vec<String>, ConchFailure> {
+    tauri::async_runtime::spawn_blocking(move || conch::fetch_models(&base_url, &api_key))
+        .await.map_err(|_| ConchFailure { code: "busy".into(), message: "读取模型列表时线程中断，请再试一次。".into(), retry_after: None })?
 }
 
 #[tauri::command]
-async fn conch_save_config(app: AppHandle, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
-    let next = conch::save_config(app.clone(), api_key, model).await?;
+async fn conch_save_config(app: AppHandle, base_url: String, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
+    let next = conch::save_config(app.clone(), base_url, api_key, model).await?;
     let _ = app.emit("conch-status", &next);
     Ok(next)
 }

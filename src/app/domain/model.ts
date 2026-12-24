@@ -155,13 +155,14 @@ export interface DbStats { dbBytes: number; metricsRows: number; clipboardRows: 
 /** Local-only conch state; never carries a key or a key suffix. */
 export interface ConchStatus {
   configured: boolean;
+  baseUrl: string | null;
   model: string | null;
   /** `unconfigured` | `connected` | `needs-check` — last actual verification only. */
   state: string;
   note: string | null;
 }
 /** One in-memory conversation turn sent to the native conch module. */
-export interface ConchMessage { role: 'user' | 'conch'; text: string; }
+export interface ConchMessage { role: 'user' | 'conch'; text: string; images?: string[]; }
 /** Redacted, actionable error from the native conch module. */
 export interface ConchFailure { code: string; message: string; retryAfter?: number | null; }
 

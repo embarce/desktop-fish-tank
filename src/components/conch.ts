@@ -14,6 +14,8 @@ const ERROR_ACTIONS: Record<string, { label: string; action: 'settings' | 'retry
   'model-not-found': { label: '换一个模型', action: 'settings' },
   'invalid-model': { label: '换一个模型', action: 'settings' },
   'empty-models': { label: '手工填模型', action: 'settings' },
+  'invalid-base-url': { label: '检查地址', action: 'settings' },
+  'bad-image': { label: '换一张图', action: 'wait' },
   'quota-exceeded': { label: '稍后再试', action: 'wait' },
   'rate-limited': { label: '重试', action: 'retry' },
   'timeout': { label: '重试', action: 'retry' },
@@ -51,20 +53,24 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   const empty = el('p', { class: 'conch-empty' }, ['把想问的话，轻轻放进来。']);
   const guide = el('div', { class: 'conch-guide', hidden: true }, [
     el('span', { class: 'guide-glyph', 'aria-hidden': 'true' }, ['潮']),
-    el('p', {}, ['礁石上的海螺还没连上 OpenAI。填好密钥与模型，它就能回话了。']),
+    el('p', {}, ['海螺还没连上服务。填好 Base URL（密钥和模型可选），它就能回话了。']),
     el('button', { type: 'button', class: 'conch-guide-btn' }, ['去设置']),
   ]);
   const rows = el('div', { class: 'conch-rows' });
   const messages = el('div', { class: 'conch-messages', role: 'log', 'aria-live': 'polite', 'aria-label': '与神奇海螺的对话' }, [empty, guide, rows]);
   const input = el('textarea', { class: 'conch-input', rows: 2, placeholder: '写下想说的话……', 'aria-label': '写下想说的话' });
+  const drafts = el('div', { class: 'conch-drafts', 'aria-label': '待发送图片' });
+  const attachBtn = el('button', { type: 'button', class: 'conch-attach', 'aria-label': '添加图片（最多 3 张）', title: '添加图片（最多 3 张）' });
+  attachBtn.innerHTML = ICON('image');
+  const fileInput = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, class: 'sr-only', 'aria-label': '选择要发送的图片' });
   const statusLine = el('span', { class: 'conch-status-line', role: 'status', 'aria-live': 'polite' });
   const cancelBtn = el('button', { type: 'button', class: 'conch-cancel', hidden: true }, ['收回这句话']);
   const count = el('span', { class: 'conch-count' }, ['0 / 500']);
   const sendBtn = el('button', { type: 'button', class: 'conch-send' }, ['问一句']);
-  const privacy = el('p', { class: 'conch-privacy' }, ['内容会发送到你配置的 OpenAI 账户。']);
+  const privacy = el('p', { class: 'conch-privacy' }, ['文字与图片会发送到你设置的 Base URL。']);
   const foot = el('div', { class: 'conch-foot' }, [
-    el('div', { class: 'conch-input-wrap' }, [input]),
-    el('div', { class: 'conch-controls' }, [statusLine, cancelBtn, count, sendBtn]),
+    el('div', { class: 'conch-input-wrap' }, [input, drafts]),
+    el('div', { class: 'conch-controls' }, [attachBtn, fileInput, statusLine, cancelBtn, count, sendBtn]),
     privacy,
   ]);
   root.append(el('section', { class: `conch-window${preview ? ' conch-preview' : ''}`, role: 'dialog', 'aria-label': '神奇海螺' }, [titlebar, messages, foot]));
@@ -77,8 +83,58 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   let composing = false;
   let lastQuestion = '';
   let pendingBubble: HTMLElement | null = null;
+  let pendingImages: string[] = [];
+  let draftImages: string[] = [];
   let noticeTimer = 0;
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const canSend = () => conchStatus.configured && !busy && (input.value.trim().length > 0 || draftImages.length > 0);
+  const renderDrafts = (): void => {
+    drafts.replaceChildren();
+    drafts.hidden = draftImages.length === 0;
+    draftImages.forEach((src, index) => {
+      const remove = el('button', { type: 'button', class: 'conch-draft-x', 'aria-label': `移除第 ${index + 1} 张图片` }, ['×']);
+      remove.addEventListener('click', () => {
+        draftImages.splice(index, 1);
+        renderDrafts();
+        sendBtn.disabled = !canSend();
+      });
+      drafts.append(el('span', { class: 'conch-draft' }, [el('img', { src, alt: `待发送图片 ${index + 1}` }), remove]));
+    });
+    attachBtn.disabled = !conchStatus.configured || busy || draftImages.length >= bridge.CONCH_MAX_IMAGES;
+  };
+  /** Downscale to ≤1024px and JPEG-compress so a single image stays under 1 MB. */
+  const compressImage = async (file: File): Promise<string> => {
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) throw new Error('不支持的图片格式');
+    if (file.size > 12 * 1024 * 1024) throw new Error('图片太大了');
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#0a2128'; ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      let data = canvas.toDataURL('image/jpeg', 0.82);
+      if (data.length > 1_420_000) data = canvas.toDataURL('image/jpeg', 0.58);
+      if (data.length > 1_420_000) throw new Error('图片压缩后仍超过 1 MB');
+      return data;
+    } finally { bitmap.close(); }
+  };
+  const addImages = async (files: File[]): Promise<void> => {
+    const room = bridge.CONCH_MAX_IMAGES - draftImages.length;
+    if (room <= 0) { setNotice(`一次最多带 ${bridge.CONCH_MAX_IMAGES} 张图片。`); return; }
+    const skipped = files.length > room;
+    let added = 0, failed = 0;
+    for (const file of files.slice(0, room)) {
+      try { draftImages.push(await compressImage(file)); added++; }
+      catch { failed++; }
+    }
+    renderDrafts();
+    sendBtn.disabled = !canSend();
+    if (failed) setNotice('这张图片没能加入，请换一张小于 12 MB 的 PNG/JPEG/WebP/GIF。');
+    else if (skipped) setNotice(`一次最多带 ${bridge.CONCH_MAX_IMAGES} 张图片，已添入前 ${added} 张。`);
+    else if (added) setNotice(`已添好 ${added} 张图片。`);
+  };
 
   const focusInput = (): void => {
     if (!conchStatus.configured) { guide.querySelector<HTMLButtonElement>('.conch-guide-btn')?.focus({ preventScroll: true }); return; }
@@ -89,6 +145,8 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     history = [];
     lastQuestion = '';
     pendingBubble = null;
+    pendingImages = [];
+    draftImages = [];
     busy = false;
     window.clearTimeout(noticeTimer);
     if (preview) {
@@ -106,13 +164,15 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     guide.hidden = !unconfigured;
     empty.hidden = unconfigured || history.length > 0;
     input.disabled = unconfigured || busy;
-    sendBtn.disabled = unconfigured || busy || input.value.trim().length === 0;
+    sendBtn.disabled = !canSend();
+    renderDrafts();
     if (unconfigured) statusLine.textContent = '';
   };
   const setBusy = (next: boolean): void => {
     busy = next;
     input.disabled = !conchStatus.configured || busy;
-    sendBtn.disabled = !conchStatus.configured || busy || input.value.trim().length === 0;
+    sendBtn.disabled = !canSend();
+    renderDrafts();
     cancelBtn.hidden = !busy;
     if (busy) {
       statusLine.replaceChildren(document.createTextNode('海螺在听'));
@@ -149,9 +209,16 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     scrollBottom();
   };
   const addBubble = (message: ConchMessage, withCopy = false): void => {
+    const children: Node[] = [];
+    if (message.images?.length) {
+      const gallery = el('div', { class: 'conch-bubble-images' });
+      for (const src of message.images) gallery.append(el('img', { src, alt: '随消息发送的图片' }));
+      children.push(gallery);
+    }
     const text = el('p', { class: 'conch-bubble-text' });
     text.textContent = message.text; // plain text only; never HTML or Markdown
-    const bubble = el('div', { class: `conch-bubble ${message.role === 'user' ? 'from-user' : 'from-conch'}` }, [text]);
+    if (message.text) children.push(text);
+    const bubble = el('div', { class: `conch-bubble ${message.role === 'user' ? 'from-user' : 'from-conch'}` }, children);
     if (withCopy) {
       const copy = el('button', { type: 'button', class: 'conch-copy', 'aria-label': '复制这段回答' }, ['复制']);
       copy.addEventListener('click', () => {
@@ -170,6 +237,9 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     history = [];
     lastQuestion = '';
     pendingBubble = null;
+    pendingImages = [];
+    draftImages = [];
+    renderDrafts();
     busy = false;
     clearError();
     rows.replaceChildren();
@@ -182,19 +252,18 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   const send = async (override?: string): Promise<void> => {
     if (busy || !conchStatus.configured) return;
     const text = (override ?? input.value).trim();
-    if (!text) return;
+    const images = override ? [] : [...draftImages];
+    if (!text && !images.length) return;
     if (text.length > bridge.CONCH_INPUT_LIMIT) { setNotice('一次最多 500 字，先分两句说吧。'); return; }
     clearError();
-    if (!override) { input.value = ''; count.textContent = `0 / ${bridge.CONCH_INPUT_LIMIT}`; }
+    if (!override) { input.value = ''; draftImages = []; count.textContent = `0 / ${bridge.CONCH_INPUT_LIMIT}`; renderDrafts(); }
     empty.hidden = true;
     lastQuestion = text;
-    history.push({ role: 'user', text });
-    const userBubble = el('div', { class: 'conch-bubble from-user' });
-    const userText = el('p', { class: 'conch-bubble-text' });
-    userText.textContent = text;
-    userBubble.append(userText);
-    rows.append(userBubble);
-    pendingBubble = userBubble;
+    pendingImages = images;
+    const message: ConchMessage = { role: 'user', text, ...(images.length ? { images } : {}) };
+    history.push(message);
+    addBubble(message);
+    pendingBubble = rows.lastElementChild as HTMLElement;
     scrollBottom();
     newBtn.hidden = history.length < 2;
     const myToken = ++token;
@@ -211,6 +280,8 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     } catch (error) {
       if (myToken !== token) return;
       pendingBubble = null;
+      draftImages = [...pendingImages];
+      renderDrafts();
       const failure = (error && typeof error === 'object' && 'code' in error
         ? error as ConchFailure
         : { code: 'api-error', message: '这次没有收到回应，请稍后再试。' });
@@ -227,6 +298,9 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     pendingBubble?.remove();
     pendingBubble = null;
     if (history.length && history[history.length - 1]!.role === 'user' && history[history.length - 1]!.text === lastQuestion) history.pop();
+    draftImages = [...pendingImages];
+    pendingImages = [];
+    renderDrafts();
     empty.hidden = !conchStatus.configured || history.length > 0;
     newBtn.hidden = history.length < 2;
     void bridge.cancelConch().catch(() => {});
@@ -256,17 +330,23 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   });
   cancelBtn.addEventListener('click', cancel);
   sendBtn.addEventListener('click', () => void send());
+  attachBtn.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => { void addImages([...fileInput.files ?? []]); fileInput.value = ''; });
+  input.addEventListener('paste', event => {
+    const files = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'));
+    if (files.length) { event.preventDefault(); void addImages(files); }
+  });
   input.addEventListener('compositionstart', () => { composing = true; });
   input.addEventListener('compositionend', () => {
     composing = false;
     if (input.value.length > bridge.CONCH_INPUT_LIMIT) input.value = input.value.slice(0, bridge.CONCH_INPUT_LIMIT);
     count.textContent = `${input.value.length} / ${bridge.CONCH_INPUT_LIMIT}`;
-    sendBtn.disabled = !conchStatus.configured || busy || input.value.trim().length === 0;
+    sendBtn.disabled = !canSend();
   });
   input.addEventListener('input', () => {
     if (!composing && input.value.length > bridge.CONCH_INPUT_LIMIT) input.value = input.value.slice(0, bridge.CONCH_INPUT_LIMIT);
     count.textContent = `${input.value.length} / ${bridge.CONCH_INPUT_LIMIT}`;
-    sendBtn.disabled = !conchStatus.configured || busy || input.value.trim().length === 0;
+    sendBtn.disabled = !canSend();
   });
   input.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || composing || event.keyCode === 229) return;
@@ -280,6 +360,7 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     await bridge.onConchClosed(() => {
       token++;
       history = []; lastQuestion = ''; busy = false; pendingBubble = null;
+      pendingImages = []; draftImages = []; renderDrafts();
       clearError(); rows.replaceChildren();
       empty.hidden = false; newBtn.hidden = true;
       setBusy(false); statusLine.textContent = '';
@@ -297,7 +378,7 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   return { focusInput, close };
 }
 
-function mockStatusFallback(): ConchStatus { return { configured: false, model: null, state: 'unconfigured', note: null }; }
+function mockStatusFallback(): ConchStatus { return { configured: false, baseUrl: null, model: null, state: 'unconfigured', note: null }; }
 
 const css = `
 /* ---- Magic conch: 380×500 deep-sea pixel window, same skin as settings ---- */
@@ -339,6 +420,17 @@ html[data-view='conch'], html[data-view='conch'] body { background: var(--sea-90
 .conch-bubble.from-user { align-self: flex-end; min-width: 100px; background: var(--sea-800); border-color: var(--sea-500); color: var(--cream-100); }
 .conch-bubble.from-conch { align-self: flex-start; background: var(--sea-850); border-color: var(--gold-700); color: var(--cream-200); }
 .conch-bubble-text { margin: 0; }
+.conch-bubble-images { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
+.conch-bubble-images img { display: block; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--sea-600); background: var(--sea-950); }
+.conch-drafts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 8px; }
+.conch-drafts[hidden] { display: none; }
+.conch-draft { position: relative; display: block; padding-bottom: 6px; }
+.conch-draft img { display: block; width: 48px; height: 48px; object-fit: cover; border: 1px solid var(--gold-300); }
+.conch-draft-x { position: absolute; right: -4px; top: -4px; width: 18px; height: 18px; padding: 0; border: 1px solid var(--gold-300); background: var(--sea-950); color: var(--gold-200); font: 12px/1 var(--font-ui); cursor: pointer; }
+.conch-draft-x:hover { background: var(--coral-400); color: var(--sea-950); }
+.conch-attach { flex-shrink: 0; width: 28px; height: 28px; padding: 6px; display: grid; place-items: center; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--gold-300); border-radius: 0; box-shadow: 2px 2px 0 var(--sea-950); cursor: pointer; }
+.conch-attach .icon { width: 14px; height: 14px; display: block; }
+.conch-attach:hover:not(:disabled) { background: var(--sea-800); border-color: var(--gold-300); color: var(--gold-200); }
 .conch-copy { display: block; margin: 5px 0 0 auto; padding: 2px 0 0; border: 0; border-top: 1px solid #f2ca8440; background: none; color: var(--mist-400); font: 10px/1.4 var(--font-ui); letter-spacing: .3px; cursor: pointer; }
 .conch-copy:hover { color: var(--gold-200); }
 .conch-error { align-self: stretch; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; background: #2a151a; border: 2px solid var(--coral-400); box-shadow: 2px 2px 0 var(--sea-950); font: 10.5px/1.55 var(--font-ui); color: #f9c9cd; }

@@ -219,12 +219,13 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const form = el('form', { class: 'forecast-form' }, [city, button]); form.addEventListener('submit', event => { event.preventDefault(); button.disabled = true; result.textContent = '在听那边的天气……'; void bridge.getWeather(city.value.trim() || null).then(async e => { settings = { ...settings, forecastCity: city.value.trim() }; result.textContent = e.hint ? `${e.hint} · 水面的天气已经换了。` : '窗外回到此刻的天空。'; await bridge.saveSettings(settings); }).catch(e => result.textContent = String(e)).finally(() => { button.disabled = false; }); });
   content.append(el('section', { class: 'set-section weather-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['窗外的天气']), el('span', { class: 'kicker-count' }, ['WEATHER'])]), el('p', { class: 'micro' }, ['手动选择城市并查询。出门时带上伞，回家时看看鱼。']), form, result]));
 
-  // ---- Magic conch: local API key in OS credential store + model verification ----
+  // ---- Magic conch: user-chosen endpoint, local credential store, optional model ----
   const conchBadge = el('span', { class: 'conch-state-badge', role: 'status' }, ['尚未配置']);
-  const conchSecret = el('input', { class: 'conch-field conch-secret', type: 'password', name: 'conch-key', autocomplete: 'off', spellcheck: false, placeholder: 'sk-…（留空表示不修改已保存的密钥）', 'aria-label': 'OpenAI API Key' });
+  const conchBase = el('input', { class: 'conch-field conch-base', type: 'text', name: 'conch-base', autocomplete: 'off', spellcheck: false, value: bridge.DEFAULT_CONCH_BASE_URL, placeholder: 'http:// 或 https:// 的兼容接口地址', 'aria-label': 'Base URL' });
+  const conchSecret = el('input', { class: 'conch-field conch-secret', type: 'password', name: 'conch-key', autocomplete: 'off', spellcheck: false, placeholder: '可留空；填写后会发往上方地址', 'aria-label': 'API Key' });
   const conchReveal = el('button', { type: 'button', class: 'conch-reveal', 'aria-label': '临时查看密钥', 'aria-pressed': 'false' }, ['显示']);
   const conchModels = el('datalist', { id: 'conch-model-list' });
-  const conchModel = el('input', { class: 'conch-field conch-model', type: 'text', name: 'conch-model', list: 'conch-model-list', autocomplete: 'off', spellcheck: false, value: bridge.DEFAULT_CONCH_MODEL, 'aria-label': '模型' });
+  const conchModel = el('input', { class: 'conch-field conch-model', type: 'text', name: 'conch-model', list: 'conch-model-list', autocomplete: 'off', spellcheck: false, placeholder: '留空则自动取第一个可用模型', 'aria-label': '模型' });
   const conchReadModels = el('button', { type: 'button', class: 'set-btn ghost' }, ['读取模型']);
   const conchSave = el('button', { type: 'button', class: 'set-btn' }, ['保存并测试']);
   const conchRemove = el('button', { type: 'button', class: 'set-btn ghost' }, ['移除连接']);
@@ -235,17 +236,21 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
       conchBadge,
     ]),
     el('div', { class: 'conch-field-row' }, [
-      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['OpenAI API Key']), el('small', {}, ['默认遮蔽；保存后不再回显，也不显示尾号。'])]),
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['Base URL']), el('small', {}, ['任意 OpenAI 兼容接口的 http/https 地址，通常到 /v1 为止。'])]),
+      el('div', { class: 'conch-model-wrap' }, [conchBase]),
+    ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['API Key']), el('small', {}, ['默认遮蔽；留空则不携带密钥，保存后不再回显。'])]),
       el('div', { class: 'conch-secret-wrap' }, [conchSecret, conchReveal]),
     ]),
     el('div', { class: 'conch-field-row' }, [
-      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['模型']), el('small', {}, ['可从账户可用模型里选，也可手工输入模型 ID。'])]),
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['模型']), el('small', {}, ['可读取服务返回的模型列表，也可留空自动选择。'])]),
       el('div', { class: 'conch-model-wrap' }, [conchModel, conchModels]),
     ]),
     el('div', { class: 'set-actions conch-actions' }, [conchReadModels, conchSave, conchRemove]),
     conchLine,
-    el('p', { class: 'micro' }, ['密钥只存在本机系统钥匙串；内容会发送到你自己的 OpenAI 账户并按账户规则计费。请求显式关闭响应存储，服务商仍按 OpenAI 的数据政策处理，不等于零日志或零保留。']),
-    el('p', { class: 'micro conch-demo-note', hidden: true }, ['浏览器预览仅为演示：不接收真实密钥，也不直连 OpenAI。请到桌面版配置。']),
+    el('p', { class: 'micro' }, ['密钥只存在本机系统钥匙串；你填写的文字与图片会发送到上方 Base URL，并按该服务的规则计费与处理数据。潮汐窗本身不保存对话，也不限制服务商是否留存日志；请只填写你信任的地址。']),
+    el('p', { class: 'micro conch-demo-note', hidden: true }, ['浏览器预览仅为演示：不接收真实密钥，也不直连外部服务。请到桌面版配置。']),
   ]);
   const conchSection = el('section', { class: 'set-section conch-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['海螺与模型']), el('span', { class: 'kicker-count' }, ['CONCH'])]),
@@ -253,13 +258,16 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   ]);
   content.append(conchSection);
 
-  let conchLastStatus: ConchStatus = { configured: false, model: null, state: 'unconfigured', note: null };
+  let conchLastStatus: ConchStatus = { configured: false, baseUrl: null, model: null, state: 'unconfigured', note: null };
   const renderConchStatus = (next: ConchStatus): void => {
     conchLastStatus = next;
     conchBadge.dataset['state'] = next.state;
     conchBadge.textContent = next.state === 'connected' ? `已连接 · ${next.model ?? ''}` : next.state === 'needs-check' ? '需要检查' : '尚未配置';
     conchRemove.disabled = !next.configured;
-    if (next.configured && !conchModel.value.trim()) conchModel.value = next.model ?? bridge.DEFAULT_CONCH_MODEL;
+    if (next.configured) {
+      if (next.baseUrl) conchBase.value = next.baseUrl;
+      conchModel.value = next.model ?? '';
+    }
   };
   const conchFailureLine = (error: unknown): string => {
     const failure = (error && typeof error === 'object' && 'code' in error ? error : {}) as Partial<ConchFailure>;
@@ -296,30 +304,34 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   };
   conchReadModels.addEventListener('click', () => {
     let readCount = 0;
-    void runConch(conchReadModels, '正在读取账户里的可用模型……', async () => {
-      const list = await bridge.fetchConchModels(conchSecret.value.trim());
+    void runConch(conchReadModels, '正在读取这个地址返回的可用模型……', async () => {
+      const list = await bridge.fetchConchModels(conchBase.value.trim(), conchSecret.value.trim());
       readCount = list.length;
       conchModels.replaceChildren(...list.map(id => el('option', { value: id })));
-      if (!conchModel.value.trim() || !list.includes(conchModel.value.trim())) conchModel.value = list.includes(bridge.DEFAULT_CONCH_MODEL) ? bridge.DEFAULT_CONCH_MODEL : list[0]!;
-    }, () => `读到了 ${readCount} 个可用文本模型；这一步不会保存密钥。`);
+      if (!conchModel.value.trim() || !list.includes(conchModel.value.trim())) {
+        const preferred = list.find(id => id.includes('gpt-4.1-mini') || id.includes('gpt-4o-mini'));
+        conchModel.value = preferred ?? list[0]!;
+      }
+    }, () => `读到了 ${readCount} 个可用模型，已自动选好；这一步不会保存密钥。`);
   });
   conchSave.addEventListener('click', () => void runConch(conchSave, '正在用一条极短的真实请求验证……', async () => {
-    const next = await bridge.saveConchConfig(conchSecret.value.trim(), conchModel.value.trim() || bridge.DEFAULT_CONCH_MODEL);
+    const next = await bridge.saveConchConfig(conchBase.value.trim(), conchSecret.value.trim(), conchModel.value.trim());
     clearConchSecret();
     renderConchStatus(next);
   }, '验证成功，海螺已经连上了。密钥输入已清空。'));
-  conchRemove.addEventListener('click', () => void runConch(conchRemove, '正在清除本机密钥与模型设置……', async () => {
+  conchRemove.addEventListener('click', () => void runConch(conchRemove, '正在清除本机密钥与连接设置……', async () => {
     const next = await bridge.removeConchConfig();
     clearConchSecret();
     conchModels.replaceChildren();
-    conchModel.value = bridge.DEFAULT_CONCH_MODEL;
+    conchBase.value = bridge.DEFAULT_CONCH_BASE_URL;
+    conchModel.value = '';
     renderConchStatus(next);
   }, '已移除连接，海螺回到未配置态。'));
   void bridge.getConchStatus().then(renderConchStatus).catch(() => renderConchStatus(conchLastStatus));
   void bridge.onConchStatusChanged(renderConchStatus);
   const jumpToConch = (): void => {
     conchSection.scrollIntoView({ block: 'start' });
-    conchSecret.focus({ preventScroll: true });
+    conchBase.focus({ preventScroll: true });
   };
   void bridge.onSettingsSection(section => { if (section === 'conch') window.setTimeout(jumpToConch, 60); });
   if (new URLSearchParams(location.search).get('section') === 'conch') window.setTimeout(jumpToConch, 80);

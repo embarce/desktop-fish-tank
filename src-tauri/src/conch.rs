@@ -1,4 +1,5 @@
-//! Magic conch: local credential storage, fixed persona, OpenAI Responses API.
+//! Magic conch: local credential storage, user-chosen OpenAI-compatible endpoint,
+//! plain conversation (no fixed persona) and optional image inputs.
 //! Only this module can read the API key. No key, request body, reply text or
 //! provider payload may ever be logged or returned to the webview.
 use crate::contract::{ConchFailure, ConchMessage, ConchStatus};
@@ -12,22 +13,14 @@ use tauri_plugin_store::StoreExt;
 
 const SERVICE: &str = "studio.lanterntide.aquarium.conch";
 const ACCOUNT: &str = "openai-api-key";
-const RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
-const MODELS_URL: &str = "https://api.openai.com/v1/models";
-/// Version default only; the user can choose any text model in settings.
-pub const DEFAULT_MODEL: &str = "gpt-4.1-mini";
 const MAX_MESSAGES: usize = 10;
 const MAX_INPUT_CHARS: usize = 8_000;
-const MAX_OUTPUT_TOKENS: u32 = 260;
+const MAX_IMAGES: usize = 3;
+const MAX_IMAGE_BYTES: usize = 1_048_576;
+const MAX_OUTPUT_TOKENS: u32 = 320;
 const MAX_REPLY_CHARS: usize = 2_000;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
-const TEST_TIMEOUT: Duration = Duration::from_secs(12);
-
-const SYSTEM_PROMPT: &str = "你是住在潮汐窗礁石上的神奇海螺，由用户自己配置的模型驱动。你不是真人、预言家或全知助手，也没有能力操作电脑、读取屏幕、文件、剪贴板、系统状态或控制任何窗口，也不能调用工具或搜索网页。\
-默认用简体中文回复：先给一句直接回应，通常 1–3 句、约 120 字以内；用户明确要求展开时再写长一些。\
-语气温和、具体、带一点潮汐意象，不堆感叹号，不说教，不用命令式训诫，不制造依赖，不猜测用户没说过的经历或感受。不知道就说不知道。\
-涉及医疗、法律、财务等高风险问题时，可以给常识性提醒，但要说清不能替代专业意见。\
-回答只给纯文本，不使用 Markdown 标记、代码块或 HTML。";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// One request in flight at a time, plus a generation counter incremented when
 /// the conch window closes so a late blocking response is never written back.
@@ -42,22 +35,23 @@ pub fn cancel_inflight() { CANCELLED.store(true, Ordering::SeqCst); }
 fn fail(code: &str, message: impl Into<String>) -> ConchFailure {
     ConchFailure { code: code.into(), message: message.into(), retry_after: None }
 }
-/// Native-only key accessor for commands that accept an empty "keep saved key" field.
+/// Native-only key accessor for commands that accept an empty "no key" field.
 #[allow(dead_code)]
 pub fn stored_key(app: &tauri::AppHandle) -> Result<Option<String>, String> { let _ = app; keychain::read() }
-pub fn redacted_fail(code: &str, message: &str) -> ConchFailure { fail(code, message) }
 
 fn agent(timeout: Duration) -> ureq::Agent {
     let config = ureq::config::Config::builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
+        .max_redirects(0) // never forward Authorization to a redirect target
         .build();
     config.into()
 }
 
 fn validate_key(key: &str) -> Result<(), ConchFailure> {
+    if key.is_empty() { return Ok(()); } // local / unauthenticated compatible endpoints are allowed
     let trimmed = key.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(|c| c.is_control() || !c.is_ascii()) {
+    if trimmed.len() > 512 || trimmed.chars().any(|c| c.is_control() || !c.is_ascii()) {
         return Err(fail("invalid-key-format", "API Key 格式看起来不对，请重新填写。"));
     }
     Ok(())
@@ -65,11 +59,29 @@ fn validate_key(key: &str) -> Result<(), ConchFailure> {
 
 fn validate_model(model: &str) -> Result<String, ConchFailure> {
     let trimmed = model.trim();
-    if trimmed.is_empty() || trimmed.len() > 80 || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/')) {
+    if trimmed.is_empty() || trimmed.len() > 100 || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/')) {
         return Err(fail("invalid-model", "模型名称格式不对，请从列表选择或手工输入模型 ID。"));
     }
     Ok(trimmed.to_owned())
 }
+
+/// Accept any http/https base URL, but never credentials, query strings or fragments.
+fn normalize_base_url(raw: &str) -> Result<String, ConchFailure> {
+    let mut text = raw.trim().trim_end_matches('/').to_owned();
+    if text.is_empty() { return Err(fail("invalid-base-url", "请填写 Base URL，例如 https://api.openai.com/v1")); }
+    for suffix in ["/chat/completions", "/v1/chat/completions"] {
+        if let Some(stripped) = text.strip_suffix(suffix) { text = stripped.trim_end_matches('/').to_owned(); break; }
+    }
+    let parsed = url::Url::parse(&text).map_err(|_| fail("invalid-base-url", "Base URL 格式不对，请以 http:// 或 https:// 开头。"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none()
+        || !parsed.username().is_empty() || parsed.password().is_some()
+        || parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(fail("invalid-base-url", "Base URL 只支持不带账号与参数的 http/https 地址。"));
+    }
+    Ok(text)
+}
+
+fn endpoint(base: &str, path: &str) -> String { format!("{}/{}", base.trim_end_matches('/'), path) }
 
 /* ------------------------------------------------------------------ *
  * OS credential store — plain-text fallback is never allowed
@@ -163,7 +175,7 @@ mod keychain {
     }
     pub fn store(key: &str) -> Result<(), String> {
         // Password goes over stdin, never in argv.
-        match run(&["store", "--label=潮汐窗 · OpenAI API Key", "service", SERVICE, "account", ACCOUNT], Some(key))? {
+        match run(&["store", "--label=潮汐窗 · API Key", "service", SERVICE, "account", ACCOUNT], Some(key))? {
             Some(_) => Ok(()),
             None => Err("这台机器暂时不能安全保存密钥：Secret Service 不可用".into()),
         }
@@ -178,76 +190,8 @@ mod keychain {
 }
 
 /* ------------------------------------------------------------------ *
- * OpenAI Responses API (official base URL only, TLS via rustls)
+ * OpenAI-compatible HTTP (no fixed persona, no forced language)
  * ------------------------------------------------------------------ */
-
-fn response_text(value: &Value) -> Result<String, ConchFailure> {
-    let mut parts = Vec::new();
-    let outputs = value.get("output").and_then(Value::as_array).ok_or_else(|| fail("bad-response", "海螺没听清回应，请稍后再试。"))?;
-    for item in outputs {
-        if item.get("type").and_then(Value::as_str) != Some("message") { continue; }
-        let contents = item.get("content").and_then(Value::as_array);
-        if let Some(contents) = contents {
-            for part in contents {
-                let kind = part.get("type").and_then(Value::as_str).unwrap_or("");
-                if matches!(kind, "output_text" | "text") {
-                    if let Some(text) = part.get("text").and_then(Value::as_str) { parts.push(text.to_owned()); }
-                }
-            }
-        } else if let Some(text) = item.get("text").and_then(Value::as_str) {
-            parts.push(text.to_owned());
-        }
-    }
-    let text = parts.join("\n").trim().chars().take(MAX_REPLY_CHARS).collect::<String>();
-    if text.is_empty() { return Err(fail("bad-response", "这次没有收到文字，请再问一次。")); }
-    Ok(text)
-}
-
-fn api_error(status: u16, body: &[u8], stage: &str) -> ConchFailure {
-    // Only read a small, redacted error code. Never surface or log the raw response.
-    let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let code = parsed["error"]["code"].as_str().unwrap_or("");
-    let retry_after = parsed["error"]["retry_after_seconds"].as_u64()
-        .or_else(|| parsed.get("retry_after").and_then(Value::as_u64))
-        .and_then(|v| u32::try_from(v).ok()).filter(|v| *v <= 3600);
-    if stage == "models" {
-        return match status {
-            401 | 403 => fail("invalid-key", "密钥无效或没有权限，请检查 API Key。"),
-            429 => fail("rate-limited", "请求太频繁或额度不足，请稍后再试。"),
-            500..=599 => fail("server-error", "OpenAI 服务暂时不可用，请稍后再试。"),
-            _ => fail("api-error", "暂时无法读取模型列表，请稍后再试或手工输入模型 ID。"),
-        };
-    }
-    match status {
-        401 | 403 => fail("invalid-key", "密钥无效或没有权限，请检查 API Key。"),
-        404 | 400 if code.contains("model") => fail("model-not-found", "这个模型不存在或当前账户不可用，请回到设置更换模型。"),
-        429 if code.contains("quota") || code.contains("billing") || code.contains("insufficient") =>
-            fail("quota-exceeded", "账户额度不足，请到 OpenAI 账户查看余额与额度。"),
-        429 => {
-            let mut failure = fail("rate-limited", "短时限流，稍等片刻再试。");
-            failure.retry_after = retry_after;
-            failure
-        }
-        400 => fail("bad-request", "这次请求没有被接受，请换个说法再试。"),
-        500..=599 => fail("server-error", "OpenAI 服务暂时出了点状况，请稍后再试。"),
-        _ => fail("api-error", "这次没有连上，请检查网络后重试。"),
-    }
-}
-
-fn transport_error(error: &ureq::Error, stage: &'static str) -> ConchFailure {
-    match error {
-        ureq::Error::StatusCode(status) => api_error(*status, &[], stage),
-        ureq::Error::Io(io) => {
-            let kind = io.kind();
-            if kind == std::io::ErrorKind::TimedOut || kind == std::io::ErrorKind::Interrupted {
-                fail("timeout", "等得有点久，网络可能慢了些，请稍后再试。")
-            } else {
-                fail("offline", "暂时连不上网络，请检查连接后重试。")
-            }
-        }
-        _ => fail("offline", "暂时连不上网络，请检查连接后重试。"),
-    }
-}
 
 /// Aborts an in-flight body read promptly when the user cancels or closes the window.
 struct CancelReader<R>(R);
@@ -265,71 +209,162 @@ fn read_body(response: &mut ureq::http::Response<ureq::Body>, limit: u64) -> Res
     let reader = CancelReader(response.body_mut().with_config().limit(limit).reader());
     let mut bytes = Vec::new();
     reader.take(limit).read_to_end(&mut bytes)
-        .map_err(|_| fail("bad-response", "海螺没收到完整的回应，请稍后再试。"))?;
+        .map_err(|_| fail("bad-response", "没收到完整的回应，请稍后再试。"))?;
     if CANCELLED.load(Ordering::SeqCst) { return Err(fail("cancelled", "已收回这句话。")); }
     Ok(bytes)
 }
 
-fn post_responses(key: &str, body: Value, timeout: Duration) -> Result<String, ConchFailure> {
-    let mut response = agent(timeout).post(RESPONSES_URL)
-        .header("Authorization", format!("Bearer {key}"))
-        .header("Content-Type", "application/json")
-        .send(body.to_string())
-        .map_err(|e| transport_error(&e, "chat"))?;
-    let status = response.status();
-    let bytes = read_body(&mut response, 64 * 1024)?;
-    if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "chat")); }
-    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| fail("bad-response", "回应格式无法识别，请稍后再试。"))?;
-    response_text(&parsed)
+fn api_error(status: u16, body: &[u8], stage: &str) -> ConchFailure {
+    // Only read a small, redacted error code. Never surface or log the raw response.
+    let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let code = parsed["error"]["code"].as_str().unwrap_or("");
+    let retry_after = parsed["error"]["retry_after_seconds"].as_u64()
+        .or_else(|| parsed.get("retry_after").and_then(Value::as_u64))
+        .and_then(|v| u32::try_from(v).ok()).filter(|v| *v <= 3600);
+    if stage == "models" {
+        return match status {
+            401 | 403 => fail("invalid-key", "密钥无效或没有权限，请检查 API Key。"),
+            404 => fail("bad-base-url", "这个地址找不到模型列表，请检查 Base URL 是否填到 /v1。"),
+            429 => fail("rate-limited", "请求太频繁或额度不足，请稍后再试。"),
+            500..=599 => fail("server-error", "服务暂时不可用，请稍后再试。"),
+            _ => fail("api-error", "暂时无法读取模型列表，请检查地址或稍后再试。"),
+        };
+    }
+    match status {
+        401 | 403 => fail("invalid-key", "密钥无效或没有权限，请检查 API Key。"),
+        404 => fail("model-not-found", "这个地址或模型不存在，请检查 Base URL 与模型名称。"),
+        429 if code.contains("quota") || code.contains("billing") || code.contains("insufficient") =>
+            fail("quota-exceeded", "账户额度不足，请到所用服务查看余额与额度。"),
+        429 => {
+            let mut failure = fail("rate-limited", "短时限流，稍等片刻再试。");
+            failure.retry_after = retry_after;
+            failure
+        }
+        400 if code.contains("model") => fail("model-not-found", "这个模型不存在或当前账户不可用，请换一个模型。"),
+        400 => fail("bad-request", "这次请求没有被接受，请检查模型是否支持图片，或换个说法再试。"),
+        500..=599 => fail("server-error", "服务暂时出了点状况，请稍后再试。"),
+        _ => fail("api-error", "这次没有连上，请检查地址与网络后重试。"),
+    }
 }
 
-fn is_text_model(id: &str) -> bool {
+fn transport_error(error: &ureq::Error, stage: &'static str) -> ConchFailure {
+    match error {
+        ureq::Error::StatusCode(status) => api_error(*status, &[], stage),
+        ureq::Error::Io(io) => {
+            let kind = io.kind();
+            if kind == std::io::ErrorKind::TimedOut || kind == std::io::ErrorKind::Interrupted {
+                fail("timeout", "等得有点久，网络可能慢了些，请稍后再试。")
+            } else if stage == "models" {
+                fail("offline", "暂时连不上这个地址，请检查 Base URL 与网络。")
+            } else {
+                fail("offline", "暂时连不上网络，请检查连接后重试。")
+            }
+        }
+        _ => fail("offline", "暂时连不上网络，请检查连接后重试。"),
+    }
+}
+
+fn auth_header(key: &str) -> Option<String> {
+    (!key.is_empty()).then(|| format!("Bearer {key}"))
+}
+
+fn is_non_text_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
-    let excluded = ["embedding", "tts", "whisper", "transcribe", "dall-e", "image", "audio", "realtime", "moderation", "computer-use", "search-preview", "sora", "codex-mini"];
-    if excluded.iter().any(|token| lower.contains(token)) { return false; }
-    ["gpt-", "o1", "o3", "o4", "chatgpt-"].iter().any(|prefix| lower.starts_with(prefix))
+    ["embedding", "tts", "whisper", "transcribe", "dall-e", "image", "audio", "realtime", "moderation", "computer-use", "sora"].iter()
+        .any(|token| lower.contains(token))
 }
 
-pub fn fetch_models(key: &str) -> Result<Vec<String>, ConchFailure> {
-    validate_key(key)?;
-    let mut response = agent(REQUEST_TIMEOUT).get(MODELS_URL)
-        .header("Authorization", format!("Bearer {key}"))
-        .call()
-        .map_err(|e| transport_error(&e, "models"))?;
+pub fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ConchFailure> {
+    let base = normalize_base_url(base_url)?;
+    let key = api_key.trim().to_owned();
+    validate_key(&key)?;
+    let mut request = agent(REQUEST_TIMEOUT).get(endpoint(&base, "models"));
+    if let Some(auth) = auth_header(&key) { request = request.header("Authorization", auth); }
+    let mut response = request.call().map_err(|e| transport_error(&e, "models"))?;
     let status = response.status();
-    let bytes = read_body(&mut response, 256 * 1024)?;
+    let bytes = read_body(&mut response, 512 * 1024)?;
     if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "models")); }
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| fail("bad-response", "模型列表无法识别，请手工输入模型 ID。"))?;
     let mut ids: Vec<String> = parsed.get("data").and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|item| item["id"].as_str()).filter(|id| is_text_model(id)).map(str::to_owned).collect())
+        .map(|list| list.iter().filter_map(|item| item["id"].as_str()).filter(|id| !id.is_empty() && !is_non_text_model(id)).map(str::to_owned).collect())
         .unwrap_or_default();
     ids.sort_by(|a, b| {
-        let rank = |id: &str| if id == DEFAULT_MODEL { 0 } else if id.starts_with("gpt-4.1-mini") || id.starts_with("gpt-5-mini") { 1 } else { 2 };
+        let rank = |id: &str| if id.contains("gpt-4.1-mini") || id.contains("gpt-4o-mini") { 0 } else { 1 };
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
-    ids.truncate(60);
-    if ids.is_empty() { return Err(fail("empty-models", "没有找到可用的文本模型，请手工输入模型 ID。")); }
+    ids.dedup();
+    ids.truncate(100);
+    if ids.is_empty() { return Err(fail("empty-models", "没有找到可用的文本或图文模型，请手工输入模型 ID。")); }
     Ok(ids)
 }
 
-/// Trim to the most recent messages (always keeping the current question) and 8,000 chars.
-fn trim_context(messages: &[ConchMessage]) -> Result<Vec<(&str, &str)>, ConchFailure> {
-    let Some(last) = messages.last() else { return Err(fail("empty-message", "先写一句话再问吧。")); };
-    if last.text.trim().is_empty() || last.text.chars().count() > 500 {
-        return Err(fail("too-long", "单次输入请控制在 500 字以内。"));
-    }
+fn validate_image(data_url: &str) -> Result<(), ConchFailure> {
+    let Some(rest) = data_url.strip_prefix("data:image/") else { return Err(fail("bad-image", "只支持 PNG/JPEG/WebP/GIF 图片。")); };
+    let Some((mime, encoded)) = rest.split_once(";base64,") else { return Err(fail("bad-image", "图片格式不完整，请重新选择。")); };
+    if !matches!(mime, "png" | "jpeg" | "webp" | "gif") { return Err(fail("bad-image", "只支持 PNG/JPEG/WebP/GIF 图片。")); }
+    if encoded.len() > (MAX_IMAGE_BYTES * 4 / 3) + 8 { return Err(fail("bad-image", "单张图片不能超过 1 MB，请先压缩。")); }
+    Ok(())
+}
+
+/// Keep the most recent messages and the current question, cap total text and image count.
+fn build_messages(messages: &[ConchMessage]) -> Result<Vec<Value>, ConchFailure> {
+    let Some(last) = messages.last() else { return Err(fail("empty-message", "先写一句话或放一张图再问吧。")); };
+    if last.text.trim().is_empty() && last.images.is_empty() { return Err(fail("empty-message", "先写一句话或放一张图再问吧。")); }
+    if last.text.chars().count() > 500 { return Err(fail("too-long", "单次输入请控制在 500 字以内。")); }
     let start = messages.len().saturating_sub(MAX_MESSAGES);
     let mut chosen = &messages[start..];
-    let mut total: usize = SYSTEM_PROMPT.chars().count() + chosen.iter().map(|m| m.text.chars().count()).sum::<usize>();
+    let mut total: usize = chosen.iter().map(|m| m.text.chars().count()).sum::<usize>();
     while total > MAX_INPUT_CHARS && chosen.len() > 1 {
         total -= chosen[0].text.chars().count();
         chosen = &chosen[1..];
     }
     if total > MAX_INPUT_CHARS { return Err(fail("too-long", "这段对话太长了，请开一轮新对话。")); }
-    Ok(chosen.iter().map(|m| {
-        let role = if m.role == "conch" || m.role == "assistant" { "assistant" } else { "user" };
-        (role, m.text.as_str())
-    }).collect())
+    let mut out = Vec::with_capacity(chosen.len());
+    let mut images = 0usize;
+    for message in chosen {
+        let role = if message.role == "conch" || message.role == "assistant" { "assistant" } else { "user" };
+        let mut parts: Vec<Value> = Vec::new();
+        if !message.text.is_empty() { parts.push(json!({ "type": "text", "text": message.text })); }
+        if role == "user" {
+            for image in &message.images {
+                validate_image(image)?;
+                images += 1;
+                if images > MAX_IMAGES { return Err(fail("bad-image", "一次最多带 3 张图片。")); }
+                parts.push(json!({ "type": "image_url", "image_url": { "url": image } }));
+            }
+        }
+        let content = if parts.len() == 1 && parts[0]["type"] == "text" {
+            parts.remove(0)["text"].clone()
+        } else { Value::Array(parts) };
+        out.push(json!({ "role": role, "content": content }));
+    }
+    Ok(out)
+}
+
+fn reply_text(value: &Value) -> Result<String, ConchFailure> {
+    let choice = value.get("choices").and_then(Value::as_array).and_then(|list| list.first());
+    let content = choice.and_then(|c| c.get("message")).and_then(|m| m.get("content"));
+    let text = match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    let text = text.trim().chars().take(MAX_REPLY_CHARS).collect::<String>();
+    if text.is_empty() { return Err(fail("bad-response", "这次没有收到文字，请再问一次。")); }
+    Ok(text)
+}
+
+fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_tokens: u32, timeout: Duration) -> Result<String, ConchFailure> {
+    let body = json!({ "model": model, "messages": messages, "max_tokens": max_tokens, "stream": false });
+    let mut request = agent(timeout).post(endpoint(base, "chat/completions"))
+        .header("Content-Type", "application/json");
+    if let Some(auth) = auth_header(key) { request = request.header("Authorization", auth); }
+    let mut response = request.send(body.to_string()).map_err(|e| transport_error(&e, "chat"))?;
+    let status = response.status();
+    let bytes = read_body(&mut response, 128 * 1024)?;
+    if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "chat")); }
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| fail("bad-response", "回应格式无法识别，请稍后再试。"))?;
+    reply_text(&parsed)
 }
 
 type ConchStore = std::sync::Arc<tauri_plugin_store::Store<tauri::Wry>>;
@@ -338,30 +373,37 @@ fn conch_store(app: &tauri::AppHandle) -> Result<ConchStore, ConchFailure> {
     app.store("aquarium.json").map_err(|_| fail("store-unavailable", "暂时读不到本机设置文件。"))
 }
 
-fn stored_model(store: &ConchStore) -> Option<String> {
-    store.get("conch").and_then(|value| value.get("model").and_then(Value::as_str).map(str::to_owned))
+fn conch_entry(store: &ConchStore) -> Value {
+    store.get("conch").unwrap_or(Value::Null)
 }
 
-fn write_conch_store(store: &ConchStore, model: Option<&str>, verified: bool, note: Option<&str>) -> Result<(), String> {
-    let value = json!({ "model": model, "verified": verified, "note": note });
+fn stored_string(entry: &Value, key: &str) -> Option<String> {
+    entry.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn write_conch_store(store: &ConchStore, base_url: Option<&str>, model: Option<&str>, verified: bool, note: Option<&str>) -> Result<(), String> {
+    let value = json!({ "baseUrl": base_url, "model": model, "verified": verified, "note": note });
     store.set("conch", value);
     store.save().map_err(|e| e.to_string())
 }
 
 pub fn status(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
-    let key_present = keychain::read().map(|value| value.is_some()).unwrap_or(false);
     let store = conch_store(app).map_err(|e| e.message)?;
-    let model = stored_model(&store);
-    let entry = store.get("conch");
-    let verified = entry.as_ref().and_then(|v| v.get("verified")).and_then(Value::as_bool).unwrap_or(false);
-    let note = entry.as_ref().and_then(|v| v.get("note")).and_then(Value::as_str).map(str::to_owned);
-    let configured = key_present && model.is_some();
+    let entry = conch_entry(&store);
+    let base_url = stored_string(&entry, "baseUrl");
+    let model = stored_string(&entry, "model");
+    // Keychain presence is local-only; an empty key is valid for local endpoints.
+    let key_present = keychain::read().map(|value| value.is_some()).unwrap_or(false);
+    let configured = base_url.is_some() && (model.is_some() || key_present);
+    let verified = entry.get("verified").and_then(Value::as_bool).unwrap_or(false);
+    let note = entry.get("note").and_then(Value::as_str).map(str::to_owned);
     let state = if !configured { "unconfigured" } else if verified { "connected" } else { "needs-check" };
-    Ok(ConchStatus { configured, model: if configured { model } else { None }, state: state.into(), note: if configured { note } else { None } })
+    Ok(ConchStatus { configured, base_url: if configured { base_url } else { None }, model: if configured { model } else { None }, state: state.into(), note: if configured { note } else { None } })
 }
 
-/// Validate a candidate key/model with one short real generation request, then replace config atomically.
-pub async fn save_config(app: tauri::AppHandle, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
+/// Validate a candidate base URL/key/model with one short real generation request,
+/// then replace the local config atomically only on success.
+pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
     if !BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return Err(fail("busy", "海螺正在回答上一句，请稍候。"));
     }
@@ -369,29 +411,27 @@ pub async fn save_config(app: tauri::AppHandle, api_key: String, model: String) 
     impl Drop for Release { fn drop(&mut self) { BUSY.store(false, Ordering::SeqCst); } }
     let _release = Release;
 
-    let model = validate_model(&model)?;
-    let previous_key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?;
-    // An empty key field means "keep the saved key": only the native module reads it.
-    let key = if api_key.trim().is_empty() {
-        previous_key.clone().ok_or_else(|| fail("no-key", "请先填写 OpenAI API Key。"))?
-    } else {
-        api_key.trim().to_owned()
-    };
+    let base = normalize_base_url(&base_url)?;
+    let key = api_key.trim().to_owned();
     validate_key(&key)?;
-    let body = json!({
-        "model": model,
-        "instructions": SYSTEM_PROMPT,
-        "input": [{ "role": "user", "content": "只回一个字：在" }],
-        "max_output_tokens": 16,
-        "store": false,
-        "stream": false,
-    });
-    let _ = post_responses(&key, body, TEST_TIMEOUT)?;
+    let candidate_model = model.trim();
+    let resolved_model = if candidate_model.is_empty() {
+        // Model may be left blank: pick the first available model from the endpoint.
+        fetch_models(&base, &key)?.into_iter().next()
+            .ok_or_else(|| fail("empty-models", "没有拿到可用模型，请手工填写模型 ID。"))?
+    } else { validate_model(candidate_model)? };
     let store = conch_store(&app)?;
-    keychain::store(&key).map_err(|message| fail("keychain-unavailable", message))?;
-    if let Err(error) = write_conch_store(&store, Some(&model), true, Some("已通过真实请求验证")) {
-        // Restore the old key so a half-written config never replaces a working one.
+    let previous = conch_entry(&store);
+    let previous_key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?;
+    let test_messages = vec![json!({ "role": "user", "content": "只回一个字：在" })];
+    let _ = post_chat(&base, &key, &resolved_model, test_messages, 16, TEST_TIMEOUT)?;
+    // Success: replace keychain and store together; restore the old key if saving fails.
+    let key_result = if key.is_empty() { keychain::erase() } else { keychain::store(&key) };
+    key_result.map_err(|message| fail("keychain-unavailable", message))?;
+    if let Err(error) = write_conch_store(&store, Some(&base), Some(&resolved_model), true, Some("已通过真实请求验证")) {
         match previous_key { Some(old) => { let _ = keychain::store(&old); }, None => { let _ = keychain::erase(); } }
+        let _ = write_conch_store(&store, stored_string(&previous, "baseUrl").as_deref(), stored_string(&previous, "model").as_deref(),
+            previous.get("verified").and_then(Value::as_bool).unwrap_or(false), previous.get("note").and_then(Value::as_str));
         return Err(fail("store-unavailable", format!("已验证，但没能保存设置：{error}")));
     }
     next_generation();
@@ -401,12 +441,12 @@ pub async fn save_config(app: tauri::AppHandle, api_key: String, model: String) 
 pub fn remove_config(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     let store = conch_store(app).map_err(|e| e.message)?;
     keychain::erase()?;
-    write_conch_store(&store, None, false, None)?;
+    write_conch_store(&store, None, None, false, None)?;
     next_generation();
     status(app)
 }
 
-/// One short turn. Fixed persona, bounded context, `store: false` (no response retention by us).
+/// One short turn. No fixed persona/system prompt, bounded context, optional images.
 pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<String, ConchFailure> {
     if !BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return Err(fail("busy", "海螺还在回答上一句，请等它说完。"));
@@ -418,24 +458,23 @@ pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<S
     CANCELLED.store(false, Ordering::SeqCst);
     let generation = current_generation();
     let store = conch_store(&app)?;
-    let key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?
-        .ok_or_else(|| fail("no-key", "还没有配置密钥，先去设置里连上 OpenAI 吧。"))?;
-    let model = stored_model(&store).ok_or_else(|| fail("no-key", "还没有选择模型，先去设置里连上 OpenAI 吧。"))?;
-    let model = validate_model(&model)?;
+    let entry = conch_entry(&store);
+    let base = stored_string(&entry, "baseUrl").ok_or_else(|| fail("no-key", "还没有设置 Base URL，先去设置里连上吧。"))?;
+    let base = normalize_base_url(&base)?;
+    let key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
     validate_key(&key)?;
+    let model = match stored_string(&entry, "model") {
+        Some(model) => validate_model(&model)?,
+        None => {
+            let picked = fetch_models(&base, &key)?.into_iter().next()
+                .ok_or_else(|| fail("empty-models", "没有拿到可用模型，请到设置里填写模型 ID。"))?;
+            let _ = write_conch_store(&store, Some(&base), Some(&picked), true, None);
+            picked
+        }
+    };
     if CANCELLED.load(Ordering::SeqCst) || current_generation() != generation { return Err(fail("cancelled", "已收回这句话。")); }
-    let input: Vec<Value> = trim_context(&messages)?.into_iter()
-        .map(|(role, text)| json!({ "role": role, "content": text }))
-        .collect();
-    let body = json!({
-        "model": model,
-        "instructions": SYSTEM_PROMPT,
-        "input": input,
-        "max_output_tokens": MAX_OUTPUT_TOKENS,
-        "store": false,
-        "stream": false,
-    });
-    let answer = post_responses(&key, body, REQUEST_TIMEOUT)?;
+    let messages = build_messages(&messages)?;
+    let answer = post_chat(&base, &key, &model, messages, MAX_OUTPUT_TOKENS, REQUEST_TIMEOUT)?;
     if CANCELLED.load(Ordering::SeqCst) || current_generation() != generation { return Err(fail("cancelled", "已收回这句话。")); }
     Ok(answer)
 }
@@ -444,38 +483,47 @@ pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<S
 mod tests {
     use super::*;
     #[test]
+    fn normalizes_user_base_urls() {
+        assert_eq!(normalize_base_url(" https://example.com/v1/chat/completions/ ").unwrap(), "https://example.com/v1");
+        assert_eq!(normalize_base_url("http://127.0.0.1:11434/v1/").unwrap(), "http://127.0.0.1:11434/v1");
+        assert_eq!(normalize_base_url("https://relay.example.org/api/v1/").unwrap(), "https://relay.example.org/api/v1");
+        assert!(normalize_base_url("https://user:pass@example.com/v1").is_err());
+        assert!(normalize_base_url("ftp://example.com/v1").is_err());
+        assert!(normalize_base_url("https://example.com/v1?key=abc").is_err());
+    }
+    #[test]
     fn keeps_only_recent_turns_and_current_question() {
         let mut messages: Vec<ConchMessage> = (0..14).map(|i| ConchMessage {
             role: if i % 2 == 0 { "user" } else { "conch" }.into(),
-            text: format!("第 {i} 句"),
+            text: format!("第 {i} 句"), images: vec![],
         }).collect();
-        messages.push(ConchMessage { role: "user".into(), text: "现在这句".into() });
-        let trimmed = trim_context(&messages).unwrap();
-        assert_eq!(trimmed.len(), MAX_MESSAGES);
-        assert_eq!(trimmed.last().unwrap().1, "现在这句");
-        assert_eq!(trimmed[0].1, "第 5 句");
+        messages.push(ConchMessage { role: "user".into(), text: "现在这句".into(), images: vec![] });
+        let built = build_messages(&messages).unwrap();
+        assert_eq!(built.len(), MAX_MESSAGES);
+        assert_eq!(built.last().unwrap()["content"], "现在这句");
+        assert_eq!(built[0]["content"], "第 5 句");
     }
     #[test]
     fn rejects_overlong_single_input() {
-        let messages = vec![ConchMessage { role: "user".into(), text: "字".repeat(501) }];
-        assert_eq!(trim_context(&messages).unwrap_err().code, "too-long");
+        let messages = vec![ConchMessage { role: "user".into(), text: "字".repeat(501), images: vec![] }];
+        assert_eq!(build_messages(&messages).unwrap_err().code, "too-long");
     }
     #[test]
-    fn filters_non_text_models() {
-        assert!(is_text_model("gpt-4.1-mini"));
-        assert!(is_text_model("o4-mini"));
-        assert!(!is_text_model("text-embedding-3-small"));
-        assert!(!is_text_model("gpt-image-1"));
-        assert!(!is_text_model("whisper-1"));
+    fn accepts_valid_image_parts_and_caps_count() {
+        let img = "data:image/png;base64,iVBORw0KGgo=";
+        let messages = vec![ConchMessage { role: "user".into(), text: "看看".into(), images: vec![img.into(); 4] }];
+        assert_eq!(build_messages(&messages).unwrap_err().code, "bad-image");
+        let messages = vec![ConchMessage { role: "user".into(), text: "看看".into(), images: vec![img.into(); 2] }];
+        let built = build_messages(&messages).unwrap();
+        assert_eq!(built[0]["content"].as_array().unwrap().len(), 3);
     }
     #[test]
-    fn parses_responses_output_text() {
-        let value = json!({ "output": [
-            { "type": "reasoning", "id": "rs_1" },
-            { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "潮水刚好。" }] }
-        ]});
-        assert_eq!(response_text(&value).unwrap(), "潮水刚好。");
-        assert_eq!(response_text(&json!({ "output": [] })).unwrap_err().code, "bad-response");
+    fn parses_chat_completion_text() {
+        let value = json!({ "choices": [{ "message": { "role": "assistant", "content": "潮水刚好。" } }] });
+        assert_eq!(reply_text(&value).unwrap(), "潮水刚好。");
+        let parts = json!({ "choices": [{ "message": { "content": [{ "type": "text", "text": "一句" }, { "type": "text", "text": "两句" }] } }] });
+        assert_eq!(reply_text(&parts).unwrap(), "一句\n两句");
+        assert_eq!(reply_text(&json!({ "choices": [] })).unwrap_err().code, "bad-response");
     }
     #[test]
     fn maps_redacted_errors() {
@@ -484,5 +532,11 @@ mod tests {
         assert_eq!(api_error(429, br#"{"error":{"code":"insufficient_quota"}}"#, "chat").code, "quota-exceeded");
         assert_eq!(api_error(429, br#"{"error":{"retry_after_seconds":12}}"#, "chat").retry_after, Some(12));
         assert_eq!(api_error(503, &[], "chat").code, "server-error");
+        assert_eq!(api_error(404, &[], "models").code, "bad-base-url");
+    }
+    #[test]
+    fn does_not_filter_unknown_model_names() {
+        let ids = ["qwen2.5-vl", "deepseek-chat", "llama3.2", "text-embedding-3-small"];
+        assert!(ids.iter().filter(|id| !is_non_text_model(id)).count() == 3);
     }
 }

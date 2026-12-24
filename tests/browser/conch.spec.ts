@@ -41,7 +41,7 @@ test('unconfigured conch opens only guidance and sends no request; 去设置 lan
   await expect(page.locator('.conch-window')).toHaveCSS('width', '380px');
   await expect(page.locator('.conch-window')).toHaveCSS('height', '500px');
   await expect(page.locator('.conch-guide')).toBeVisible();
-  await expect(page.locator('.conch-guide')).toContainText('还没连上 OpenAI');
+  await expect(page.locator('.conch-guide')).toContainText('还没连上服务');
   await expect(page.locator('.conch-input')).toBeDisabled();
   await expect(page.locator('.conch-send')).toBeDisabled();
   await expect(page.locator('.conch-dot')).toHaveAttribute('data-state', 'unconfigured');
@@ -49,6 +49,8 @@ test('unconfigured conch opens only guidance and sends no request; 去设置 lan
   await page.locator('.conch-guide-btn').click();
   await expect(page.locator('.conch-section')).toBeVisible();
   await expect(page.locator('.conch-state-badge')).toHaveText('尚未配置');
+  await expect(page.locator('.conch-base')).toHaveValue('https://api.openai.com/v1');
+  await expect(page.locator('.conch-model')).toHaveValue('');
   await expect(page.locator('.conch-demo-note')).toBeVisible();
   await page.locator('.conch-secret').fill('sk-demo-should-never-be-saved');
   await page.locator('.conch-reveal').click();
@@ -67,7 +69,7 @@ test('demo conversation respects 500 chars, IME, Shift+Enter, cancel, copy, new 
   await expect(page.locator('.conch-window')).toBeVisible();
   await expect(page.locator('.conch-empty')).toHaveText('把想问的话，轻轻放进来。');
   await expect(page.locator('.conch-dot')).toHaveAttribute('data-state', 'connected');
-  await expect(page.locator('.conch-privacy')).toHaveText('内容会发送到你配置的 OpenAI 账户。');
+  await expect(page.locator('.conch-privacy')).toHaveText('文字与图片会发送到你设置的 Base URL。');
   await expect(page.locator('.conch-count')).toHaveText('0 / 500');
   const input = page.locator('.conch-input');
   await input.fill('字'.repeat(501));
@@ -111,6 +113,31 @@ test('demo conversation respects 500 chars, IME, Shift+Enter, cancel, copy, new 
   await expect(page.locator('.conch-window')).toHaveCount(0);
   await page.locator('.conch-hit').click();
   await expect(page.locator('.conch-bubble')).toHaveCount(0);
+});
+
+test('image attachments are capped at 3, removable, shown in the user bubble and sent with text', async ({ page }) => {
+  const png = (globalThis as unknown as { Buffer: { from: (s: string, enc: string) => Uint8Array } }).Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVR4nGP4dKrlPzJmIF0AAOd2M/HQrHIzAAAAAElFTkSuQmCC', 'base64');
+  const files = [1, 2, 3, 4].map(n => ({ name: `dot-${n}.png`, mimeType: 'image/png', buffer: png }));
+  await page.goto('/?conchDemo=1'); await page.evaluate(() => document.fonts.ready);
+  await page.locator('.conch-hit').click();
+  await expect(page.locator('.conch-attach')).toBeVisible();
+  await page.locator('input[type=file]').setInputFiles(files);
+  await expect(page.locator('.conch-draft')).toHaveCount(3);
+  await expect(page.locator('.conch-status-line')).toContainText('最多带 3 张图片');
+  await expect(page.locator('.conch-attach')).toBeDisabled();
+  await page.locator('.conch-draft-x').first().click();
+  await expect(page.locator('.conch-draft')).toHaveCount(2);
+  await expect(page.locator('.conch-attach')).toBeEnabled();
+  await expect(page.locator('.conch-send')).toBeEnabled(); // image-only messages are allowed
+  await page.locator('.conch-input').fill('看看这两张');
+  await expect(page.locator('.conch-send')).toBeEnabled();
+  await page.locator('.conch-send').click();
+  await expect(page.locator('.conch-bubble.from-user .conch-bubble-images img')).toHaveCount(2);
+  await expect(page.locator('.conch-bubble.from-conch')).toContainText('2 张图片');
+  await expect(page.locator('.conch-draft')).toHaveCount(0);
+  await page.locator('.conch-new').click();
+  await expect(page.locator('.conch-bubble-images')).toHaveCount(0);
+  await page.screenshot({ path: '.qa/conch-images.png' });
 });
 
 test('the conch window fits 380×500 with named controls and no horizontal overflow', async ({ page }) => {
