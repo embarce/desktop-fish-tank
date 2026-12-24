@@ -259,7 +259,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     ]),
     el('div', { class: 'set-actions conch-actions' }, [conchReadModels, conchSave, conchRemove]),
     conchLine,
-    el('p', { class: 'micro' }, ['密钥只存在本机系统钥匙串；你填写的文字与图片会发送到上方 Base URL，并按该服务的规则计费与处理数据。潮汐窗本身不保存对话，也不限制服务商是否留存日志；请只填写你信任的地址。']),
+    el('p', { class: 'micro' }, ['密钥只保存在本机（正式版存入系统钥匙串，开发构建存入权限 0600 的本地文件）；你填写的文字与图片会发送到上方 Base URL，并按该服务的规则计费与处理数据。潮汐窗本身不保存对话，也不限制服务商是否留存日志；请只填写你信任的地址。']),
     el('p', { class: 'micro conch-demo-note', hidden: true }, ['浏览器预览仅为演示：不接收真实密钥，也不直连外部服务。请到桌面版配置。']),
   ]);
   const conchSection = el('section', { class: 'set-section conch-section' }, [
