@@ -266,7 +266,7 @@ mod keychain {
 #[cfg(all(not(debug_assertions), target_os = "windows"))]
 mod keychain {
     use super::{ACCOUNT, SERVICE};
-    use windows::core::PCWSTR;
+    use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
 
     fn target() -> Vec<u16> {
@@ -275,11 +275,13 @@ mod keychain {
     pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(read(app)?.is_some()) }
     pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
         let _ = app;
-        let name = target();
+        // CREDENTIALW.TargetName is a mutable PWSTR, unlike the const PCWSTR the
+        // query functions take — write through an owned, nul-terminated buffer.
+        let mut name = target();
         let bytes = key.as_bytes();
         let mut cred = CREDENTIALW::default();
         cred.Type = CRED_TYPE_GENERIC;
-        cred.TargetName = PCWSTR(name.as_ptr());
+        cred.TargetName = PWSTR(name.as_mut_ptr());
         cred.CredentialBlobSize = bytes.len() as u32;
         cred.CredentialBlob = bytes.as_ptr() as *mut u8;
         cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
