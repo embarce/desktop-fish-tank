@@ -358,7 +358,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   stageButton.addEventListener('click', () => { const pendingStage = [...selected]; if (!pendingStage.length) return; stageButton.disabled = true; void (async () => { for (const id of pendingStage) { try { await bridge.stageFiles([id]); } catch (e) { notify(String(e)); } } setShelf(await bridge.readShelf()); await audio.tone('soft'); refreshShelf(); })(); });
   allCopy.addEventListener('click', () => void bridge.copyText(shelf.map(file => `${file.name} (${fixed(file.size ?? -1)})`).join('\n')).then(() => notify('已复制文件清单（名称和大小），不含文件内容。')).catch(e => notify(String(e))));
   scene.addEventListener('pointerdown', event => {
-    if (event.target !== canvas) return;
+    if (event.button !== 0 || event.target !== canvas) return;
     const p = toLogical(event);
     if (p.x < 8 || p.x > 312 || p.y < 57 || p.y > 264) return;
     const outcome = pond.tap(p.x, p.y);
