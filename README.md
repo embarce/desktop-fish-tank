@@ -98,6 +98,12 @@ Three `#[ignore]`d Rust tests touch the real system clipboard or run `/usr/sbin/
 
 Local state lives in `aquarium.json` plus `lantern-tide.sqlite3` (WAL, mode `0600`) in the app data directory: `metrics_history` (24h / 20k rows), `clipboard_history` (macOS plain-text only, 200 items max, 64 KB each, pausable and clearable), `shelf_files` (references + opt-in copies), and `meta`. City weather is only fetched when manually requested; there is no background location or implicit upload. Clipboard text is stored unencrypted and protected only by user-directory and file permissions. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CREDITS.md](docs/CREDITS.md) for details.
 
+## Documentation
+
+- [Installation & running (unsigned builds)](docs/release/INSTALL.md) — macOS / Windows setup and how to allow an unsigned app
+- [Release process](docs/release/RELEASING.md) — local cross-platform bundling and GitHub Actions workflow
+- [Wiki](docs/wiki/Home.md) — [Features](docs/wiki/Features.md) · [FAQ](docs/wiki/FAQ.md) · [Development](docs/wiki/Development.md)
+
 ## Contributing
 
 **PRs are very welcome.** Whether you want to clean up code, fix a bug, improve performance, add tests, extend cross-platform support, polish pixel animation, or improve the docs, please open an issue or a pull request.
