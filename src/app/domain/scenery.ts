@@ -56,6 +56,25 @@ export const SPOT_BY_ID: Record<SpotId, SpotDef> = Object.fromEntries(
   SPOTS.map(spot => [spot.id, spot]),
 ) as Record<SpotId, SpotDef>;
 
+/**
+ * The original golden conch resting on the left foreground sand, between the
+ * blue rock foot / purple tubes and the short grass tufts. Single source of
+ * truth for painting, hit-testing and the hover label. Its generous 40×40 hit
+ * square clears the cave, kelp, coral, pillars and the bottom-left name tag.
+ */
+export const CONCH = {
+  label: '神奇海螺',
+  latin: 'TIDE SHELL',
+  tip: '神奇海螺 · 轻点问一句',
+  sprite: { x: 94, y: 232, w: 20, h: 16 },
+  hit: { x: 104, y: 240, r: 20 },
+} as const;
+
+/** True when a logical point falls inside the conch's generous hit square. */
+export function conchAt(x: number, y: number): boolean {
+  return Math.abs(x - CONCH.hit.x) <= CONCH.hit.r && Math.abs(y - CONCH.hit.y) <= CONCH.hit.r;
+}
+
 /** Ellipse of the dark arch mouth that clips a fish hiding in the cave (art.ts drawBrownRock). */
 export const CAVE_CLIP = { x: 164, y: 226, rx: 10.8, ry: 14.2 } as const;
 

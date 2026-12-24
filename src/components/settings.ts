@@ -1,4 +1,4 @@
-import { clampResidentSelection, MAX_MIXED_SPECIES, residentRoster, SPECIES_GROUPS, type ClipboardEntry, type ClipboardState, type KoiState, type MemoryRelief, type MetricPoint, type ResidentSelection, type ResidentSpecies, type Settings } from '../app/domain/model';
+import { clampResidentSelection, MAX_MIXED_SPECIES, residentRoster, SPECIES_GROUPS, type ClipboardEntry, type ClipboardState, type ConchFailure, type ConchStatus, type KoiState, type MemoryRelief, type MetricPoint, type ResidentSelection, type ResidentSpecies, type Settings } from '../app/domain/model';
 import * as bridge from '../app/domain/bridge';
 import { describeResidentSelection, SPECIES_LABELS, creatureDesign, creaturePix } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
@@ -219,6 +219,146 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const form = el('form', { class: 'forecast-form' }, [city, button]); form.addEventListener('submit', event => { event.preventDefault(); button.disabled = true; result.textContent = '在听那边的天气……'; void bridge.getWeather(city.value.trim() || null).then(async e => { settings = { ...settings, forecastCity: city.value.trim() }; result.textContent = e.hint ? `${e.hint} · 水面的天气已经换了。` : '窗外回到此刻的天空。'; await bridge.saveSettings(settings); }).catch(e => result.textContent = String(e)).finally(() => { button.disabled = false; }); });
   content.append(el('section', { class: 'set-section weather-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['窗外的天气']), el('span', { class: 'kicker-count' }, ['WEATHER'])]), el('p', { class: 'micro' }, ['手动选择城市并查询。出门时带上伞，回家时看看鱼。']), form, result]));
 
+  // ---- Magic conch: user-chosen endpoint, local credential store, optional model ----
+  const conchBadge = el('span', { class: 'conch-state-badge', role: 'status' }, ['尚未配置']);
+  const conchBase = el('input', { class: 'conch-field conch-base', type: 'text', name: 'conch-base', autocomplete: 'off', spellcheck: false, value: bridge.DEFAULT_CONCH_BASE_URL, placeholder: 'http:// 或 https:// 的兼容接口地址', 'aria-label': 'Base URL' });
+  const conchSecret = el('input', { class: 'conch-field conch-secret', type: 'password', name: 'conch-key', autocomplete: 'off', spellcheck: false, placeholder: '留空沿用已保存的密钥', 'aria-label': 'API Key' });
+  const conchReveal = el('button', { type: 'button', class: 'conch-reveal', 'aria-label': '临时查看密钥', 'aria-pressed': 'false' }, ['显示']);
+  const conchModels = el('datalist', { id: 'conch-model-list' });
+  const conchModel = el('input', { class: 'conch-field conch-model', type: 'text', name: 'conch-model', list: 'conch-model-list', autocomplete: 'off', spellcheck: false, placeholder: '留空则自动取第一个可用模型', 'aria-label': '模型' });
+  const conchMaxTokens = el('input', { class: 'conch-field', type: 'number', name: 'conch-max-tokens', min: 64, max: 8192, step: 64, value: String(bridge.CONCH_DEFAULT_MAX_TOKENS), 'aria-label': '回答长度上限（max_tokens）' });
+  const conchTemp = el('input', { class: 'conch-field', type: 'number', name: 'conch-temperature', min: 0, max: 2, step: 0.1, placeholder: '留空用服务默认', 'aria-label': '温度（temperature）' });
+  const conchReadModels = el('button', { type: 'button', class: 'set-btn ghost' }, ['读取模型']);
+  const conchSave = el('button', { type: 'button', class: 'set-btn' }, ['保存并测试']);
+  const conchRemove = el('button', { type: 'button', class: 'set-btn ghost' }, ['移除连接']);
+  const conchLine = el('p', { class: 'result-line conch-line', role: 'status', 'aria-live': 'polite' });
+  const conchCard = el('div', { class: 'set-card conch-card' }, [
+    el('div', { class: 'set-line conch-status-row' }, [
+      el('div', {}, [el('span', { class: 'set-label' }, ['连接状态']), el('small', {}, ['只显示最近一次实际验证结果，启动时不悄悄联网刷新。'])]),
+      conchBadge,
+    ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['Base URL']), el('small', {}, ['任意 OpenAI 兼容接口的 http/https 地址，通常到 /v1 为止。'])]),
+      el('div', { class: 'conch-model-wrap' }, [conchBase]),
+    ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['API Key']), el('small', {}, ['默认遮蔽；留空沿用已保存的密钥，更换 Base URL 后需重新填写。'])]),
+      el('div', { class: 'conch-secret-wrap' }, [conchSecret, conchReveal]),
+    ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['模型']), el('small', {}, ['可读取服务返回的模型列表，也可留空自动选择。'])]),
+      el('div', { class: 'conch-model-wrap' }, [conchModel, conchModels]),
+    ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['回答长度']), el('small', {}, ['max_tokens，64–8192；上限太小会把回答截断。'])]),
+      el('div', { class: 'conch-num-wrap' }, [conchMaxTokens]),
+    ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['温度']), el('small', {}, ['temperature 0–2；留空使用服务默认值。'])]),
+      el('div', { class: 'conch-num-wrap' }, [conchTemp]),
+    ]),
+    el('div', { class: 'set-actions conch-actions' }, [conchReadModels, conchSave, conchRemove]),
+    conchLine,
+    el('p', { class: 'micro' }, ['密钥只存在本机系统钥匙串；你填写的文字与图片会发送到上方 Base URL，并按该服务的规则计费与处理数据。潮汐窗本身不保存对话，也不限制服务商是否留存日志；请只填写你信任的地址。']),
+    el('p', { class: 'micro conch-demo-note', hidden: true }, ['浏览器预览仅为演示：不接收真实密钥，也不直连外部服务。请到桌面版配置。']),
+  ]);
+  const conchSection = el('section', { class: 'set-section conch-section' }, [
+    el('div', { class: 'set-kicker' }, [el('span', {}, ['海螺与模型']), el('span', { class: 'kicker-count' }, ['CONCH'])]),
+    conchCard,
+  ]);
+  content.append(conchSection);
+
+  let conchLastStatus: ConchStatus = { configured: false, baseUrl: null, model: null, maxTokens: bridge.CONCH_DEFAULT_MAX_TOKENS, temperature: null, state: 'unconfigured', note: null };
+  const renderConchStatus = (next: ConchStatus): void => {
+    conchLastStatus = next;
+    conchBadge.dataset['state'] = next.state;
+    conchBadge.textContent = next.state === 'connected' ? `已连接 · ${next.model ?? ''}` : next.state === 'needs-check' ? '需要检查' : '尚未配置';
+    conchRemove.disabled = !next.configured;
+    if (next.configured && next.baseUrl) conchBase.value = next.baseUrl;
+    if (next.configured) conchModel.value = next.model ?? '';
+    conchMaxTokens.value = String(next.maxTokens ?? bridge.CONCH_DEFAULT_MAX_TOKENS);
+    conchTemp.value = next.temperature == null ? '' : String(next.temperature);
+  };
+  const conchFailureLine = (error: unknown): string => {
+    const failure = (error && typeof error === 'object' && 'code' in error ? error : {}) as Partial<ConchFailure>;
+    const wait = failure.retryAfter ? `（约 ${failure.retryAfter} 秒后）` : '';
+    return `${failure.message || '这次没能连上，请稍后再试。'}${wait}`;
+  };
+  const clearConchSecret = (): void => {
+    conchSecret.value = '';
+    conchReveal.textContent = '显示';
+    conchReveal.setAttribute('aria-pressed', 'false');
+    conchSecret.type = 'password';
+  };
+  conchReveal.addEventListener('click', () => {
+    const show = conchSecret.type === 'password';
+    conchSecret.type = show ? 'text' : 'password';
+    conchReveal.textContent = show ? '隐藏' : '显示';
+    conchReveal.setAttribute('aria-pressed', String(show));
+  });
+  const runConch = async (button: HTMLButtonElement, busyText: string, job: () => Promise<void>, doneText: string | (() => string)): Promise<void> => {
+    if (button.disabled) return;
+    button.disabled = true;
+    conchReadModels.disabled = true; conchSave.disabled = true; conchRemove.disabled = true;
+    conchLine.textContent = busyText;
+    try {
+      await job();
+      conchLine.textContent = typeof doneText === 'function' ? doneText() : doneText;
+    } catch (error) {
+      conchLine.textContent = conchFailureLine(error);
+    } finally {
+      conchReadModels.disabled = false; conchSave.disabled = false;
+      conchRemove.disabled = !conchLastStatus.configured;
+      button.disabled = false;
+    }
+  };
+  conchReadModels.addEventListener('click', () => {
+    let readCount = 0;
+    void runConch(conchReadModels, '正在读取这个地址返回的可用模型……', async () => {
+      const list = await bridge.fetchConchModels(conchBase.value.trim(), conchSecret.value.trim());
+      readCount = list.length;
+      conchModels.replaceChildren(...list.map(id => el('option', { value: id })));
+      if (!conchModel.value.trim() || !list.includes(conchModel.value.trim())) {
+        const preferred = list.find(id => id.includes('gpt-4.1-mini') || id.includes('gpt-4o-mini'));
+        conchModel.value = preferred ?? list[0]!;
+      }
+    }, () => `读到了 ${readCount} 个可用模型，已自动选好；这一步不会保存密钥。`);
+  });
+  conchSave.addEventListener('click', () => {
+    const maxTokens = Math.round(Number(conchMaxTokens.value)) || bridge.CONCH_DEFAULT_MAX_TOKENS;
+    const tempRaw = conchTemp.value.trim();
+    const temperature = tempRaw === '' ? null : Number(tempRaw);
+    if (temperature !== null && !Number.isFinite(temperature)) {
+      conchLine.textContent = '温度需要是 0–2 的数字，或留空使用服务默认。';
+      return;
+    }
+    void runConch(conchSave, '正在用一条极短的真实请求验证……', async () => {
+      const next = await bridge.saveConchConfig(conchBase.value.trim(), conchSecret.value.trim(), conchModel.value.trim(), maxTokens, temperature);
+      clearConchSecret();
+      renderConchStatus(next);
+    }, '验证成功，海螺已经连上了。密钥输入已清空。');
+  });
+  conchRemove.addEventListener('click', () => void runConch(conchRemove, '正在清除本机密钥与连接设置……', async () => {
+    const next = await bridge.removeConchConfig();
+    clearConchSecret();
+    conchModels.replaceChildren();
+    conchBase.value = bridge.DEFAULT_CONCH_BASE_URL;
+    conchModel.value = '';
+    renderConchStatus(next);
+  }, '已移除连接，海螺回到未配置态。'));
+  void bridge.getConchStatus().then(renderConchStatus).catch(() => renderConchStatus(conchLastStatus));
+  void bridge.onConchStatusChanged(renderConchStatus);
+  const jumpToConch = (): void => {
+    conchSection.scrollIntoView({ block: 'start' });
+    conchBase.focus({ preventScroll: true });
+  };
+  void bridge.onSettingsSection(section => { if (section === 'conch') window.setTimeout(jumpToConch, 60); });
+  if (new URLSearchParams(location.search).get('section') === 'conch') window.setTimeout(jumpToConch, 80);
+  if (!bridge.isTauri()) {
+    conchCard.querySelector<HTMLElement>('.conch-demo-note')!.hidden = false;
+    renderConchStatus(bridge.mockConchStatus());
+  }
+
   // ---- System status (SQLite history + best-effort memory tidy) ----
   const metricRow = (label: string, hint: string, key: string) => {
     const value = el('strong', { class: 'metric-value', 'data-metric': key }, ['—']);
@@ -278,7 +418,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     el('div', { class: 'set-card storage-card' }, [storageLine, el('p', { class: 'micro storage-note' }, ['设置仍在 aquarium.json；系统采样、剪切板历史与文件中转记录保存在本机 SQLite。潮汐匣重启后会恢复引用与已存入的副本；若系统清理了应用缓存，副本会退回“仅引用”，原件始终不动。'])]),
   ]));
 
-  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.1.0']), '/ 像素礁石'])]));
+  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.0']), '/ 像素礁石'])]));
   root.append(titlebar, content);
   // Reserve native titlebar drag space. Text selection remains available in the city field.
   titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.layers')) void bridge.windowAction('drag'); });
@@ -496,6 +636,31 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .forecast-button:hover:not(:disabled) { background: var(--gold-200); }
 .forecast-button:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--gold-700); }
 .forecast-result { margin: 10px 1px 0; min-height: 16px; font: 10.5px/1.65 var(--font-ui); color: var(--mint-300); }
+
+.conch-card { padding: 0 16px 14px; }
+.conch-status-row { min-height: 62px; }
+.conch-state-badge { flex-shrink: 0; padding: 4px 8px; border: 1px solid var(--sea-600); background: var(--sea-950); color: var(--mist-300); font: 10px/1.4 var(--font-ui); letter-spacing: .2px; }
+.conch-state-badge[data-state='connected'] { border-color: var(--mint-300); color: var(--mint-300); background: #0f3a37; }
+.conch-state-badge[data-state='needs-check'] { border-color: var(--coral-400); color: var(--coral-400); background: #2a151a; }
+.conch-field-row { padding: 12px 0; border-top: 1px solid #245561; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.conch-field-copy { min-width: 0; }
+.conch-field-copy small { max-width: 230px; }
+.conch-secret-wrap { display: flex; flex-shrink: 0; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: inset 2px 2px 0 #04151a; }
+.conch-secret-wrap:focus-within { border-color: var(--gold-300); }
+.conch-field { min-width: 0; border: 0; outline: none; padding: 8px 9px; background: transparent; color: var(--cream-100); font: 11.5px var(--font-ui); }
+.conch-field::placeholder { color: #6f9188; }
+.conch-secret-wrap .conch-field { width: 212px; }
+.conch-reveal { flex-shrink: 0; border: 0; border-left: 2px solid var(--sea-600); background: var(--sea-900); color: var(--gold-300); padding: 0 9px; font: 10px var(--font-ui); cursor: pointer; }
+.conch-reveal:hover { color: var(--gold-200); background: var(--sea-800); }
+.conch-num-wrap { flex-shrink: 0; width: 140px; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: inset 2px 2px 0 #04151a; }
+.conch-num-wrap:focus-within { border-color: var(--gold-300); }
+.conch-num-wrap .conch-field { width: 100%; }
+.conch-model-wrap { flex-shrink: 0; width: 212px; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: inset 2px 2px 0 #04151a; }
+.conch-model-wrap:focus-within { border-color: var(--gold-300); }
+.conch-model-wrap .conch-field { width: 100%; }
+.conch-actions { margin-top: 12px; }
+.conch-demo-note { border-left: 2px solid var(--gold-300); padding-left: 8px; color: var(--gold-200); }
+@media (max-width: 440px) { .conch-field-row { align-items: flex-start; flex-direction: column; gap: 8px; } .conch-secret-wrap, .conch-model-wrap { width: 100%; } .conch-secret-wrap .conch-field { width: 100%; } }
 
 .metric-card { padding: 6px 16px 14px; }
 .metric-row { min-height: 50px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }

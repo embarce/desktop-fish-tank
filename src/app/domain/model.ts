@@ -151,3 +151,23 @@ export interface ClipboardState { paused: boolean; count: number; watching: bool
 export type PurgeOutcome = 'completed' | 'permission-denied' | 'unavailable' | 'failed' | 'timed-out';
 export interface MemoryRelief { beforeAvailableBytes: number | null; afterAvailableBytes: number | null; releasedBytes: number | null; processReleasedBytes: number; purge: PurgeOutcome; }
 export interface DbStats { dbBytes: number; metricsRows: number; clipboardRows: number; shelfRows: number; }
+
+/** Local-only conch state; never carries a key or a key suffix. */
+export interface ConchStatus {
+  configured: boolean;
+  baseUrl: string | null;
+  model: string | null;
+  /** Tunable request parameters stored with the local config. */
+  maxTokens: number;
+  temperature: number | null;
+  /** `unconfigured` | `connected` | `needs-check` — last actual verification only. */
+  state: string;
+  note: string | null;
+}
+/** One in-memory conversation turn sent to the native conch module. */
+export interface ConchMessage { role: 'user' | 'conch'; text: string; images?: string[]; }
+/** One conch reply; `truncated` means a length limit cut the answer short. */
+export interface ConchAnswer { text: string; truncated: boolean; }
+/** Redacted, actionable error from the native conch module. */
+export interface ConchFailure { code: string; message: string; retryAfter?: number | null; }
+
