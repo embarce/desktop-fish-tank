@@ -1,6 +1,11 @@
 # 发布流程与无签名打包说明
 
-本文记录当前 `0.1.0`（分支 `feat/koi-dragon-gate`）的 macOS / Windows 发布包产出方式。两个平台的包**均不携带代码签名证书**，用户首次打开需按 [INSTALL.md](INSTALL.md) 放行。
+`0.2.0` 起，发版走 **GitHub Actions 自动构建**：把版本号升好、合并代码后推送 `v*` tag（如 `v0.2.0`），`.github/workflows/release.yml` 会在 macOS / Windows runner 上分别构建，并把 DMG、NSIS 安装包与自动生成的 `SHA256SUMS.txt` 汇总进一个**草稿 Release**（附自动 release notes）。到 Releases 页面确认草稿、补充说明后发布即可。两个平台的包**均不携带代码签名证书**，用户首次打开需按 [INSTALL.md](INSTALL.md) 放行。
+
+## 0.2.0 变更
+
+- 新增「神奇海螺」：鱼缸内的轻量 LLM 对话入口、独立 380×500 对话窗、自定义 OpenAI 兼容 Base URL / API Key / 模型与参数（回答长度、温度）、图文输入（≤3 张）。
+- 本版本起产物由 CI 产出，文件名仍为 `潮汐窗_<版本>_aarch64.dmg` / `潮汐窗_<版本>_x64-setup.exe`，校验和见 Release 附带的 `SHA256SUMS.txt`。
 
 ## 产物清单
 
@@ -10,6 +15,8 @@
 | --- | --- | --- | --- | --- |
 | macOS | Apple Silicon (arm64) | `release/潮汐窗_0.1.0_aarch64.dmg` | 12 MB | `f932e3e1c19157f94161ca74739572ca4ee56bd091de778144fdacd5f3f8c28c` |
 | Windows | x64 应用（NSIS 外壳为 32 位） | `release/潮汐窗_0.1.0_x64-setup.exe` | 10.14 MiB | `e9e92cd2c7dd445a60fd335dca723c5c9a834bd083936b10f3acacdbdec1489b` |
+
+> 上表为 `0.1.0` 本地构建的历史记录；`0.2.0` 起产物由 CI 构建，校验和以 Release 附带的 `SHA256SUMS.txt` 为准。
 
 完整校验和见 `release/SHA256SUMS.txt`；原始构建目录为 `src-tauri/target/release/bundle/`（macOS `.app` 亦在此）与 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`。
 

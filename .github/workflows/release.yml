@@ -77,10 +77,17 @@ jobs:
         with:
           path: dist-release
           merge-multiple: true
+      - name: Generate SHA256 checksums
+        run: |
+          cd dist-release
+          sha256sum *.dmg *.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             dist-release/*.dmg
             dist-release/*.exe
+            dist-release/SHA256SUMS.txt
