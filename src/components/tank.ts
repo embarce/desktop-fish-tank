@@ -708,6 +708,11 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
     applyResidents(selection);
   }));
+  unlisten.push(await bridge.onKoiLeapPrepared(() => {
+    pond.setReplayReady(true);
+    if (pond.gateReady()) notify(GATE_READY_NOTICE);
+    nextFrame();
+  }));
   unlisten.push(await bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; pond.setKoiState(koi.seconds, koi.unlocked); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };

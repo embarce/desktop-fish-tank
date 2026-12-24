@@ -248,6 +248,13 @@ fn set_tank_drag_regions(regions: Vec<window::DragRegion>) {
     window::set_drag_regions(regions);
 }
 
+/// Arm one replay of the Dragon Gate in the aquarium after the user has
+/// permanently unlocked the ceremony once.
+#[tauri::command]
+fn prepare_koi_leap(app: AppHandle) -> Result<(), String> {
+    app.emit("koi-leap-prepared", ()).map_err(|_| "无法通知鱼缸准备迎门".to_string())
+}
+
 /// Resize the tank window to a scale of its full 640×560 layout and re-park it in
 /// the bottom-right corner. The tank window owns the matching CSS scale, so the
 /// clamped value is echoed back as an event instead of being applied twice.
@@ -563,7 +570,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;

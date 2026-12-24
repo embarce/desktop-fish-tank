@@ -163,9 +163,19 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     residentsCard.append(groupNode);
   }
   residentsCard.append(el('div', { class: 'resident-preview', role: 'status' }, [previewArt, el('div', { class: 'resident-preview-copy' }, [previewTitle, previewNote])]));
+  const replayButton = el('button', { type: 'button', class: 'set-btn koi-replay-btn' }, ['准备鱼跃龙门']);
+  const replayLine = el('p', { class: 'koi-replay-line', role: 'status' }, ['']);
+  const replayRow = el('div', { class: 'koi-replay-row', hidden: true }, [
+    el('div', { class: 'koi-replay-copy' }, [el('span', { class: 'set-label' }, ['重温鱼跃龙门']), replayLine]),
+    replayButton,
+  ]);
+  residentsCard.append(replayRow);
   const syncResidentPicker = (): void => {
     const sel = settings.tankResidents;
     const unlocked = koi.unlocked;
+    replayRow.hidden = !unlocked;
+    replayButton.disabled = !unlocked;
+    if (unlocked && !replayLine.textContent) replayLine.textContent = '首次跃门已永久解锁，不必重新养满 1 小时；也可以继续养龙鲤，成长进度和 60 分钟自动够格都保留。';
     for (const input of modeInputs) input.checked = input.value === sel.mode;
     for (const { kind, input } of speciesChips) {
       input.type = sel.mode === 'single' ? 'radio' : 'checkbox';
@@ -196,6 +206,25 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
         ? (koiQualified(koi.seconds) ? '未解锁：龙鲤已经可以跃龙门了，跃过去就解锁。' : `未解锁：龙鲤${koiCountdownText(koi.seconds)}，跃过去就解锁。`)
         : '未解锁：养一条龙鲤，开着鱼缸满 1 小时解锁。';
   };
+  replayButton.addEventListener('click', () => {
+    if (!koi.unlocked) return;
+    const current = settings.tankResidents;
+    const prepared: ResidentSelection = current.mode === 'single'
+      ? { mode: 'single', species: ['koi'] }
+      : { mode: 'school', species: [...current.species.filter(kind => kind !== 'dragon' && kind !== 'koi'), 'koi'] };
+    settings = { ...settings, tankResidents: clampResidentSelection(prepared) };
+    syncResidentPicker();
+    replayButton.disabled = true;
+    replayLine.textContent = '正在准备鱼跃龙门……';
+    void bridge.saveSettings(settings)
+      .then(() => bridge.prepareKoiLeap())
+      .then(() => {
+        replayLine.textContent = '已准备好。回到鱼缸，点击时钟上的「鱼跃龙门」迎门。';
+        saveState.textContent = '龙鲤已就位，龙门准备就绪。';
+      })
+      .catch(e => { replayLine.textContent = `没能准备迎门：${String(e)}`; })
+      .finally(() => { replayButton.disabled = false; });
+  });
   const applyResidentSelection = (next: ResidentSelection): void => {
     settings = { ...settings, tankResidents: clampResidentSelection(next) };
     syncResidentPicker();
@@ -618,6 +647,11 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .resident-preview-copy { flex: 1 1 190px; min-width: 190px; }
 .preview-title { display: block; font: 600 12px/1.5 var(--font-ui); color: var(--cream-100); letter-spacing: .2px; overflow-wrap: anywhere; }
 .preview-note { display: block; margin-top: 2px; font: 10px/1.6 var(--font-ui); color: var(--mist-300); }
+.koi-replay-row { margin-top: 10px; padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; background: #f2ca8410; border: 2px solid #f2ca8466; box-shadow: inset 0 0 0 2px #04151a; }
+.koi-replay-row[hidden] { display: none; }
+.koi-replay-copy { flex: 1 1 230px; min-width: 0; }
+.koi-replay-line { margin: 4px 0 0; font: 10.5px/1.6 var(--font-ui); color: var(--mist-300); }
+.koi-replay-btn { flex-shrink: 0; white-space: nowrap; }
 @media (max-width: 440px) { .resident-mode-row { align-items: flex-start; flex-direction: column; padding: 10px 0; gap: 8px; } }
 
 .future-card { background: #0c2830; border: 2px dashed var(--sea-600); border-radius: 0; padding: 0 16px; }

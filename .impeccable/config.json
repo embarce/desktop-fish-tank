@@ -20,6 +20,15 @@
         ],
         "createdAt": "2026-12-23T13:25:25.508Z",
         "reason": "Agent: border-right separates two adjacent controls inside a segmented dock, not a decorative card side-tab accent"
+      },
+      {
+        "rule": "codex-grid-background",
+        "value": "*",
+        "files": [
+          "src/components/settings.ts"
+        ],
+        "createdAt": "2026-12-24T14:26:13.904Z",
+        "reason": "project design contract: docs/ARCHITECTURE.md line 15 explicitly defines the shared 16px pixel-grid texture for the pixel HUD, shelf drawer and settings window"
       }
     ]
   }
