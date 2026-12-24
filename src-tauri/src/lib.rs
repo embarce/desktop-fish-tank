@@ -164,8 +164,10 @@ fn clipboard_set_paused(state: State<'_, AppState>, paused: bool) -> Result<Clip
 
 /// Tauri's `is_always_on_top` checks only floating level. Our macOS level also
 /// floats above the Dock, so query the real native NSWindow to decide the icon.
+/// Tauri runs sync commands on the main thread, which AppKit requires for
+/// window level/geometry changes — keep this (and the shelf/layer commands) sync.
 #[tauri::command]
-async fn tank_layer_state(app: AppHandle) -> Result<LayerState, String> {
+fn tank_layer_state(app: AppHandle) -> Result<LayerState, String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     let always = tank.is_always_on_top().map_err(|_| "无法查询层级")?;
     #[cfg(target_os = "macos")]
@@ -212,14 +214,14 @@ fn apply_tank_layer(app: &AppHandle, layer: Layer) -> Result<LayerState, String>
 fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { apply_tank_layer(&app, layer) }
 
 #[tauri::command]
-async fn set_shelf_open(app: AppHandle, open: bool) -> Result<(), String> {
+fn set_shelf_open(app: AppHandle, open: bool) -> Result<(), String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     window::present_shelf(&tank, open).map_err(|_| "无法切换潮汐匣窗口".to_string())?;
     if open { window::sync_conch_layer(&app, false, false); }
     if !open {
         // The compact tray is temporarily normal level; restore the user's
         // normal/floating choice when they return to the aquarium.
-        let current = tank_layer_state(app.clone()).await?;
+        let current = tank_layer_state(app.clone())?;
         if current.effective == Layer::Normal {
             if let Ok(layer) = apply_tank_layer(&app, Layer::Floating) { let _ = app.emit("tank-layer", layer); }
         }
@@ -513,8 +515,9 @@ fn conch_cancel() {
 }
 
 /// Open or summon the single conch window, placed beside the tank on first open.
+/// Sync command: window placement and native level changes need the main thread.
 #[tauri::command]
-async fn conch_open(app: AppHandle) -> Result<(), String> {
+fn conch_open(app: AppHandle) -> Result<(), String> {
     let conch = app.get_webview_window("conch").ok_or("找不到海螺窗口")?;
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     if !conch.is_visible().unwrap_or(false) {

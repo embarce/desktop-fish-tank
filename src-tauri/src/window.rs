@@ -274,14 +274,20 @@ pub fn place_conch(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Mirror the tank's top-most level onto the conch window.
+/// Mirror the tank's top-most level onto the conch window. The raw `setLevel`
+/// must run on the main thread, so it is dispatched there even when callers
+/// come from async commands on the tokio runtime.
 pub fn sync_conch_layer(app: &AppHandle, always_on_top: bool, above_dock: bool) {
-    if let Some(conch) = app.get_webview_window("conch") {
-        let _ = conch.set_always_on_top(always_on_top);
-        #[cfg(target_os = "macos")]
-        if let Ok(ptr) = conch.ns_window() {
-            native_set_conch_level(ptr as *mut std::ffi::c_void, above_dock);
-        }
+    let Some(conch) = app.get_webview_window("conch") else { return };
+    let _ = conch.set_always_on_top(always_on_top);
+    #[cfg(target_os = "macos")]
+    if let Ok(ptr) = conch.ns_window() {
+        // Carry the NSWindow address as a usize: raw pointers are not Send, and the
+        // window outlives the dispatch (it is only ever hidden, never destroyed).
+        let address = ptr as usize;
+        let _ = app.run_on_main_thread(move || {
+            native_set_conch_level(address as *mut std::ffi::c_void, above_dock);
+        });
     }
 }
 
