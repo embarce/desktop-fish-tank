@@ -164,6 +164,7 @@ pub struct MemoryRelief {
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum PurgeOutcome { Completed, PermissionDenied, Unavailable, Failed, TimedOut }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

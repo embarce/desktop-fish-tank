@@ -1,19 +1,17 @@
 //! Native Windows file clipboard: an owned UTF-16 CF_HDROP via OLE, never text.
-use super::*;
 use std::path::PathBuf;
 use std::{
-    ffi::c_void,
     mem, ptr,
     sync::{
         atomic::{AtomicIsize, Ordering},
         Mutex,
     },
 };
-use windows::core::{IUnknown, IUnknownImpl, Interface};
+use windows::core::IUnknown;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK};
 use windows::Win32::System::Com::{IDataObject, IDataObject_Impl, IDispatch};
 use windows::Win32::{
-    Foundation::{HANDLE, HGLOBAL},
+    Foundation::HANDLE,
     System::{
         Com::{
             CoCreateInstance, IEnumFORMATETC, CLSCTX_INPROC_SERVER, DATADIR_GET, DVASPECT_CONTENT,
@@ -25,6 +23,9 @@ use windows::Win32::{
     },
     UI::Shell::DROPFILES,
 };
+
+#[cfg(test)]
+use windows::Win32::Foundation::HGLOBAL;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static OWN_WRITE: AtomicIsize = AtomicIsize::new(0);

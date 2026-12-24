@@ -26,6 +26,7 @@ pub fn set_drag_regions(regions: Vec<DragRegion>) {
     *DRAG_REGIONS.lock().unwrap_or_else(|p| p.into_inner()) = clean;
 }
 
+#[cfg(target_os = "macos")]
 fn drag_region_at(x: f64, y: f64) -> bool {
     let regions = DRAG_REGIONS.lock().unwrap_or_else(|p| p.into_inner());
     crate::drag_region::hit(&regions, x, y)
