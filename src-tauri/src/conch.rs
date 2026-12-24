@@ -24,13 +24,6 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Aggregator catalogues (OpenRouter et al.) list hundreds of models with full metadata.
 const MODELS_BODY_LIMIT: u64 = 8 * 1024 * 1024;
 const MAX_MODELS: usize = 1_000;
-/// Dev-console diagnostics only: stage, numeric status and byte counts. Never bodies or keys.
-fn redacted_log(stage: &str, status: u16, bytes: usize) {
-    eprintln!("[conch] {stage} status={status} bytes={bytes}");
-}
-fn redacted_log_count(stage: &str, raw: usize, kept: usize) {
-    eprintln!("[conch] {stage} models={raw} kept={kept}");
-}
 
 /// One request in flight at a time, plus a generation counter incremented when
 /// the conch window closes so a late blocking response is never written back.
@@ -299,6 +292,7 @@ pub fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ConchF
     let base = normalize_base_url(base_url)?;
     let key = api_key.trim().to_owned();
     validate_key(&key)?;
+    let started = std::time::Instant::now();
     let mut request = agent(REQUEST_TIMEOUT).get(endpoint(&base, "models"));
     if let Some(auth) = auth_header(&key) { request = request.header("Authorization", auth); }
     let mut response = request.call().map_err(|e| transport_error(&e, "models"))?;
@@ -306,9 +300,12 @@ pub fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ConchF
     // Aggregators like OpenRouter return full catalogues with descriptions and
     // pricing; the models body alone can run to several megabytes.
     let bytes = read_body(&mut response, MODELS_BODY_LIMIT)?;
-    redacted_log("models", status.as_u16(), bytes.len());
-    if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "models")); }
+    if status.as_u16() >= 400 {
+        eprintln!("[conch] models <- status={} bytes={} ms={}", status.as_u16(), bytes.len(), started.elapsed().as_millis());
+        return Err(api_error(status.as_u16(), &bytes, "models"));
+    }
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        eprintln!("[conch] models <- status={} bytes={} ms={} parse=failed", status.as_u16(), bytes.len(), started.elapsed().as_millis());
         fail("bad-response", format!("模型列表无法识别（HTTP {}，收到 {} KB）。请确认地址是兼容接口的 /v1 根路径。", status.as_u16(), bytes.len() / 1024))
     })?;
     let raw = parsed.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
@@ -317,7 +314,7 @@ pub fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ConchF
         .filter(|id| !id.is_empty() && !is_non_text_model(id))
         .map(str::to_owned)
         .collect();
-    redacted_log_count("models", raw.len(), ids.len());
+    eprintln!("[conch] models <- status={} bytes={} ms={} models={} kept={}", status.as_u16(), bytes.len(), started.elapsed().as_millis(), raw.len(), ids.len());
     ids.sort_by(|a, b| {
         let rank = |id: &str| if id.contains("gpt-4.1-mini") || id.contains("gpt-4o-mini") { 0 } else { 1 };
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
@@ -389,15 +386,35 @@ fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_token
     let mut request = agent(timeout).post(endpoint(base, "chat/completions"))
         .header("Content-Type", "application/json");
     if let Some(auth) = auth_header(key) { request = request.header("Authorization", auth); }
-    let mut response = request.send(body.to_string()).map_err(|e| transport_error(&e, "chat"))?;
+    // Dev diagnostics: sizes and counts only — never message text, replies or the key.
+    let images = messages.iter().map(|m| m["content"].as_array()
+        .map(|parts| parts.iter().filter(|p| p["type"] == "image_url").count()).unwrap_or(0)).sum::<usize>();
+    let chars: usize = messages.iter().map(|m| match m["content"].as_str() {
+        Some(text) => text.chars().count(),
+        None => m["content"].as_array().map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).map(|t| t.chars().count()).sum()).unwrap_or(0),
+    }).sum();
+    let started = std::time::Instant::now();
+    eprintln!("[conch] chat -> model={model} messages={} images={images} chars={chars} max_tokens={max_tokens}", messages.len());
+    let mut response = request.send(body.to_string()).map_err(|e| {
+        eprintln!("[conch] chat <- transport error after {} ms", started.elapsed().as_millis());
+        transport_error(&e, "chat")
+    })?;
     let status = response.status();
     let bytes = read_body(&mut response, 256 * 1024)?;
-    redacted_log("chat", status.as_u16(), bytes.len());
-    if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "chat")); }
+    if status.as_u16() >= 400 {
+        eprintln!("[conch] chat <- status={} bytes={} ms={}", status.as_u16(), bytes.len(), started.elapsed().as_millis());
+        return Err(api_error(status.as_u16(), &bytes, "chat"));
+    }
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        eprintln!("[conch] chat <- status={} bytes={} ms={} parse=failed", status.as_u16(), bytes.len(), started.elapsed().as_millis());
         fail("bad-response", format!("回应格式无法识别（HTTP {}，收到 {} KB）。请确认该模型走的是 OpenAI 兼容的 chat/completions。", status.as_u16(), bytes.len() / 1024))
     })?;
-    reply_text(&parsed)
+    let reply = reply_text(&parsed);
+    match &reply {
+        Ok(text) => eprintln!("[conch] chat <- status={} bytes={} ms={} reply_chars={}", status.as_u16(), bytes.len(), started.elapsed().as_millis(), text.chars().count()),
+        Err(outcome) => eprintln!("[conch] chat <- status={} bytes={} ms={} error={}", status.as_u16(), bytes.len(), started.elapsed().as_millis(), outcome.code),
+    }
+    reply
 }
 
 type ConchStore = std::sync::Arc<tauri_plugin_store::Store<tauri::Wry>>;
