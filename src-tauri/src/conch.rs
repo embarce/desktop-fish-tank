@@ -21,6 +21,16 @@ const MAX_OUTPUT_TOKENS: u32 = 320;
 const MAX_REPLY_CHARS: usize = 2_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Aggregator catalogues (OpenRouter et al.) list hundreds of models with full metadata.
+const MODELS_BODY_LIMIT: u64 = 8 * 1024 * 1024;
+const MAX_MODELS: usize = 1_000;
+/// Dev-console diagnostics only: stage, numeric status and byte counts. Never bodies or keys.
+fn redacted_log(stage: &str, status: u16, bytes: usize) {
+    eprintln!("[conch] {stage} status={status} bytes={bytes}");
+}
+fn redacted_log_count(stage: &str, raw: usize, kept: usize) {
+    eprintln!("[conch] {stage} models={raw} kept={kept}");
+}
 
 /// One request in flight at a time, plus a generation counter incremented when
 /// the conch window closes so a late blocking response is never written back.
@@ -282,18 +292,27 @@ pub fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<String>, ConchF
     if let Some(auth) = auth_header(&key) { request = request.header("Authorization", auth); }
     let mut response = request.call().map_err(|e| transport_error(&e, "models"))?;
     let status = response.status();
-    let bytes = read_body(&mut response, 512 * 1024)?;
+    // Aggregators like OpenRouter return full catalogues with descriptions and
+    // pricing; the models body alone can run to several megabytes.
+    let bytes = read_body(&mut response, MODELS_BODY_LIMIT)?;
+    redacted_log("models", status.as_u16(), bytes.len());
     if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "models")); }
-    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| fail("bad-response", "模型列表无法识别，请手工输入模型 ID。"))?;
-    let mut ids: Vec<String> = parsed.get("data").and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|item| item["id"].as_str()).filter(|id| !id.is_empty() && !is_non_text_model(id)).map(str::to_owned).collect())
-        .unwrap_or_default();
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        fail("bad-response", format!("模型列表无法识别（HTTP {}，收到 {} KB）。请确认地址是兼容接口的 /v1 根路径。", status.as_u16(), bytes.len() / 1024))
+    })?;
+    let raw = parsed.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let mut ids: Vec<String> = raw.iter()
+        .filter_map(|item| item["id"].as_str())
+        .filter(|id| !id.is_empty() && !is_non_text_model(id))
+        .map(str::to_owned)
+        .collect();
+    redacted_log_count("models", raw.len(), ids.len());
     ids.sort_by(|a, b| {
         let rank = |id: &str| if id.contains("gpt-4.1-mini") || id.contains("gpt-4o-mini") { 0 } else { 1 };
         rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
     ids.dedup();
-    ids.truncate(100);
+    ids.truncate(MAX_MODELS);
     if ids.is_empty() { return Err(fail("empty-models", "没有找到可用的文本或图文模型，请手工输入模型 ID。")); }
     Ok(ids)
 }
@@ -361,9 +380,12 @@ fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_token
     if let Some(auth) = auth_header(key) { request = request.header("Authorization", auth); }
     let mut response = request.send(body.to_string()).map_err(|e| transport_error(&e, "chat"))?;
     let status = response.status();
-    let bytes = read_body(&mut response, 128 * 1024)?;
+    let bytes = read_body(&mut response, 256 * 1024)?;
+    redacted_log("chat", status.as_u16(), bytes.len());
     if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "chat")); }
-    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| fail("bad-response", "回应格式无法识别，请稍后再试。"))?;
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        fail("bad-response", format!("回应格式无法识别（HTTP {}，收到 {} KB）。请确认该模型走的是 OpenAI 兼容的 chat/completions。", status.as_u16(), bytes.len() / 1024))
+    })?;
     reply_text(&parsed)
 }
 
@@ -538,5 +560,20 @@ mod tests {
     fn does_not_filter_unknown_model_names() {
         let ids = ["qwen2.5-vl", "deepseek-chat", "llama3.2", "text-embedding-3-small"];
         assert!(ids.iter().filter(|id| !is_non_text_model(id)).count() == 3);
+    }
+    #[test]
+    fn keeps_aggregator_catalogue_ids() {
+        // OpenRouter-style entry: extra metadata around the id must not break parsing.
+        let body = json!({ "data": [
+            { "id": "tencent/hy4.1-flash", "canonical_slug": "tencent/hy4.1-flash-20261224",
+              "architecture": { "modality": "text+image->text" },
+              "pricing": { "prompt": "0.000000035", "completion": "0.0000001405" } },
+            { "id": "openai/gpt-4.1-mini", "context_length": 1_047_576 },
+            { "id": "openai/text-embedding-3-small" }
+        ]});
+        let raw = body.get("data").and_then(Value::as_array).unwrap();
+        let kept: Vec<&str> = raw.iter().filter_map(|item| item["id"].as_str())
+            .filter(|id| !is_non_text_model(id)).collect();
+        assert_eq!(kept, ["tencent/hy4.1-flash", "openai/gpt-4.1-mini"]);
     }
 }
