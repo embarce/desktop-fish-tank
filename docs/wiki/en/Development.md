@@ -1,8 +1,8 @@
 # Development & Contributing
 
-Language / 语言: **English** · [简体中文](../Development.md)
+Language / 语言: **English** · [简体中文](https://github.com/embarce/desktop-fish-tank/blob/master/docs/wiki/Development.md)
 
-PRs are welcome for all kinds of improvements: cleanup, bug fixes, performance, cross-platform support, tests, pixel animation and documentation. This project is released under the [MIT License](../../../LICENSE); submitting a PR means you agree to license your contribution under MIT.
+PRs are welcome for all kinds of improvements: cleanup, bug fixes, performance, cross-platform support, tests, pixel animation and documentation. This project is released under the [MIT License](https://github.com/embarce/desktop-fish-tank/blob/master/LICENSE); submitting a PR means you agree to license your contribution under MIT.
 
 ## Prerequisites
 
@@ -54,7 +54,7 @@ Rust tests marked `#[ignore]` touch the real system clipboard or run `/usr/sbin/
 - Logical pixel spec **320×280**, rendered at 2× to 640×560; desktop-pet mode 0.5× (320×280), displayed only at 0.5× / 1× to keep pixels sharp.
 - To change art, edit `art.ts` / `logo.ts` and re-export with the scripts under `scripts/` — never hand-edit exported images.
 - Single source of truth for scenery geometry and copy: `src/app/domain/scenery.ts`; for pixel drawing: `art.ts`; Tauri capabilities stay least-privilege.
-- Art delivery spec: [美术交付任务书](../../art/美术交付任务书.md) and [manifest.schema.json](../../art/manifest.schema.json).
+- Art delivery spec: [美术交付任务书](https://github.com/embarce/desktop-fish-tank/blob/master/docs/art/%E7%BE%8E%E6%9C%AF%E4%BA%A4%E4%BB%98%E4%BB%BB%E5%8A%A1%E4%B9%A6.md) and [manifest.schema.json](https://github.com/embarce/desktop-fish-tank/blob/master/docs/art/manifest.schema.json).
 
 ## Pull request workflow
 
@@ -70,4 +70,4 @@ Rust tests marked `#[ignore]` touch the real system clipboard or run `/usr/sbin/
 - Domain / bridge boundary refactoring, tighter types, more unit and browser regression coverage
 - New resident species on the same grid, translations and documentation improvements
 
-For more detail, see [ARCHITECTURE.md](../../ARCHITECTURE.md), [VALIDATION.md](../../VALIDATION.md) and [NEXT.md](../../NEXT.md).
+For more detail, see [ARCHITECTURE.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/ARCHITECTURE.md), [VALIDATION.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/VALIDATION.md) and [NEXT.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/NEXT.md).
