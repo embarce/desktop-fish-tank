@@ -226,6 +226,8 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const conchReveal = el('button', { type: 'button', class: 'conch-reveal', 'aria-label': '临时查看密钥', 'aria-pressed': 'false' }, ['显示']);
   const conchModels = el('datalist', { id: 'conch-model-list' });
   const conchModel = el('input', { class: 'conch-field conch-model', type: 'text', name: 'conch-model', list: 'conch-model-list', autocomplete: 'off', spellcheck: false, placeholder: '留空则自动取第一个可用模型', 'aria-label': '模型' });
+  const conchMaxTokens = el('input', { class: 'conch-field', type: 'number', name: 'conch-max-tokens', min: 64, max: 8192, step: 64, value: String(bridge.CONCH_DEFAULT_MAX_TOKENS), 'aria-label': '回答长度上限（max_tokens）' });
+  const conchTemp = el('input', { class: 'conch-field', type: 'number', name: 'conch-temperature', min: 0, max: 2, step: 0.1, placeholder: '留空用服务默认', 'aria-label': '温度（temperature）' });
   const conchReadModels = el('button', { type: 'button', class: 'set-btn ghost' }, ['读取模型']);
   const conchSave = el('button', { type: 'button', class: 'set-btn' }, ['保存并测试']);
   const conchRemove = el('button', { type: 'button', class: 'set-btn ghost' }, ['移除连接']);
@@ -247,6 +249,14 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
       el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['模型']), el('small', {}, ['可读取服务返回的模型列表，也可留空自动选择。'])]),
       el('div', { class: 'conch-model-wrap' }, [conchModel, conchModels]),
     ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['回答长度']), el('small', {}, ['max_tokens，64–8192；上限太小会把回答截断。'])]),
+      el('div', { class: 'conch-num-wrap' }, [conchMaxTokens]),
+    ]),
+    el('div', { class: 'conch-field-row' }, [
+      el('div', { class: 'conch-field-copy' }, [el('span', { class: 'set-label' }, ['温度']), el('small', {}, ['temperature 0–2；留空使用服务默认值。'])]),
+      el('div', { class: 'conch-num-wrap' }, [conchTemp]),
+    ]),
     el('div', { class: 'set-actions conch-actions' }, [conchReadModels, conchSave, conchRemove]),
     conchLine,
     el('p', { class: 'micro' }, ['密钥只存在本机系统钥匙串；你填写的文字与图片会发送到上方 Base URL，并按该服务的规则计费与处理数据。潮汐窗本身不保存对话，也不限制服务商是否留存日志；请只填写你信任的地址。']),
@@ -258,16 +268,16 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   ]);
   content.append(conchSection);
 
-  let conchLastStatus: ConchStatus = { configured: false, baseUrl: null, model: null, state: 'unconfigured', note: null };
+  let conchLastStatus: ConchStatus = { configured: false, baseUrl: null, model: null, maxTokens: bridge.CONCH_DEFAULT_MAX_TOKENS, temperature: null, state: 'unconfigured', note: null };
   const renderConchStatus = (next: ConchStatus): void => {
     conchLastStatus = next;
     conchBadge.dataset['state'] = next.state;
     conchBadge.textContent = next.state === 'connected' ? `已连接 · ${next.model ?? ''}` : next.state === 'needs-check' ? '需要检查' : '尚未配置';
     conchRemove.disabled = !next.configured;
-    if (next.configured) {
-      if (next.baseUrl) conchBase.value = next.baseUrl;
-      conchModel.value = next.model ?? '';
-    }
+    if (next.configured && next.baseUrl) conchBase.value = next.baseUrl;
+    if (next.configured) conchModel.value = next.model ?? '';
+    conchMaxTokens.value = String(next.maxTokens ?? bridge.CONCH_DEFAULT_MAX_TOKENS);
+    conchTemp.value = next.temperature == null ? '' : String(next.temperature);
   };
   const conchFailureLine = (error: unknown): string => {
     const failure = (error && typeof error === 'object' && 'code' in error ? error : {}) as Partial<ConchFailure>;
@@ -314,11 +324,20 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
       }
     }, () => `读到了 ${readCount} 个可用模型，已自动选好；这一步不会保存密钥。`);
   });
-  conchSave.addEventListener('click', () => void runConch(conchSave, '正在用一条极短的真实请求验证……', async () => {
-    const next = await bridge.saveConchConfig(conchBase.value.trim(), conchSecret.value.trim(), conchModel.value.trim());
-    clearConchSecret();
-    renderConchStatus(next);
-  }, '验证成功，海螺已经连上了。密钥输入已清空。'));
+  conchSave.addEventListener('click', () => {
+    const maxTokens = Math.round(Number(conchMaxTokens.value)) || bridge.CONCH_DEFAULT_MAX_TOKENS;
+    const tempRaw = conchTemp.value.trim();
+    const temperature = tempRaw === '' ? null : Number(tempRaw);
+    if (temperature !== null && !Number.isFinite(temperature)) {
+      conchLine.textContent = '温度需要是 0–2 的数字，或留空使用服务默认。';
+      return;
+    }
+    void runConch(conchSave, '正在用一条极短的真实请求验证……', async () => {
+      const next = await bridge.saveConchConfig(conchBase.value.trim(), conchSecret.value.trim(), conchModel.value.trim(), maxTokens, temperature);
+      clearConchSecret();
+      renderConchStatus(next);
+    }, '验证成功，海螺已经连上了。密钥输入已清空。');
+  });
   conchRemove.addEventListener('click', () => void runConch(conchRemove, '正在清除本机密钥与连接设置……', async () => {
     const next = await bridge.removeConchConfig();
     clearConchSecret();
@@ -633,6 +652,9 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .conch-secret-wrap .conch-field { width: 212px; }
 .conch-reveal { flex-shrink: 0; border: 0; border-left: 2px solid var(--sea-600); background: var(--sea-900); color: var(--gold-300); padding: 0 9px; font: 10px var(--font-ui); cursor: pointer; }
 .conch-reveal:hover { color: var(--gold-200); background: var(--sea-800); }
+.conch-num-wrap { flex-shrink: 0; width: 140px; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: inset 2px 2px 0 #04151a; }
+.conch-num-wrap:focus-within { border-color: var(--gold-300); }
+.conch-num-wrap .conch-field { width: 100%; }
 .conch-model-wrap { flex-shrink: 0; width: 212px; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: inset 2px 2px 0 #04151a; }
 .conch-model-wrap:focus-within { border-color: var(--gold-300); }
 .conch-model-wrap .conch-field { width: 100%; }

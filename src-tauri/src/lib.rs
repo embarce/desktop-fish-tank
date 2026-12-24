@@ -487,8 +487,9 @@ async fn conch_models(base_url: String, api_key: String) -> Result<Vec<String>, 
 }
 
 #[tauri::command]
-async fn conch_save_config(app: AppHandle, base_url: String, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
-    let next = conch::save_config(app.clone(), base_url, api_key, model).await?;
+async fn conch_save_config(app: AppHandle, base_url: String, api_key: String, model: String,
+                           max_tokens: Option<u32>, temperature: Option<f64>) -> Result<ConchStatus, ConchFailure> {
+    let next = conch::save_config(app.clone(), base_url, api_key, model, max_tokens, temperature).await?;
     let _ = app.emit("conch-status", &next);
     Ok(next)
 }

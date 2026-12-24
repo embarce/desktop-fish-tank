@@ -21,6 +21,21 @@ const MAX_OUTPUT_TOKENS: u32 = 2048;
 const MAX_REPLY_CHARS: usize = 2_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// User-tunable request parameters, stored in the local conch config.
+const MIN_OUTPUT_TOKENS: u32 = 64;
+const MAX_ALLOWED_OUTPUT_TOKENS: u32 = 8_192;
+
+fn sanitize_max_tokens(value: Option<u32>) -> u32 {
+    value.map(|n| n.clamp(MIN_OUTPUT_TOKENS, MAX_ALLOWED_OUTPUT_TOKENS)).unwrap_or(MAX_OUTPUT_TOKENS)
+}
+fn sanitize_temperature(value: Option<f64>) -> Option<f64> {
+    value.filter(|t| t.is_finite()).map(|t| t.clamp(0.0, 2.0))
+}
+/// Read the stored parameters, falling back to defaults for older configs.
+fn stored_params(entry: &Value) -> (u32, Option<f64>) {
+    let max_tokens = entry.get("maxTokens").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    (sanitize_max_tokens(max_tokens), sanitize_temperature(entry.get("temperature").and_then(Value::as_f64)))
+}
 /// Aggregator catalogues (OpenRouter et al.) list hundreds of models with full metadata.
 const MODELS_BODY_LIMIT: u64 = 8 * 1024 * 1024;
 const MAX_MODELS: usize = 1_000;
@@ -385,8 +400,9 @@ fn reply_text(value: &Value) -> Result<ConchAnswer, ConchFailure> {
     Ok(ConchAnswer { text, truncated })
 }
 
-fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_tokens: u32, timeout: Duration) -> Result<ConchAnswer, ConchFailure> {
-    let body = json!({ "model": model, "messages": messages, "max_tokens": max_tokens, "stream": false });
+fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_tokens: u32, temperature: Option<f64>, timeout: Duration) -> Result<ConchAnswer, ConchFailure> {
+    let mut body = json!({ "model": model, "messages": messages, "max_tokens": max_tokens, "stream": false });
+    if let Some(temperature) = temperature { body["temperature"] = json!(temperature); }
     let mut request = agent(timeout).post(endpoint(base, "chat/completions"))
         .header("Content-Type", "application/json");
     if let Some(auth) = auth_header(key) { request = request.header("Authorization", auth); }
@@ -398,7 +414,7 @@ fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_token
         None => m["content"].as_array().map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).map(|t| t.chars().count()).sum()).unwrap_or(0),
     }).sum();
     let started = std::time::Instant::now();
-    eprintln!("[conch] chat -> model={model} messages={} images={images} chars={chars} max_tokens={max_tokens}", messages.len());
+    eprintln!("[conch] chat -> model={model} messages={} images={images} chars={chars} max_tokens={max_tokens} temperature={temperature:?}", messages.len());
     let mut response = request.send(body.to_string()).map_err(|e| {
         eprintln!("[conch] chat <- transport error after {} ms", started.elapsed().as_millis());
         transport_error(&e, "chat")
@@ -435,8 +451,8 @@ fn stored_string(entry: &Value, key: &str) -> Option<String> {
     entry.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-fn write_conch_store(store: &ConchStore, base_url: Option<&str>, model: Option<&str>, verified: bool, note: Option<&str>) -> Result<(), String> {
-    let value = json!({ "baseUrl": base_url, "model": model, "verified": verified, "note": note });
+fn write_conch_store(store: &ConchStore, base_url: Option<&str>, model: Option<&str>, verified: bool, note: Option<&str>, max_tokens: u32, temperature: Option<f64>) -> Result<(), String> {
+    let value = json!({ "baseUrl": base_url, "model": model, "verified": verified, "note": note, "maxTokens": max_tokens, "temperature": temperature });
     store.set("conch", value);
     store.save().map_err(|e| e.to_string())
 }
@@ -446,13 +462,14 @@ pub fn status(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     let entry = conch_entry(&store);
     let base_url = stored_string(&entry, "baseUrl");
     let model = stored_string(&entry, "model");
+    let (max_tokens, temperature) = stored_params(&entry);
     // Keychain presence is local-only; an empty key is valid for local endpoints.
     let key_present = keychain::read().map(|value| value.is_some()).unwrap_or(false);
     let configured = base_url.is_some() && (model.is_some() || key_present);
     let verified = entry.get("verified").and_then(Value::as_bool).unwrap_or(false);
     let note = entry.get("note").and_then(Value::as_str).map(str::to_owned);
     let state = if !configured { "unconfigured" } else if verified { "connected" } else { "needs-check" };
-    Ok(ConchStatus { configured, base_url: if configured { base_url } else { None }, model: if configured { model } else { None }, state: state.into(), note: if configured { note } else { None } })
+    Ok(ConchStatus { configured, base_url: if configured { base_url } else { None }, model: if configured { model } else { None }, max_tokens, temperature, state: state.into(), note: if configured { note } else { None } })
 }
 
 /// Decide which key a save actually uses. Blank means "keep the saved key" —
@@ -469,7 +486,8 @@ fn resolve_key_on_save(candidate: &str, stored_base: Option<&str>, new_base: &st
 
 /// Validate a candidate base URL/key/model with one short real generation request,
 /// then replace the local config atomically only on success.
-pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
+pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: String, model: String,
+                         max_tokens: Option<u32>, temperature: Option<f64>) -> Result<ConchStatus, ConchFailure> {
     let _busy = acquire_busy("海螺正在回答上一句，请稍候。")?;
 
     let base = normalize_base_url(&base_url)?;
@@ -479,6 +497,7 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
     let previous_key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?;
     let key = resolve_key_on_save(api_key.trim(), stored_base.as_deref(), &base, previous_key.as_deref())?;
     validate_key(&key)?;
+    let (max_tokens, temperature) = (sanitize_max_tokens(max_tokens), sanitize_temperature(temperature));
     let candidate_model = model.trim();
     let resolved_model = if candidate_model.is_empty() {
         // Model may be left blank: pick the first available model from the endpoint.
@@ -486,14 +505,15 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
             .ok_or_else(|| fail("empty-models", "没有拿到可用模型，请手工填写模型 ID。"))?
     } else { validate_model(candidate_model)? };
     let test_messages = vec![json!({ "role": "user", "content": "只回一个字：在" })];
-    let _ = post_chat(&base, &key, &resolved_model, test_messages, 16, TEST_TIMEOUT)?;
+    let _ = post_chat(&base, &key, &resolved_model, test_messages, 16, None, TEST_TIMEOUT)?;
     // Success: replace keychain and store together; restore the old key if saving fails.
     let key_result = if key.is_empty() { keychain::erase() } else { keychain::store(&key) };
     key_result.map_err(|message| fail("keychain-unavailable", message))?;
-    if let Err(error) = write_conch_store(&store, Some(&base), Some(&resolved_model), true, Some("已通过真实请求验证")) {
+    if let Err(error) = write_conch_store(&store, Some(&base), Some(&resolved_model), true, Some("已通过真实请求验证"), max_tokens, temperature) {
+        let (previous_max, previous_temp) = stored_params(&previous);
         match previous_key { Some(old) => { let _ = keychain::store(&old); }, None => { let _ = keychain::erase(); } }
         let _ = write_conch_store(&store, stored_string(&previous, "baseUrl").as_deref(), stored_string(&previous, "model").as_deref(),
-            previous.get("verified").and_then(Value::as_bool).unwrap_or(false), previous.get("note").and_then(Value::as_str));
+            previous.get("verified").and_then(Value::as_bool).unwrap_or(false), previous.get("note").and_then(Value::as_str), previous_max, previous_temp);
         return Err(fail("store-unavailable", format!("已验证，但没能保存设置：{error}")));
     }
     next_generation();
@@ -503,7 +523,7 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
 pub fn remove_config(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     let store = conch_store(app).map_err(|e| e.message)?;
     keychain::erase()?;
-    write_conch_store(&store, None, None, false, None)?;
+    write_conch_store(&store, None, None, false, None, MAX_OUTPUT_TOKENS, None)?;
     next_generation();
     status(app)
 }
@@ -520,18 +540,19 @@ pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<C
     let base = normalize_base_url(&base)?;
     let key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
     validate_key(&key)?;
+    let (max_tokens, temperature) = stored_params(&entry);
     let model = match stored_string(&entry, "model") {
         Some(model) => validate_model(&model)?,
         None => {
             let picked = fetch_models(&base, &key)?.into_iter().next()
                 .ok_or_else(|| fail("empty-models", "没有拿到可用模型，请到设置里填写模型 ID。"))?;
-            let _ = write_conch_store(&store, Some(&base), Some(&picked), true, None);
+            let _ = write_conch_store(&store, Some(&base), Some(&picked), true, None, max_tokens, temperature);
             picked
         }
     };
     if CANCELLED.load(Ordering::SeqCst) || current_generation() != generation { return Err(fail("cancelled", "已收回这句话。")); }
     let messages = build_messages(&messages)?;
-    let answer = post_chat(&base, &key, &model, messages, MAX_OUTPUT_TOKENS, REQUEST_TIMEOUT)?;
+    let answer = post_chat(&base, &key, &model, messages, max_tokens, temperature, REQUEST_TIMEOUT)?;
     if CANCELLED.load(Ordering::SeqCst) || current_generation() != generation { return Err(fail("cancelled", "已收回这句话。")); }
     Ok(answer)
 }

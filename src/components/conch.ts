@@ -434,7 +434,7 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   return { focusInput, close };
 }
 
-function mockStatusFallback(): ConchStatus { return { configured: false, baseUrl: null, model: null, state: 'unconfigured', note: null }; }
+function mockStatusFallback(): ConchStatus { return { configured: false, baseUrl: null, model: null, maxTokens: 2048, temperature: null, state: 'unconfigured', note: null }; }
 
 const css = `
 /* ---- Magic conch: 380×500 deep-sea pixel window, same skin as settings ---- */

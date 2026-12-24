@@ -318,10 +318,11 @@ export const CONCH_INPUT_LIMIT = 500;
 export const CONCH_MAX_IMAGES = 3;
 const conchPreview = () => new URLSearchParams(location.search).get('conchDemo') === '1';
 export const conchDemoMode = () => !isTauri() && conchPreview();
+export const CONCH_DEFAULT_MAX_TOKENS = 2048;
 export function mockConchStatus(): ConchStatus {
   return conchPreview()
-    ? { configured: true, baseUrl: DEFAULT_CONCH_BASE_URL, model: '演示模型', state: 'connected', note: '浏览器预览为演示状态' }
-    : { configured: false, baseUrl: null, model: null, state: 'unconfigured', note: null };
+    ? { configured: true, baseUrl: DEFAULT_CONCH_BASE_URL, model: '演示模型', maxTokens: CONCH_DEFAULT_MAX_TOKENS, temperature: null, state: 'connected', note: '浏览器预览为演示状态' }
+    : { configured: false, baseUrl: null, model: null, maxTokens: CONCH_DEFAULT_MAX_TOKENS, temperature: null, state: 'unconfigured', note: null };
 }
 export async function getConchStatus(): Promise<ConchStatus> {
   return isTauri() ? invoke<ConchStatus>('conch_status') : mockConchStatus();
@@ -330,9 +331,9 @@ export async function fetchConchModels(baseUrl: string, apiKey: string): Promise
   if (!isTauri()) throw { code: 'demo-only', message: '浏览器预览不接收真实密钥，也不直连外部服务。' } as ConchFailure;
   return invoke<string[]>('conch_models', { baseUrl, apiKey });
 }
-export async function saveConchConfig(baseUrl: string, apiKey: string, model: string): Promise<ConchStatus> {
+export async function saveConchConfig(baseUrl: string, apiKey: string, model: string, maxTokens: number, temperature: number | null): Promise<ConchStatus> {
   if (!isTauri()) throw { code: 'demo-only', message: '浏览器预览不保存真实密钥；请在桌面版里配置。' } as ConchFailure;
-  return invoke<ConchStatus>('conch_save_config', { baseUrl, apiKey, model });
+  return invoke<ConchStatus>('conch_save_config', { baseUrl, apiKey, model, maxTokens, temperature });
 }
 export async function removeConchConfig(): Promise<ConchStatus> {
   if (!isTauri()) return mockConchStatus();

@@ -212,6 +212,8 @@ pub struct ConchStatus {
     pub configured: bool,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    pub max_tokens: u32,
+    pub temperature: Option<f64>,
     /// Last actual verification result: `unconfigured` | `connected` | `needs-check`.
     pub state: String,
     /// Short, non-sensitive description of the last verification (no provider payload).

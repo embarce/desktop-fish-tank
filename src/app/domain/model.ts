@@ -157,6 +157,9 @@ export interface ConchStatus {
   configured: boolean;
   baseUrl: string | null;
   model: string | null;
+  /** Tunable request parameters stored with the local config. */
+  maxTokens: number;
+  temperature: number | null;
   /** `unconfigured` | `connected` | `needs-check` — last actual verification only. */
   state: string;
   note: string | null;
