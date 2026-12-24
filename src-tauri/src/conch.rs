@@ -5,13 +5,16 @@
 use crate::contract::{ConchAnswer, ConchFailure, ConchMessage, ConchStatus};
 use serde_json::{json, Value};
 use std::io::Read;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(not(debug_assertions), not(any(target_os = "macos", target_os = "windows"))))]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri_plugin_store::StoreExt;
 
+#[cfg_attr(debug_assertions, allow(dead_code))]
 const SERVICE: &str = "studio.lanterntide.aquarium.conch";
+#[cfg_attr(debug_assertions, allow(dead_code))]
 const ACCOUNT: &str = "openai-api-key";
 const MAX_MESSAGES: usize = 10;
 const MAX_INPUT_CHARS: usize = 8_000;
@@ -66,7 +69,7 @@ fn fail(code: &str, message: impl Into<String>) -> ConchFailure {
 }
 /// Native-only key accessor for commands that accept an empty "no key" field.
 #[allow(dead_code)]
-pub fn stored_key(app: &tauri::AppHandle) -> Result<Option<String>, String> { let _ = app; keychain::read() }
+pub fn stored_key(app: &tauri::AppHandle) -> Result<Option<String>, String> { cached_key(app) }
 
 fn agent(timeout: Duration) -> ureq::Agent {
     let config = ureq::config::Config::builder()
@@ -113,25 +116,145 @@ fn normalize_base_url(raw: &str) -> Result<String, ConchFailure> {
 fn endpoint(base: &str, path: &str) -> String { format!("{}/{}", base.trim_end_matches('/'), path) }
 
 /* ------------------------------------------------------------------ *
- * OS credential store — plain-text fallback is never allowed
+ * Credential store
+ *
+ * Release builds use the OS credential store; the secret is fetched only
+ * when a request actually needs it. Development builds use a 0600 file in
+ * the app data directory instead: ad-hoc signed dev binaries get a new code
+ * hash on every rebuild, so macOS would otherwise ask for keychain access
+ * on every launch. Plain-text fallback for release builds is never allowed.
  * ------------------------------------------------------------------ */
 
-#[cfg(target_os = "macos")]
+#[cfg(debug_assertions)]
+mod keychain {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use tauri::Manager;
+
+    const DEV_KEY_FILE: &str = "conch.dev.key";
+
+    fn path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+        let dir = app.path().app_data_dir().map_err(|_| "找不到本机应用数据目录".to_owned())?;
+        Ok(dir.join(DEV_KEY_FILE))
+    }
+    fn read_file(file: &Path) -> Result<Option<String>, String> {
+        match fs::read_to_string(file) {
+            Ok(text) => {
+                let key = text.trim();
+                Ok((!key.is_empty()).then(|| key.to_owned()))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err("暂时读不到开发期的本地密钥文件".into()),
+        }
+    }
+    fn write_file(file: &Path, key: &str) -> Result<(), String> {
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|_| "暂时无法创建开发期密钥目录".to_owned())?;
+        }
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut handle = options.open(file).map_err(|_| "暂时无法写入开发期密钥文件".to_owned())?;
+        // Truncating an existing file keeps its old mode, so tighten it explicitly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600))
+                .map_err(|_| "暂时无法收紧开发期密钥文件权限".to_owned())?;
+        }
+        handle.write_all(key.as_bytes()).map_err(|_| "暂时无法写入开发期密钥文件".to_owned())
+    }
+    fn erase_file(file: &Path) -> Result<(), String> {
+        match fs::remove_file(file) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err("暂时无法清除开发期密钥文件".into()),
+        }
+    }
+
+    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(read_file(&path(app)?)?.is_some()) }
+    pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> { read_file(&path(app)?) }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> { write_file(&path(app)?, key) }
+    pub fn erase(app: &tauri::AppHandle) -> Result<(), String> { erase_file(&path(app)?) }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        fn temp_file() -> PathBuf {
+            std::env::temp_dir().join(format!("lantern-tide-conch-{}-{}.key", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)))
+        }
+
+        #[test]
+        fn dev_key_file_roundtrips_and_stays_owner_only() {
+            let file = temp_file();
+            assert_eq!(read_file(&file).unwrap(), None);
+            write_file(&file, "sk-dev-first").unwrap();
+            assert_eq!(read_file(&file).unwrap().as_deref(), Some("sk-dev-first"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+                // Rewriting an existing loose file must tighten it again.
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+                write_file(&file, "sk-dev-second").unwrap();
+                let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+            assert_eq!(read_file(&file).unwrap().as_deref(), Some("sk-dev-second"));
+            erase_file(&file).unwrap();
+            assert_eq!(read_file(&file).unwrap(), None);
+            erase_file(&file).unwrap();
+        }
+    }
+}
+
+#[cfg(all(not(debug_assertions), target_os = "macos"))]
 mod keychain {
     use super::{ACCOUNT, SERVICE};
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
     use security_framework::passwords::{delete_generic_password, generic_password, set_generic_password, PasswordOptions};
 
-    pub fn store(key: &str) -> Result<(), String> {
+    /// Attribute-only lookup: the secret is never decrypted, so macOS does not
+    /// raise the keychain authorization prompt just to report connection status.
+    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> {
+        let _ = app;
+        let found = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(SERVICE)
+            .account(ACCOUNT)
+            .load_attributes(true)
+            .load_data(false)
+            .limit(Limit::Max(1))
+            .search();
+        match found {
+            Ok(items) => Ok(!items.is_empty()),
+            Err(err) if err.code() == -25300 => Ok(false), // errSecItemNotFound
+            Err(_) => Err("暂时读不到系统钥匙串".into()),
+        }
+    }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
+        let _ = app;
         set_generic_password(SERVICE, ACCOUNT, key.as_bytes()).map_err(|_| "这台机器暂时不能安全保存密钥：系统钥匙串不可用".into())
     }
-    pub fn read() -> Result<Option<String>, String> {
+    pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+        let _ = app;
         match generic_password(PasswordOptions::new_generic_password(SERVICE, ACCOUNT)) {
             Ok(bytes) => String::from_utf8(bytes).ok().map(Some).ok_or_else(|| "钥匙串里的密钥格式不可读".into()),
             Err(err) if err.code() == -25300 => Ok(None), // errSecItemNotFound
             Err(_) => Err("暂时读不到系统钥匙串".into()),
         }
     }
-    pub fn erase() -> Result<(), String> {
+    pub fn erase(app: &tauri::AppHandle) -> Result<(), String> {
+        let _ = app;
         match delete_generic_password(SERVICE, ACCOUNT) {
             Ok(()) => Ok(()),
             Err(err) if err.code() == -25300 => Ok(()),
@@ -140,7 +263,7 @@ mod keychain {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(not(debug_assertions), target_os = "windows"))]
 mod keychain {
     use super::{ACCOUNT, SERVICE};
     use windows::core::PCWSTR;
@@ -149,7 +272,9 @@ mod keychain {
     fn target() -> Vec<u16> {
         format!("{SERVICE}/{ACCOUNT}").encode_utf16().chain(std::iter::once(0)).collect()
     }
-    pub fn store(key: &str) -> Result<(), String> {
+    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(read(app)?.is_some()) }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
+        let _ = app;
         let name = target();
         let bytes = key.as_bytes();
         let mut cred = CREDENTIALW::default();
@@ -160,7 +285,8 @@ mod keychain {
         cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
         unsafe { CredWriteW(&cred, 0).map_err(|_| "这台机器暂时不能安全保存密钥：Windows 凭据管理器不可用".into()) }
     }
-    pub fn read() -> Result<Option<String>, String> {
+    pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+        let _ = app;
         let name = target();
         let mut ptr = std::ptr::null_mut();
         let result = unsafe { CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &mut ptr) };
@@ -178,13 +304,14 @@ mod keychain {
         };
         bytes.map(Some).ok_or_else(|| "凭据管理器里的密钥格式不可读".into())
     }
-    pub fn erase() -> Result<(), String> {
+    pub fn erase(app: &tauri::AppHandle) -> Result<(), String> {
+        let _ = app;
         let name = target();
         unsafe { CredDeleteW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None).map_err(|_| "暂时无法清除凭据管理器条目".into()) }
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(not(debug_assertions), not(any(target_os = "macos", target_os = "windows"))))]
 mod keychain {
     use super::{ACCOUNT, SERVICE};
     use std::io::Write;
@@ -202,20 +329,44 @@ mod keychain {
         if !output.status.success() { return Ok(None); }
         Ok(String::from_utf8(output.stdout).ok().map(|text| text.trim_end_matches(['\r', '\n']).to_owned()))
     }
-    pub fn store(key: &str) -> Result<(), String> {
+    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(read(app)?.is_some()) }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
+        let _ = app;
         // Password goes over stdin, never in argv.
         match run(&["store", "--label=潮汐窗 · API Key", "service", SERVICE, "account", ACCOUNT], Some(key))? {
             Some(_) => Ok(()),
             None => Err("这台机器暂时不能安全保存密钥：Secret Service 不可用".into()),
         }
     }
-    pub fn read() -> Result<Option<String>, String> {
+    pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+        let _ = app;
         run(&["lookup", "service", SERVICE, "account", ACCOUNT], None)
     }
-    pub fn erase() -> Result<(), String> {
+    pub fn erase(app: &tauri::AppHandle) -> Result<(), String> {
+        let _ = app;
         let _ = run(&["clear", "service", SERVICE, "account", ACCOUNT], None)?;
         Ok(())
     }
+}
+
+/// Last key read from the credential store in this process.
+/// `None` = not read yet, `Some(None)` = read and absent, `Some(Some(key))` = cached secret.
+static KEY_CACHE: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+fn cached_key_with(load: impl FnOnce() -> Result<Option<String>, String>) -> Result<Option<String>, String> {
+    let mut cache = KEY_CACHE.lock().map_err(|_| "密钥缓存暂时不可用".to_owned())?;
+    if let Some(value) = cache.as_ref() { return Ok(value.clone()); }
+    let value = load()?;
+    *cache = Some(value.clone());
+    Ok(value)
+}
+fn cached_key(app: &tauri::AppHandle) -> Result<Option<String>, String> { cached_key_with(|| keychain::read(app)) }
+fn remember_key(key: Option<String>) {
+    if let Ok(mut cache) = KEY_CACHE.lock() { *cache = Some(key); }
+}
+#[cfg(test)]
+fn forget_key() {
+    if let Ok(mut cache) = KEY_CACHE.lock() { *cache = None; }
 }
 
 /* ------------------------------------------------------------------ *
@@ -463,8 +614,10 @@ pub fn status(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     let base_url = stored_string(&entry, "baseUrl");
     let model = stored_string(&entry, "model");
     let (max_tokens, temperature) = stored_params(&entry);
-    // Keychain presence is local-only; an empty key is valid for local endpoints.
-    let key_present = keychain::read().map(|value| value.is_some()).unwrap_or(false);
+    // Presence only: macOS release builds read keychain attributes without
+    // decrypting the secret, and dev builds check the local file. An empty key
+    // is valid for local endpoints, so a missing key never fails status here.
+    let key_present = keychain::exists(app).unwrap_or(false);
     let configured = base_url.is_some() && (model.is_some() || key_present);
     let verified = entry.get("verified").and_then(Value::as_bool).unwrap_or(false);
     let note = entry.get("note").and_then(Value::as_str).map(str::to_owned);
@@ -494,7 +647,7 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
     let store = conch_store(&app)?;
     let previous = conch_entry(&store);
     let stored_base = stored_string(&previous, "baseUrl");
-    let previous_key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?;
+    let previous_key = cached_key(&app).map_err(|message| fail("keychain-unavailable", message))?;
     let key = resolve_key_on_save(api_key.trim(), stored_base.as_deref(), &base, previous_key.as_deref())?;
     validate_key(&key)?;
     let (max_tokens, temperature) = (sanitize_max_tokens(max_tokens), sanitize_temperature(temperature));
@@ -506,12 +659,16 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
     } else { validate_model(candidate_model)? };
     let test_messages = vec![json!({ "role": "user", "content": "只回一个字：在" })];
     let _ = post_chat(&base, &key, &resolved_model, test_messages, 16, None, TEST_TIMEOUT)?;
-    // Success: replace keychain and store together; restore the old key if saving fails.
-    let key_result = if key.is_empty() { keychain::erase() } else { keychain::store(&key) };
+    // Success: replace credential and store together; restore the old key if saving fails.
+    let key_result = if key.is_empty() { keychain::erase(&app) } else { keychain::store(&app, &key) };
     key_result.map_err(|message| fail("keychain-unavailable", message))?;
+    remember_key((!key.is_empty()).then(|| key.clone()));
     if let Err(error) = write_conch_store(&store, Some(&base), Some(&resolved_model), true, Some("已通过真实请求验证"), max_tokens, temperature) {
         let (previous_max, previous_temp) = stored_params(&previous);
-        match previous_key { Some(old) => { let _ = keychain::store(&old); }, None => { let _ = keychain::erase(); } }
+        match previous_key {
+            Some(old) => { let _ = keychain::store(&app, &old); remember_key(Some(old)); }
+            None => { let _ = keychain::erase(&app); remember_key(None); }
+        }
         let _ = write_conch_store(&store, stored_string(&previous, "baseUrl").as_deref(), stored_string(&previous, "model").as_deref(),
             previous.get("verified").and_then(Value::as_bool).unwrap_or(false), previous.get("note").and_then(Value::as_str), previous_max, previous_temp);
         return Err(fail("store-unavailable", format!("已验证，但没能保存设置：{error}")));
@@ -522,7 +679,8 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
 
 pub fn remove_config(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     let store = conch_store(app).map_err(|e| e.message)?;
-    keychain::erase()?;
+    keychain::erase(app)?;
+    remember_key(None);
     write_conch_store(&store, None, None, false, None, MAX_OUTPUT_TOKENS, None)?;
     next_generation();
     status(app)
@@ -538,7 +696,7 @@ pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<C
     let entry = conch_entry(&store);
     let base = stored_string(&entry, "baseUrl").ok_or_else(|| fail("no-key", "还没有设置 Base URL，先去设置里连上吧。"))?;
     let base = normalize_base_url(&base)?;
-    let key = keychain::read().map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
+    let key = cached_key(&app).map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
     validate_key(&key)?;
     let (max_tokens, temperature) = stored_params(&entry);
     let model = match stored_string(&entry, "model") {
@@ -654,5 +812,20 @@ mod tests {
         // The slot must be free again right after the request path drops its guard.
         let guard = acquire_busy("busy").expect("release must free the slot");
         drop(guard);
+    }
+    #[test]
+    fn caches_key_reads_within_process() {
+        forget_key();
+        let mut loads = 0;
+        let first = cached_key_with(|| { loads += 1; Ok(Some("sk-first".into())) }).unwrap();
+        let second = cached_key_with(|| { loads += 1; Ok(Some("sk-second".into())) }).unwrap();
+        assert_eq!(first.as_deref(), Some("sk-first"));
+        assert_eq!(second.as_deref(), Some("sk-first"));
+        assert_eq!(loads, 1);
+        forget_key();
+        let third = cached_key_with(|| { loads += 1; Ok(None) }).unwrap();
+        assert_eq!(third, None);
+        assert_eq!(loads, 2);
+        forget_key();
     }
 }
