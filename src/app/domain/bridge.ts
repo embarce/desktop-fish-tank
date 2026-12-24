@@ -215,10 +215,11 @@ export async function getWeather(city: string | null): Promise<Environment> {
   return { weather: city ? 'rain' : null, hint: city ? `${city} · 22°C` : null, updatedAt: '' };
 }
 
-/** Keep the native long-press drag monitor in sync with the pointer's hover target. */
+/** Keep the native instant-drag monitor in sync with the pointer's hover target. */
 export async function armTankDrag(allowed: boolean): Promise<void> {
   if (isTauri()) await invoke('arm_tank_drag', { allowed });
 }
+/** Non-macOS drag fallback; macOS starts the drag synchronously in the native monitor. */
 export async function beginTankDrag(): Promise<void> {
   if (isTauri()) await invoke('begin_tank_drag');
 }

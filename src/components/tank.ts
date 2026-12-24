@@ -284,7 +284,22 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   window.addEventListener('focus', refreshDrawer);
   const setShelf = (next: ShelvedFile[]) => { shelf = next; selected = new Set(shelf.filter(file => !file.needsPermission).map(file => file.id)); refreshShelf(); };
-  let cancelPress: () => void = () => {};
+  // Instant drag: keep the native macOS monitor's drag-friendly flag in sync
+  // with the pointer's hover target. On the real LeftMouseDown the native side
+  // starts AppKit's window drag synchronously — zero hold time, no IPC delay.
+  let dragArmed: boolean | null = null;
+  const syncDragArm = (allowed: boolean): void => {
+    if (dragArmed === allowed) return;
+    dragArmed = allowed;
+    void bridge.armTankDrag(allowed).catch(() => {});
+  };
+  const dragAllowed = (target: EventTarget | null): boolean => {
+    const node = target as Element | null;
+    return !!node && mode === 'float' && !isClient
+      && !node.closest('button, .shelf-drawer, .tank-menu, .weather-tag, .state-plate, .tank-tip, .aquarium-caption')
+      && !!node.closest('.aquarium, .tank-top, .tank-rail');
+  };
+  const cancelPress = (): void => { syncDragArm(false); };
   const setMode = (next: Mode) => {
     cancelPress();
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
@@ -443,9 +458,12 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     const hit = document.elementFromPoint(x, y);
     setHovered(hit?.closest(HOVERABLE) ?? null);
   };
-  window.addEventListener('pointermove', event => syncHover(event.clientX, event.clientY), { passive: true });
-  document.documentElement.addEventListener('pointerleave', () => setHovered(null));
-  window.addEventListener('blur', () => setHovered(null));
+  window.addEventListener('pointermove', event => {
+    syncHover(event.clientX, event.clientY);
+    syncDragArm(dragAllowed(document.elementFromPoint(event.clientX, event.clientY)));
+  }, { passive: true });
+  document.documentElement.addEventListener('pointerleave', () => { setHovered(null); syncDragArm(false); });
+  window.addEventListener('blur', () => { setHovered(null); syncDragArm(false); });
 
   // ---- Right-click menu: every tank action is reachable in one place ----
   type MenuEntry = { label: string; hint?: string; checked?: boolean; disabled?: boolean; action: () => void };
@@ -492,48 +510,14 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   document.addEventListener('pointerdown', event => {
     if (contextMenu.classList.contains('open') && !contextMenu.contains(event.target as Node)) closeMenu();
   });
-  // Long-press drag: the native macOS monitor owns the real timing and starts
-  // AppKit's window drag on the first movement after a long press, using the
-  // genuine mouseDown event. The frontend only tells it which press areas are
-  // drag-friendly, and keeps a late fallback timer in case native events are lost.
-  const HOLD_MS = 420;
-  const MOVE_TOLERANCE = 6;
-  let pressTimer: number | null = null;
-  let pressOrigin: { x: number; y: number } | null = null;
-  cancelPress = (): void => {
-    if (pressTimer !== null) window.clearTimeout(pressTimer);
-    pressTimer = null;
-    pressOrigin = null;
-    void bridge.armTankDrag(false).catch(() => {});
-  };
-  const dragAllowed = (target: EventTarget | null): boolean => {
-    const node = target as Element | null;
-    return !!node && mode === 'float' && !isClient
-      && !node.closest('button, .shelf-drawer, .tank-menu, .weather-tag, .state-plate, .tank-tip, .aquarium-caption')
-      && !!node.closest('.aquarium, .tank-top, .tank-rail');
-  };
+  // Instant drag: `syncDragArm` already reflected the hover target before the
+  // press, so the native monitor starts dragging on LeftMouseDown itself. The
+  // fallback command only matters on non-macOS platforms.
   root.addEventListener('pointerdown', event => {
-    cancelPress();
-    if (event.button !== 0) return;
-    const allowed = dragAllowed(event.target);
-    void bridge.armTankDrag(allowed).catch(() => {});
-    if (!allowed) return;
-    pressOrigin = { x: event.clientX, y: event.clientY };
-    pressTimer = window.setTimeout(() => {
-      pressTimer = null;
-      if (!pressOrigin) return;
-      void bridge.beginTankDrag().catch(e => bridge.reportUiIssue('settings', e));
-    }, HOLD_MS);
+    const allowed = event.button === 0 && dragAllowed(event.target);
+    syncDragArm(allowed);
+    if (allowed) void bridge.beginTankDrag().catch(e => bridge.reportUiIssue('settings', e));
   });
-  root.addEventListener('pointermove', event => {
-    if (pressTimer !== null && pressOrigin) {
-      const dx = event.clientX - pressOrigin.x, dy = event.clientY - pressOrigin.y;
-      if (dx * dx + dy * dy > MOVE_TOLERANCE * MOVE_TOLERANCE) cancelPress();
-    }
-  }, { passive: true });
-  window.addEventListener('pointerup', cancelPress, { passive: true });
-  window.addEventListener('pointercancel', cancelPress, { passive: true });
-  window.addEventListener('blur', cancelPress);
   const keyHandle = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLInputElement) return;
     if (event.key === 'Escape' && contextMenu.classList.contains('open')) { closeMenu(); return; }

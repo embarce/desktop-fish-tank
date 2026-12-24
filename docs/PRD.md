@@ -18,6 +18,7 @@
 | v0.3.4 | 2026-12-24 | 长按拖动彻底重构 | tag `v0.3.4` | 长按判定与 `performWindowDragWithEvent:` 启动改在 macOS 原生事件流内完成，消除前端 IPC 往返与暂存 mouseDown 被清空的竞态；官方 `start_dragging()` 作为兜底 |
 | v0.3.5 | 2026-12-24 | 悬停说明与菜单高亮修复 | tag `v0.3.5` | 功能栏每个按钮 hover 显示简要说明（自动钳制在窗口内）；右键菜单高亮改由实时指针坐标驱动，修复 `:hover` 样式卡在单项、移到其他项不更新的问题 |
 | v0.3.6 | 2026-12-24 | 工具栏开关按钮位置尺寸统一 | tag `v0.3.6` | 展开/收起按钮移出工具栏独立定位，收起时只隐藏工具栏本体，按钮的位置与大小在三种尺寸模式下保持完全一致 |
+| v0.3.7 | 2026-12-24 | 按下即拖，取消长按等待 | tag `v0.3.7` | 原生在真实 `LeftMouseDown` 同步启动 `performWindowDragWithEvent:`，前端按指针悬停实时同步可拖区域，移除 260ms 长按与 420ms 兜底定时器；按钮/菜单/抽屉点击不受影响 |
 
 ---
 
@@ -181,7 +182,7 @@
 
 ---
 
-## 10. v0.3.6 · 工具栏开关按钮位置尺寸统一（当前版本）
+## 10. v0.3.6 · 工具栏开关按钮位置尺寸统一
 
 ### 10.1 需求与实现
 
@@ -199,7 +200,26 @@
 
 ---
 
-## 11. 后续版本模板（复制后填写）
+## 11. v0.3.7 · 按下即拖，取消长按等待（当前版本）
+
+### 11.1 需求与实现
+
+| # | 需求 | 实现方案 | 主要改动文件 |
+| --- | --- | --- | --- |
+| 1 | 长按 0.3s 才能拖动，希望按下就能立马拖动 | 去掉原生侧 260ms 长按判定与前端 420ms 兜底定时器。前端在 `pointermove` 中用 `document.elementFromPoint()` 实时计算「当前位置是否可拖」，仅在状态变化时通过 `armTankDrag` 同步给原生；macOS 本地事件监视器只监听 `LeftMouseDown`，在真实鼠标按下时同步调用 `performWindowDragWithEvent:`，与 tao 的 `sendEvent:` 模式一致，返回事件原样放行，因此点击、按钮、状态条与右键菜单不受影响。打开潮汐匣、打开右键菜单、指针离开窗口或失焦时立即解除可拖状态 | `src-tauri/src/window.rs`、`src-tauri/src/lib.rs`、`src/components/tank.ts`、`src/app/domain/bridge.ts` |
+| 2 | 非 macOS 兼容与清理 | `begin_tank_drag` 在 macOS 上改为无操作（避免异步 IPC 到达时 `currentEvent` 已失效而误触发 `start_dragging()`），仅在其他平台作为即时拖动入口；移除不再使用的 `PRESS`、`HOLD`、`MOVE_TOLERANCE` 与 `native_dragging` | `src-tauri/src/lib.rs`、`src-tauri/src/window.rs` |
+| 3 | 版本同步与回归 | 四处版本号升至 `v0.3.7` 并打 tag | `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src/components/settings.ts`、`docs/PRD.md` |
+
+### 11.2 验收标准
+
+- 鼠标移到鱼缸画布或底部工具栏空白处，按下后**立即移动**即可拖动窗口，无需等待。
+- 按钮、状态条、天气标签、潮汐匣、右键菜单上按下不会触发窗口拖动，点击与悬停说明照常工作。
+- 实机后台日志出现 `[tank-drag] immediate native window drag`，不再出现 `long press confirmed`。
+- `npm run check`、`cargo check`、`npx playwright test` 全通过。
+
+---
+
+## 12. 后续版本模板（复制后填写）
 
 ```markdown
 ## vX.Y.Z · 一句话主题（YYYY-MM-DD）
@@ -232,7 +252,7 @@ git log --oneline -10   # 查看提交历史
 
 ### 12.2 回到某个版本（回退）
 
-一键回退：双击工作区根目录的 **`回退版本.command`**，从列表选择 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1` / `v0.3.2` / `v0.3.3` / `v0.3.4` / `v0.3.5` / `v0.3.6`；或双击 `回退到v0.1.0.command` 直达基线版。脚本会基于所选 tag 新建 `rollback-<版本>` 分支，不会覆盖 `master` 和现有标签。
+一键回退：双击工作区根目录的 **`回退版本.command`**，从列表选择 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1` / `v0.3.2` / `v0.3.3` / `v0.3.4` / `v0.3.5` / `v0.3.6` / `v0.3.7`；或双击 `回退到v0.1.0.command` 直达基线版。脚本会基于所选 tag 新建 `rollback-<版本>` 分支，不会覆盖 `master` 和现有标签。
 
 手动回退到任意版本（以 v0.2.0 为例）：
 
@@ -248,7 +268,7 @@ git checkout v0.2.0
 git checkout -b feature/from-v0.2.0 v0.2.0
 ```
 
-这样会在 `v0.2.0` 的基础上新建 `feature/from-v0.2.0` 分支，不影响 `master` 和 `v0.3.6`。以后想基于任意版本做实验，把 `v0.2.0` 换成对应 tag 即可（如 `v0.1.0`、`v0.3.6`）。
+这样会在 `v0.2.0` 的基础上新建 `feature/from-v0.2.0` 分支，不影响 `master` 和 `v0.3.7`。以后想基于任意版本做实验，把 `v0.2.0` 换成对应 tag 即可（如 `v0.1.0`、`v0.3.7`）。
 
 ### 12.4 发布新版本
 

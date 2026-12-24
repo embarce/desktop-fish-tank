@@ -9,11 +9,13 @@ use tauri_plugin_store::StoreExt;
 /// yanks a manually placed tank back to the default corner.
 static USER_POSITION: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static RECORD_MOVES: AtomicBool = AtomicBool::new(true);
-/// True while the tide-shelf drawer is open: suppresses the native long-press
+/// True while the tide-shelf drawer is open: suppresses the native instant
 /// drag monitor so clicks inside the drawer are never swallowed.
 pub static SHELF_OPEN: AtomicBool = AtomicBool::new(false);
-/// Updated by the web view as the pointer moves: true over the canvas, the
-/// toolbar's blank space, and other drag-friendly background areas.
+/// Kept in sync by the web view as the pointer moves: true over the canvas,
+/// the toolbar's blank space, and other drag-friendly background areas.
+/// Read synchronously on the real `LeftMouseDown`, so dragging starts with
+/// zero delay and no IPC round-trip on press.
 pub static DRAG_ARMED: AtomicBool = AtomicBool::new(true);
 
 /// The drawer uses the full 640×560 layout so its text stays legible.
@@ -43,18 +45,9 @@ mod native_tank {
     use objc2_app_kit::{NSColor, NSEvent, NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowLevel, NSStatusWindowLevel};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
     pub const TANK_LEVEL: NSWindowLevel = NSStatusWindowLevel + 1;
-    /// A real `LeftMouseDown` NSEvent retained while the button is held. The
-    /// monitor never swallows or replays events; it only decides when to start
-    /// AppKit's native window drag from inside the live event stream.
-    struct Press { down: usize, at: Instant, x: f64, y: f64 }
-    static PRESS: Mutex<Option<Press>> = Mutex::new(None);
+    /// Guards against re-entering AppKit's drag loop from the local monitor.
     static DRAGGING: AtomicBool = AtomicBool::new(false);
-    /// Hold this long before a mouse movement starts a window drag.
-    const HOLD: Duration = Duration::from_millis(260);
-    const MOVE_TOLERANCE: f64 = 6.0;
 
     pub fn set_shelf_level(ptr: *mut c_void) {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
@@ -81,96 +74,44 @@ mod native_tank {
         install_drag_monitor(window);
     }
 
-    unsafe fn retain_event(event: *mut NSEvent) { let _: () = msg_send![&*event, retain]; }
-    unsafe fn release_event(event: *mut NSEvent) { let _: () = msg_send![&*event, release]; }
-    fn clear_press() {
-        let prev = PRESS.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(press) = prev { unsafe { release_event(press.down as *mut NSEvent); } }
-    }
-
-    /// Passively observe real mouse events on the tank window and start AppKit's
-    /// `performWindowDragWithEvent:` on the first movement after a long press.
-    /// Doing it here (inside `NSApplication.sendEvent:`, before the webview sees
-    /// the event, with the genuine mouseDown still held) avoids the IPC round-trip
-    /// race that broke the earlier frontend-timer approach. The monitor returns
-    /// every event untouched so clicks, buttons and hover keep working normally.
+    /// Start AppKit's native window drag immediately on `LeftMouseDown`, inside
+    /// the live macOS event stream, whenever the pointer is over a drag-friendly
+    /// area. Same pattern as tao's `sendEvent:` for movable window backgrounds:
+    /// `performWindowDragWithEvent:` runs a nested loop until mouse-up, and the
+    /// monitor returns the event untouched so clicks and hover keep working.
+    /// No hold timer, no retained event, no IPC round-trip on press.
     unsafe fn install_drag_monitor(window: &NSWindow) {
         use crate::window::{DRAG_ARMED, SHELF_OPEN};
         use block2::RcBlock;
         use objc2::rc::Retained;
         use objc2_app_kit::{NSEventMask, NSEventType};
-        use objc2_foundation::NSPoint;
         use std::ptr::NonNull;
 
         let target_number = window.windowNumber();
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             let event = event.as_ref();
             let ptr = NonNull::from(event).as_ptr();
-            let kind = event.r#type();
-            if kind != NSEventType::LeftMouseDown && kind != NSEventType::LeftMouseUp && kind != NSEventType::LeftMouseDragged { return ptr; }
+            if event.r#type() != NSEventType::LeftMouseDown { return ptr; }
             let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
             let Some(win) = win else { return ptr; };
             if win.windowNumber() != target_number { return ptr; }
-            match kind {
-                NSEventType::LeftMouseDown => {
-                    clear_press();
-                    if !SHELF_OPEN.load(Ordering::SeqCst) {
-                        retain_event(ptr);
-                        let loc: NSPoint = msg_send![&*event, locationInWindow];
-                        *PRESS.lock().unwrap_or_else(|p| p.into_inner()) = Some(Press {
-                            down: ptr as usize, at: Instant::now(), x: loc.x as f64, y: loc.y as f64,
-                        });
-                        eprintln!("[tank-drag] mouseDown tracked");
-                    }
-                }
-                NSEventType::LeftMouseDragged => {
-                    // Take the press under the lock, release the lock BEFORE calling AppKit:
-                    // performWindowDragWithEvent: runs a nested event loop that can re-enter this monitor.
-                    let press = {
-                        let mut guard = PRESS.lock().unwrap_or_else(|p| p.into_inner());
-                        let Some(press) = guard.as_ref() else { return ptr; };
-                        if !DRAG_ARMED.load(Ordering::SeqCst) || SHELF_OPEN.load(Ordering::SeqCst) {
-                            guard.take()
-                        } else {
-                            let loc: NSPoint = msg_send![&*event, locationInWindow];
-                            let dx = loc.x as f64 - press.x;
-                            let dy = loc.y as f64 - press.y;
-                            let moved_far = dx * dx + dy * dy > MOVE_TOLERANCE * MOVE_TOLERANCE;
-                            let held = press.at.elapsed() >= HOLD;
-                            if held || moved_far { guard.take() } else { return ptr; }
-                        }
-                    };
-                    if let Some(press) = press {
-                        let down = press.down as *mut NSEvent;
-                        if press.at.elapsed() >= HOLD
-                            && DRAG_ARMED.load(Ordering::SeqCst)
-                            && !SHELF_OPEN.load(Ordering::SeqCst)
-                            && !DRAGGING.swap(true, Ordering::SeqCst)
-                        {
-                            eprintln!("[tank-drag] long press confirmed, starting native window drag");
-                            win.performWindowDragWithEvent(&*down);
-                            DRAGGING.store(false, Ordering::SeqCst);
-                        }
-                        release_event(down);
-                    }
-                }
-                NSEventType::LeftMouseUp => clear_press(),
-                _ => {}
+            if DRAG_ARMED.load(Ordering::SeqCst)
+                && !SHELF_OPEN.load(Ordering::SeqCst)
+                && !DRAGGING.swap(true, Ordering::SeqCst)
+            {
+                eprintln!("[tank-drag] immediate native window drag");
+                win.performWindowDragWithEvent(&*event);
+                DRAGGING.store(false, Ordering::SeqCst);
             }
             ptr
         });
-        let mask = NSEventMask::from_bits_retain(
-            (1 << NSEventType::LeftMouseDown.0) | (1 << NSEventType::LeftMouseUp.0) | (1 << NSEventType::LeftMouseDragged.0)
-        );
+        let mask = NSEventMask::from_bits_retain(1 << NSEventType::LeftMouseDown.0);
         let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
         std::mem::forget(monitor);
     }
 
-    pub fn dragging() -> bool { DRAGGING.load(Ordering::SeqCst) }
 }
 
-#[cfg(target_os = "macos")]
-pub fn native_dragging() -> bool { native_tank::dragging() }
 #[cfg(target_os = "macos")]
 pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::is_above_dock(ptr) }
 #[cfg(target_os = "macos")]

@@ -258,14 +258,19 @@ fn arm_tank_drag(allowed: bool) {
     window::DRAG_ARMED.store(allowed, Ordering::SeqCst);
 }
 
-/// Fallback native window drag if the macOS event monitor did not start one on
-/// the first movement after a long press; on other platforms this is the primary path.
+/// Start a window drag on non-macOS platforms. On macOS the local monitor in
+/// `window.rs` starts AppKit's drag synchronously on the real `LeftMouseDown`,
+/// so the asynchronous IPC fallback is intentionally a no-op there (calling
+/// `start_dragging()` after mouse-down has already been handled is unreliable).
 #[tauri::command]
 fn begin_tank_drag(app: AppHandle) -> Result<(), String> {
-    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     #[cfg(target_os = "macos")]
-    if window::native_dragging() { return Ok(()); }
-    tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
+    { let _ = app; return Ok(()); }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
+        tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
+    }
 }
 
 /// Resize the tank window to a scale of its full 640×560 layout and re-park it in
