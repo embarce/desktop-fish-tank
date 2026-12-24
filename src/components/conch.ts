@@ -375,29 +375,45 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     void send();
   });
 
+  // Status is re-read from the native side every time the window is summoned:
+  // a missed push event must never leave the conch stuck on a stale state.
+  const refreshStatus = async (): Promise<void> => {
+    const next = await bridge.getConchStatus().catch((error) => {
+      trace(`status read failed: ${String(error)}`);
+      return mockStatusFallback();
+    });
+    setStatus(next);
+    trace(`status refreshed state=${next.state} configured=${next.configured}`);
+  };
+  // A failing listener registration must not abort the mount (that left the
+  // window stuck on its initial unconfigured state with no guide and no send).
+  const subscribe = async (register: Promise<() => void | Promise<void>>): Promise<void> => {
+    try { stops.push(await register); }
+    catch (error) { trace(`listener registration failed: ${String(error)}`); }
+  };
   const stops: (() => void | Promise<void>)[] = [];
-  stops.push(
-    await bridge.onConchFocus(focusInput),
-    await bridge.onConchClosed(() => {
-      token++;
-      history = []; lastQuestion = ''; busy = false; pendingBubble = null;
-      pendingImages = []; draftImages = []; renderDrafts();
-      clearError(); rows.replaceChildren();
-      empty.hidden = false; newBtn.hidden = true;
-      setBusy(false); statusLine.textContent = '';
-    }),
-    await bridge.onConchStatusChanged(setStatus),
-    await bridge.onSettingsChanged(next => { settings = { ...settings, ...next }; if (!busy) setBusy(false); }),
-  );
+  // Showing the window also fires visibilitychange — an extra catch-all refresh
+  // for the first open, where the focus event may race the webview's own load.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') { trace('window became visible, refreshing status'); void refreshStatus(); }
+  });
+  await subscribe(bridge.onConchFocus(() => { trace('window summoned, refreshing status'); void refreshStatus().then(focusInput); }));
+  await subscribe(bridge.onConchClosed(() => {
+    token++;
+    history = []; lastQuestion = ''; busy = false; pendingBubble = null;
+    pendingImages = []; draftImages = []; renderDrafts();
+    clearError(); rows.replaceChildren();
+    setBusy(false); statusLine.textContent = '';
+    void refreshStatus();
+  }));
+  await subscribe(bridge.onConchStatusChanged(setStatus));
+  await subscribe(bridge.onSettingsChanged(next => { settings = { ...settings, ...next }; if (!busy) setBusy(false); }));
   window.addEventListener('beforeunload', () => {
     token++; window.clearTimeout(noticeTimer);
     for (const stop of stops) void stop();
   }, { once: true });
 
-  setStatus(await bridge.getConchStatus().catch((error) => {
-    trace(`status read failed: ${String(error)}`);
-    return mockStatusFallback();
-  }));
+  await refreshStatus();
   trace(`mounted state=${conchStatus.state} configured=${conchStatus.configured}`);
   focusInput();
   return { focusInput, close };
