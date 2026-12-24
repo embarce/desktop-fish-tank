@@ -40,9 +40,13 @@ pub fn clamp_scale(scale: f64) -> f64 {
 #[cfg(target_os = "macos")]
 mod native_tank {
     use objc2::msg_send;
-    use objc2_app_kit::{NSColor, NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowLevel, NSStatusWindowLevel};
+    use objc2_app_kit::{NSColor, NSEvent, NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowLevel, NSStatusWindowLevel};
     use std::ffi::c_void;
+    use std::sync::Mutex;
     pub const TANK_LEVEL: NSWindowLevel = NSStatusWindowLevel + 1;
+    /// Retained real `LeftMouseDown` NSEvent (raw pointer as usize), recorded
+    /// passively by the local monitor and consumed by `begin_drag`.
+    static DOWN_EVENT: Mutex<Option<usize>> = Mutex::new(None);
 
     pub fn set_shelf_level(ptr: *mut c_void) {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
@@ -68,100 +72,77 @@ mod native_tank {
         window.orderFrontRegardless();
         install_drag_monitor(window);
     }
-    /// Turn a long press (~320ms) anywhere on the drag-friendly tank surface
-    /// into a genuine native window drag. The mouseDown is held briefly: a short
-    /// click is replayed to AppKit before mouseUp so taps and buttons behave
-    /// normally, while a long press followed by movement hands the *real*
-    /// mouseDown to `performWindowDragWithEvent` (synthesized events from async
-    /// IPC previously produced "Window move completed without beginning").
+
+    /// Passively record the real `LeftMouseDown` NSEvent for the tank window.
+    /// The monitor NEVER swallows or replays events, so normal clicks, buttons,
+    /// and AppKit's own drag tracking always receive the untouched event stream.
+    /// When the frontend detects a long press it calls `begin_drag`, which hands
+    /// this retained mouseDown to `performWindowDragWithEvent:`.
     unsafe fn install_drag_monitor(window: &NSWindow) {
-        use crate::window::{DRAG_ARMED, SHELF_OPEN};
+        use crate::window::SHELF_OPEN;
         use block2::RcBlock;
         use objc2::rc::Retained;
-        use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventType};
-        use std::cell::RefCell;
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
         use std::ptr::NonNull;
-        use std::rc::Rc;
         use std::sync::atomic::Ordering;
-        use std::time::Instant;
 
-        const HOLD_MS: u128 = 320;
-        struct Hold { down: Option<*mut NSEvent>, at: Instant, replaying: bool }
-        let hold = Rc::new(RefCell::new(Hold { down: None, at: Instant::now(), replaying: false }));
-        let target_number = window.windowNumber();
-
-        unsafe fn redeliver(event: *mut NSEvent) {
-            let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
-            let _: () = msg_send![&*app, sendEvent: &*event];
-        }
         unsafe fn retain_event(event: *mut NSEvent) { let _: () = msg_send![&*event, retain]; }
         unsafe fn release_event(event: *mut NSEvent) { let _: () = msg_send![&*event, release]; }
+        fn clear_down() {
+            let prev = DOWN_EVENT.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(ptr) = prev { unsafe { release_event(ptr as *mut NSEvent); } }
+        }
 
-        let down_hold = Rc::clone(&hold);
-        let down_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
-            let event = event.as_ref();
-            let ptr = NonNull::from(event).as_ptr();
-            if SHELF_OPEN.load(Ordering::SeqCst) || !DRAG_ARMED.load(Ordering::SeqCst) { return ptr; }
-            if event.r#type() != NSEventType::LeftMouseDown { return ptr; }
-            // A replayed mouseDown must reach the webview unchanged, otherwise
-            // short clicks would lose their down event and never fire.
-            if down_hold.borrow().replaying { return ptr; }
-            let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
-            let Some(win) = win else { return ptr; };
-            if win.windowNumber() != target_number { return ptr; }
-            retain_event(ptr);
-            {
-                // Drop the borrow before returning to AppKit; nested monitors
-                // can re-enter while we hold the event.
-                let mut state = down_hold.borrow_mut();
-                if let Some(prev) = state.down.take() { release_event(prev); }
-                state.down = Some(ptr);
-                state.at = Instant::now();
-            }
-            // Hold it until mouseUp / mouseDragged reveals tap vs long press.
-            std::ptr::null_mut()
-        });
-        let down_mask = NSEventMask::from_bits_retain(1 << NSEventType::LeftMouseDown.0);
-        let down_monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(down_mask, &down_block);
-        std::mem::forget(down_monitor);
-
-        let follow_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        let target_number = window.windowNumber();
+        let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             let event = event.as_ref();
             let ptr = NonNull::from(event).as_ptr();
             let kind = event.r#type();
-            if kind != NSEventType::LeftMouseUp && kind != NSEventType::LeftMouseDragged { return ptr; }
+            if kind != NSEventType::LeftMouseDown && kind != NSEventType::LeftMouseUp && kind != NSEventType::LeftMouseDragged { return ptr; }
             let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
             let Some(win) = win else { return ptr; };
             if win.windowNumber() != target_number { return ptr; }
-            // Copy the held state out and release the RefCell borrow before any
-            // AppKit call: `sendEvent:` / `performWindowDragWithEvent` can
-            // synchronously re-enter our local monitors (RefCell already borrowed).
-            let (down, held) = {
-                let mut state = hold.borrow_mut();
-                match state.down.take() {
-                    Some(down) => (Some(down), state.at.elapsed().as_millis() >= HOLD_MS),
-                    None => (None, false),
+            match kind {
+                NSEventType::LeftMouseDown => {
+                    clear_down();
+                    if !SHELF_OPEN.load(Ordering::SeqCst) {
+                        retain_event(ptr);
+                        *DOWN_EVENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(ptr as usize);
+                    }
                 }
-            };
-            let Some(down) = down else { return ptr; };
-            if kind == NSEventType::LeftMouseDragged && held {
-                hold.borrow_mut().replaying = true;
-                win.performWindowDragWithEvent(&*down);
-                hold.borrow_mut().replaying = false;
-                release_event(down);
-                return std::ptr::null_mut();
+                NSEventType::LeftMouseUp | NSEventType::LeftMouseDragged => clear_down(),
+                _ => {}
             }
-            // Short tap (or a long press released without moving): replay the
-            // held mouseDown before this event so the webview sees a normal click.
-            hold.borrow_mut().replaying = true;
-            redeliver(down);
-            hold.borrow_mut().replaying = false;
-            release_event(down);
             ptr
         });
-        let follow_mask = NSEventMask::from_bits_retain((1 << NSEventType::LeftMouseUp.0) | (1 << NSEventType::LeftMouseDragged.0));
-        let follow_monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(follow_mask, &follow_block);
-        std::mem::forget(follow_monitor);
+        let mask = NSEventMask::from_bits_retain(
+            (1 << NSEventType::LeftMouseDown.0) | (1 << NSEventType::LeftMouseUp.0) | (1 << NSEventType::LeftMouseDragged.0)
+        );
+        let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
+        std::mem::forget(monitor);
+    }
+
+    /// Take the retained mouseDown event (caller releases it after use).
+    unsafe fn take_drag_event() -> Option<*mut NSEvent> {
+        DOWN_EVENT.lock().unwrap_or_else(|p| p.into_inner()).take().map(|p| p as *mut NSEvent)
+    }
+
+    /// Start a native window drag from the retained real mouseDown (or the
+    /// current mouseDown event if available). Runs on Tauri's main thread.
+    pub unsafe fn begin_drag(ptr: *mut c_void) {
+        use objc2::rc::Retained;
+        use objc2_app_kit::{NSApplication, NSEventType};
+
+        let window = &*ptr.cast::<NSWindow>();
+        let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
+        if let Some(down) = take_drag_event() {
+            window.performWindowDragWithEvent(&*down);
+            let _: () = msg_send![&*down, release];
+        } else if let Some(event) = app.currentEvent() {
+            if event.r#type() == NSEventType::LeftMouseDown {
+                window.performWindowDragWithEvent(&event);
+            }
+        }
     }
 }
 
@@ -169,6 +150,8 @@ mod native_tank {
 pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::is_above_dock(ptr) }
 #[cfg(target_os = "macos")]
 pub unsafe fn native_surface_front(ptr: *mut std::ffi::c_void) { native_tank::raise_above_dock(ptr); }
+#[cfg(target_os = "macos")]
+pub unsafe fn native_begin_drag(ptr: *mut std::ffi::c_void) { native_tank::begin_drag(ptr); }
 /// Size the window to a scale of its full 640×560 layout, respecting the user's position.
 pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<(), Box<dyn std::error::Error>> {
     let Some(monitor) = tank.primary_monitor()? else { return Ok(()); };

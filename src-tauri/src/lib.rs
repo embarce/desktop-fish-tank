@@ -258,14 +258,16 @@ fn arm_tank_drag(allowed: bool) {
     window::DRAG_ARMED.store(allowed, Ordering::SeqCst);
 }
 
-/// Fallback drag trigger for non-macOS platforms. On macOS the local monitor
-/// owns long-press dragging with the real NSEvent.
+/// Start a native window drag after the frontend detects a long press. On
+/// macOS this uses the real `LeftMouseDown` recorded by the passive monitor.
 #[tauri::command]
 fn begin_tank_drag(app: AppHandle) -> Result<(), String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     #[cfg(target_os = "macos")]
-    { let _ = tank; return Ok(()); }
-    #[cfg(not(target_os = "macos"))]
+    if let Ok(ptr) = tank.ns_window() {
+        unsafe { window::native_begin_drag(ptr as *mut std::ffi::c_void); }
+        return Ok(());
+    }
     tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
 }
 

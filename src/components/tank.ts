@@ -273,7 +273,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   window.addEventListener('focus', refreshDrawer);
   const setShelf = (next: ShelvedFile[]) => { shelf = next; selected = new Set(shelf.filter(file => !file.needsPermission).map(file => file.id)); refreshShelf(); };
+  let cancelPress: () => void = () => {};
   const setMode = (next: Mode) => {
+    cancelPress();
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
     if (!isClient) {
       syncScale(true);
@@ -423,25 +425,49 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   root.addEventListener('contextmenu', event => {
     event.preventDefault();
-    void bridge.armTankDrag(false).catch(() => {});
+    cancelPress();
     openMenu(event.clientX, event.clientY);
   });
   document.addEventListener('pointerdown', event => {
     if (contextMenu.classList.contains('open') && !contextMenu.contains(event.target as Node)) closeMenu();
   });
-  // Keep the native long-press drag monitor armed only over drag-friendly areas.
-  let armed: boolean | null = null;
-  const syncArm = (target: EventTarget | null): void => {
+  // Long-press drag: a 320ms hold on the tank / toolbar blank area asks the
+  // native side to start a real window drag using the recorded mouseDown event.
+  // Any movement before the threshold cancels it so taps keep working normally.
+  const HOLD_MS = 320;
+  const MOVE_TOLERANCE = 6;
+  let pressTimer: number | null = null;
+  let pressOrigin: { x: number; y: number } | null = null;
+  cancelPress = (): void => {
+    if (pressTimer !== null) window.clearTimeout(pressTimer);
+    pressTimer = null;
+    pressOrigin = null;
+  };
+  const dragAllowed = (target: EventTarget | null): boolean => {
     const node = target as Element | null;
-    const allowed = !!node && mode === 'float' && !isClient
+    return !!node && mode === 'float' && !isClient
       && !node.closest('button, .shelf-drawer, .tank-menu, .weather-tag, .state-plate, .tank-tip, .aquarium-caption')
       && !!node.closest('.aquarium, .tank-top, .tank-rail');
-    if (armed === allowed) return;
-    armed = allowed;
-    void bridge.armTankDrag(allowed).catch(() => {});
   };
-  root.addEventListener('pointermove', event => syncArm(event.target), { passive: true });
-  root.addEventListener('pointerover', event => syncArm(event.target), { passive: true });
+  root.addEventListener('pointerdown', event => {
+    cancelPress();
+    if (event.button !== 0 || !dragAllowed(event.target)) return;
+    pressOrigin = { x: event.clientX, y: event.clientY };
+    pressTimer = window.setTimeout(() => {
+      pressTimer = null;
+      if (!pressOrigin) return;
+      void bridge.beginTankDrag().catch(e => bridge.reportUiIssue('settings', e));
+    }, HOLD_MS);
+  });
+  root.addEventListener('pointermove', event => {
+    if (pressTimer !== null && pressOrigin) {
+      const dx = event.clientX - pressOrigin.x, dy = event.clientY - pressOrigin.y;
+      if (dx * dx + dy * dy > MOVE_TOLERANCE * MOVE_TOLERANCE) cancelPress();
+    }
+  }, { passive: true });
+  window.addEventListener('pointerup', cancelPress, { passive: true });
+  window.addEventListener('pointercancel', cancelPress, { passive: true });
+  window.addEventListener('blur', cancelPress);
   const keyHandle = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLInputElement) return;
     if (event.key === 'Escape' && contextMenu.classList.contains('open')) { closeMenu(); return; }
