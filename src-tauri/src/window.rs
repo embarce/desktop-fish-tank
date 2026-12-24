@@ -63,15 +63,6 @@ mod native_tank {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
         window.setLevel(objc2_app_kit::NSNormalWindowLevel);
     }
-    /// Match the conch window's level to the tank's ("always on top" follows the tank).
-    pub fn set_conch_level(ptr: *mut c_void, above_dock: bool) {
-        let window = unsafe { &*ptr.cast::<NSWindow>() };
-        if above_dock {
-            window.setLevel(TANK_LEVEL);
-        } else {
-            window.setLevel(objc2_app_kit::NSNormalWindowLevel);
-        }
-    }
     pub fn is_above_dock(ptr: *mut c_void) -> bool {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
         window.isVisible() && window.level() == TANK_LEVEL
@@ -154,8 +145,6 @@ pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::i
 pub unsafe fn native_surface_front(ptr: *mut std::ffi::c_void) { native_tank::raise_above_dock(ptr); }
 #[cfg(target_os = "macos")]
 pub unsafe fn native_begin_drag(ptr: *mut std::ffi::c_void) { native_tank::begin_drag(ptr); }
-#[cfg(target_os = "macos")]
-pub fn native_set_conch_level(ptr: *mut std::ffi::c_void, above_dock: bool) { native_tank::set_conch_level(ptr, above_dock); }
 
 /// Size the window to a scale of its full 640×560 layout, respecting the user's position.
 pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -274,20 +263,14 @@ pub fn place_conch(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Mirror the tank's top-most level onto the conch window. The raw `setLevel`
-/// must run on the main thread, so it is dispatched there even when callers
-/// come from async commands on the tokio runtime.
+/// Mirror the tank's always-on-top state onto the conch window. Deliberately
+/// keeps Tauri's floating level instead of the tank's dock-level: at
+/// NSStatusWindowLevel the conch window covered the macOS pinyin candidate
+/// window, blocking IME input.
 pub fn sync_conch_layer(app: &AppHandle, always_on_top: bool, above_dock: bool) {
-    let Some(conch) = app.get_webview_window("conch") else { return };
-    let _ = conch.set_always_on_top(always_on_top);
-    #[cfg(target_os = "macos")]
-    if let Ok(ptr) = conch.ns_window() {
-        // Carry the NSWindow address as a usize: raw pointers are not Send, and the
-        // window outlives the dispatch (it is only ever hidden, never destroyed).
-        let address = ptr as usize;
-        let _ = app.run_on_main_thread(move || {
-            native_set_conch_level(address as *mut std::ffi::c_void, above_dock);
-        });
+    let _ = above_dock;
+    if let Some(conch) = app.get_webview_window("conch") {
+        let _ = conch.set_always_on_top(always_on_top);
     }
 }
 

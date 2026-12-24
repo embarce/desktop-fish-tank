@@ -43,7 +43,10 @@ test('unconfigured conch opens only guidance and sends no request; 去设置 lan
   await expect(page.locator('.conch-guide')).toBeVisible();
   await expect(page.locator('.conch-guide')).toContainText('还没连上服务');
   await expect(page.locator('.conch-input')).toBeDisabled();
-  await expect(page.locator('.conch-send')).toBeDisabled();
+  // The send button stays clickable and explains itself instead of being silently disabled.
+  await expect(page.locator('.conch-send')).toBeEnabled();
+  await page.locator('.conch-send').click();
+  await expect(page.locator('.conch-status-line')).toContainText('先去设置连上服务');
   await expect(page.locator('.conch-dot')).toHaveAttribute('data-state', 'unconfigured');
   expect(requests, `unexpected external requests: ${requests.join(', ')}`).toEqual([]);
   await page.locator('.conch-guide-btn').click();

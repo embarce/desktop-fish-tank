@@ -46,7 +46,7 @@ const mockFiles: ShelvedFile[] = [
 ];
 
 export function isTauri(): boolean { return IN_TAURI; }
-export function reportUiIssue(stage: 'boot' | 'sample' | 'settings' | 'resource', error: unknown): void {
+export function reportUiIssue(stage: 'boot' | 'sample' | 'settings' | 'resource' | 'conch', error: unknown): void {
   const message = `${stage}: ${error instanceof Error ? error.message : String(error)}`;
   if (isTauri()) void invoke('web_diagnostics', { level: stage, message });
   else console.error(message);

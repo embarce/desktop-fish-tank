@@ -87,7 +87,10 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   let draftImages: string[] = [];
   let noticeTimer = 0;
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const canSend = () => conchStatus.configured && !busy && (input.value.trim().length > 0 || draftImages.length > 0);
+  /** Dev-terminal diagnostics via web_diagnostics: states and counts only, no message text. */
+  const trace = (message: string): void => {
+    if (bridge.isTauri()) bridge.reportUiIssue('conch', new Error(message)); else console.info(`[conch] ${message}`);
+  };
   const renderDrafts = (): void => {
     drafts.replaceChildren();
     drafts.hidden = draftImages.length === 0;
@@ -96,7 +99,7 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
       remove.addEventListener('click', () => {
         draftImages.splice(index, 1);
         renderDrafts();
-        sendBtn.disabled = !canSend();
+        sendBtn.disabled = busy;
       });
       drafts.append(el('span', { class: 'conch-draft' }, [el('img', { src, alt: `待发送图片 ${index + 1}` }), remove]));
     });
@@ -130,7 +133,7 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
       catch { failed++; }
     }
     renderDrafts();
-    sendBtn.disabled = !canSend();
+    sendBtn.disabled = busy;
     if (failed) setNotice('这张图片没能加入，请换一张小于 12 MB 的 PNG/JPEG/WebP/GIF。');
     else if (skipped) setNotice(`一次最多带 ${bridge.CONCH_MAX_IMAGES} 张图片，已添入前 ${added} 张。`);
     else if (added) setNotice(`已添好 ${added} 张图片。`);
@@ -164,14 +167,14 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     guide.hidden = !unconfigured;
     empty.hidden = unconfigured || history.length > 0;
     input.disabled = unconfigured || busy;
-    sendBtn.disabled = !canSend();
+    sendBtn.disabled = busy;
     renderDrafts();
     if (unconfigured) statusLine.textContent = '';
   };
   const setBusy = (next: boolean): void => {
     busy = next;
     input.disabled = !conchStatus.configured || busy;
-    sendBtn.disabled = !canSend();
+    sendBtn.disabled = busy;
     renderDrafts();
     cancelBtn.hidden = !busy;
     if (busy) {
@@ -250,10 +253,11 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     focusInput();
   };
   const send = async (override?: string): Promise<void> => {
-    if (busy || !conchStatus.configured) return;
+    if (busy) { setNotice('海螺还在回答上一句，点「收回这句话」可以取消。'); return; }
+    if (!conchStatus.configured) { setNotice('先去设置连上服务，海螺才能回话。'); return; }
     const text = (override ?? input.value).trim();
     const images = override ? [] : [...draftImages];
-    if (!text && !images.length) return;
+    if (!text && !images.length) { setNotice('先写一句话，或放一张图片。'); input.focus(); return; }
     if (text.length > bridge.CONCH_INPUT_LIMIT) { setNotice('一次最多 500 字，先分两句说吧。'); return; }
     clearError();
     if (!override) { input.value = ''; draftImages = []; count.textContent = `0 / ${bridge.CONCH_INPUT_LIMIT}`; renderDrafts(); }
@@ -268,11 +272,13 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     newBtn.hidden = history.length < 2;
     const myToken = ++token;
     setBusy(true);
+    trace(`send -> text=${text.length} images=${images.length} history=${history.length}`);
     if (preview) window.dispatchEvent(new CustomEvent('lantern-conch-busy', { detail: true }));
     try {
       const answer = await bridge.askConch(history.map(m => ({ ...m })));
       if (myToken !== token) return; // cancelled or closed while in flight
       pendingBubble = null;
+      trace(`send <- answered chars=${answer.length}`);
       history.push({ role: 'conch', text: answer });
       addBubble(history[history.length - 1]!, true);
       newBtn.hidden = history.length < 2;
@@ -286,6 +292,7 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
         ? error as ConchFailure
         : { code: 'api-error', message: '这次没有收到回应，请稍后再试。' });
       setBusy(false);
+      trace(`send <- failed code=${failure.code}`);
       showError(failure);
     } finally {
       if (preview) window.dispatchEvent(new CustomEvent('lantern-conch-busy', { detail: false }));
@@ -325,11 +332,17 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   settingsBtn.addEventListener('click', () => void goSettings());
   guide.querySelector<HTMLButtonElement>('.conch-guide-btn')!.addEventListener('click', () => void goSettings());
   closeBtn.addEventListener('click', () => {
-    if (preview) close();
-    else void getCurrentWindow().close();
+    trace('close clicked');
+    if (preview) { close(); return; }
+    // Native CloseRequested hides the window and emits conch-closed; the
+    // fallback keeps 合上 working even if the close IPC path hiccups.
+    getCurrentWindow().close().catch(error => {
+      trace(`close fell back to hide: ${String(error)}`);
+      void bridge.hideConchWindow().then(() => window.dispatchEvent(new CustomEvent('lantern-conch-closed')));
+    });
   });
   cancelBtn.addEventListener('click', cancel);
-  sendBtn.addEventListener('click', () => void send());
+  sendBtn.addEventListener('click', () => { trace('send clicked'); void send(); });
   attachBtn.addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => { void addImages([...fileInput.files ?? []]); fileInput.value = ''; });
   input.addEventListener('paste', event => {
@@ -341,16 +354,23 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     composing = false;
     if (input.value.length > bridge.CONCH_INPUT_LIMIT) input.value = input.value.slice(0, bridge.CONCH_INPUT_LIMIT);
     count.textContent = `${input.value.length} / ${bridge.CONCH_INPUT_LIMIT}`;
-    sendBtn.disabled = !canSend();
+    sendBtn.disabled = busy;
   });
   input.addEventListener('input', () => {
     if (!composing && input.value.length > bridge.CONCH_INPUT_LIMIT) input.value = input.value.slice(0, bridge.CONCH_INPUT_LIMIT);
     count.textContent = `${input.value.length} / ${bridge.CONCH_INPUT_LIMIT}`;
-    sendBtn.disabled = !canSend();
+    sendBtn.disabled = busy;
   });
   input.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || composing || event.keyCode === 229) return;
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    // IME safety: the Enter that commits composition must never send. WKWebView
+    // additionally reports keyCode 229 on the keydown right after compositionend.
+    if (event.isComposing || composing || event.keyCode === 229) {
+      trace(`enter swallowed by IME (isComposing=${event.isComposing} composing=${composing} keyCode=${event.keyCode})`);
+      return;
+    }
     event.preventDefault();
+    trace('enter pressed, sending');
     void send();
   });
 
@@ -373,7 +393,11 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     for (const stop of stops) void stop();
   }, { once: true });
 
-  setStatus(await bridge.getConchStatus().catch(() => mockStatusFallback()));
+  setStatus(await bridge.getConchStatus().catch((error) => {
+    trace(`status read failed: ${String(error)}`);
+    return mockStatusFallback();
+  }));
+  trace(`mounted state=${conchStatus.state} configured=${conchStatus.configured}`);
   focusInput();
   return { focusInput, close };
 }
