@@ -118,6 +118,36 @@ test('right-click menu exposes every tank action', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect(page.locator('.tank-menu')).toBeHidden();
 });
+test('rail hover descriptions and menu hover highlights follow the pointer', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
+  await page.reload();
+  const feed = page.locator('.feed-btn');
+  const scoop = page.locator('.scoop-btn');
+  await feed.hover();
+  await expect(page.locator('.rail-tip')).toBeVisible();
+  await expect(page.locator('.rail-tip')).toContainText('撒一小撮鱼食');
+  await expect(feed).toHaveClass(/is-hovered/);
+  await scoop.hover();
+  await expect(page.locator('.rail-tip')).toContainText('打开潮汐匣');
+  await expect(feed).not.toHaveClass(/is-hovered/);
+  await expect(scoop).toHaveClass(/is-hovered/);
+  await page.mouse.move(10, 10);
+  await expect(page.locator('.rail-tip')).toBeHidden();
+  await expect(page.locator('.is-hovered')).toHaveCount(0);
+
+  await page.locator('.aquarium canvas').click({ button: 'right' });
+  await expect(page.locator('.tank-menu')).toBeVisible();
+  const first = page.locator('.menu-item:not(:disabled)').nth(0);
+  const second = page.locator('.menu-item:not(:disabled)').nth(1);
+  await first.hover();
+  await expect(first).toHaveClass(/is-hovered/);
+  await second.hover();
+  await expect(second).toHaveClass(/is-hovered/);
+  await expect(first).not.toHaveClass(/is-hovered/);
+  await expect(page.locator('.menu-item.is-hovered')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.tank-menu')).toBeHidden();
+});
 test('feeding has a cooldown so the feeding animation can finish', async ({ page }) => {
   const feed = page.locator('.feed-btn');
   await feed.click();

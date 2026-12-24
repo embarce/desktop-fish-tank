@@ -33,16 +33,17 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const weatherTag = el('button', { class: 'weather-tag', type: 'button', title: '查看天气与水中伙伴的状态', 'aria-label': '抬头看水' }, ['抬头看水']);
   const rail = el('nav', { class: 'tank-rail', 'aria-label': '照料小鱼' });
   const railActions = el('div', { class: 'rail-actions' });
-  const feedButton = button('撒一小撮鱼食（F）', 'feed', 'feed-btn'); feedButton.setAttribute('aria-keyshortcuts', 'F');
-  const ampButton = button('开启水声（M）', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M');
-  const scoopButton = button('打开潮汐匣', 'scoop', 'scoop-btn'); scoopButton.innerHTML = ICON('scoop'); scoopButton.setAttribute('aria-label', '打开潮汐匣'); scoopButton.setAttribute('aria-expanded', 'false'); scoopButton.title = '打开潮汐匣，暂放片刻'; scoopButton.setAttribute('aria-controls', 'shelf');
-  const pinButton = button('显示窗口层级', 'pin', 'pin-btn'); pinButton.setAttribute('aria-pressed', 'false');
-  const clientButton = button('打开鱼缸客户端页面', 'window', 'client-btn');
-  const gearButton = button('日常与设置', 'gear', 'gear-btn');
-  const closeButton = button(isClient ? '关闭客户端窗口' : '收好鱼缸（Escape）', 'close', 'close-btn');
+  const feedButton = button('撒一小撮鱼食（F）', 'feed', 'feed-btn'); feedButton.setAttribute('aria-keyshortcuts', 'F'); feedButton.dataset['tip'] = '撒一小撮鱼食（F）· 看小鱼来抢食';
+  const ampButton = button('开启水声（M）', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M'); ampButton.dataset['tip'] = '开启水声（M）· 细小的水流声';
+  const scoopButton = button('打开潮汐匣', 'scoop', 'scoop-btn'); scoopButton.innerHTML = ICON('scoop'); scoopButton.setAttribute('aria-label', '打开潮汐匣'); scoopButton.setAttribute('aria-expanded', 'false'); scoopButton.dataset['tip'] = '打开潮汐匣 · 暂放文件与剪贴板'; scoopButton.setAttribute('aria-controls', 'shelf');
+  const pinButton = button('显示窗口层级', 'pin', 'pin-btn'); pinButton.setAttribute('aria-pressed', 'false'); pinButton.dataset['tip'] = '置顶到普通窗口与 Dock 之上';
+  const clientButton = button('打开鱼缸客户端页面', 'window', 'client-btn'); clientButton.dataset['tip'] = '打开独立鱼缸客户端窗口';
+  const gearButton = button('日常与设置', 'gear', 'gear-btn'); gearButton.dataset['tip'] = '日常与设置 · 调整小鱼与偏好';
+  const closeButton = button(isClient ? '关闭客户端窗口' : '收好鱼缸（Escape）', 'close', 'close-btn'); closeButton.dataset['tip'] = isClient ? '关闭客户端窗口' : '收好鱼缸（Esc）· 暂时藏起来';
   railActions.append(feedButton, ampButton, el('span', { class: 'rail-gap' }), scoopButton, pinButton, clientButton, gearButton, closeButton);
   const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' });
   railToggle.innerHTML = ICON('collapse');
+  railToggle.dataset['tip'] = '收起工具栏';
   rail.append(railActions, railToggle);
   const tip = el('div', { class: 'tank-tip', role: 'status' });
   const contextMenu = el('div', { class: 'tank-menu', role: 'menu', 'aria-label': '鱼缸功能菜单', 'aria-hidden': 'true' });
@@ -109,7 +110,6 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     const label = collapsed ? '展开工具栏' : '收起工具栏';
     railToggle.setAttribute('aria-label', label);
     railToggle.dataset['tip'] = label;
-    railToggle.title = label;
     railToggle.setAttribute('aria-pressed', String(collapsed));
   };
   applyRail(isClient ? false : settings.railCollapsed);
@@ -310,7 +310,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     window.clearTimeout(feedTimer);
     feedTimer = window.setTimeout(syncFeedButton, FEED_COOLDOWN_MS + 20);
   };
-  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); void bridge.saveSettings(settings); };
+  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）· 安静一会儿' : '开启水声（M）· 细小的水流声'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); void bridge.saveSettings(settings); };
   feedButton.addEventListener('click', feed); ampButton.addEventListener('click', amp); scoopButton.addEventListener('click', () => setMode(mode === 'float' ? 'shelved' : 'float'));
   back.addEventListener('click', () => setMode('float')); clientButton.addEventListener('click', () => void bridge.windowAction('openClient').catch(e => notify(String(e)))); gearButton.addEventListener('click', () => void bridge.windowAction('openSettings').catch(e => notify(String(e)))); closeButton.addEventListener('click', () => void bridge.windowAction('close').catch(e => notify(String(e))));
   let layer: LayerState = { effective: 'unknown', requested: true, detail: 'app' };
@@ -319,9 +319,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     layer = next; document.body.dataset['layer'] = next.effective;
     const control = layerControl(next.effective === 'surfaces', next.effective === 'floating');
     pinButton.classList.toggle('on', control.pressed); pinButton.setAttribute('aria-pressed', String(control.pressed));
-    pinButton.setAttribute('aria-label', control.label); pinButton.dataset['tip'] = control.label;
+    pinButton.setAttribute('aria-label', control.label);
+    pinButton.dataset['tip'] = control.pressed ? '解除置顶 · 恢复普通窗口' : '置顶到普通窗口与 Dock 之上';
     pinButton.dataset['action'] = next.effective === 'unknown' ? '' : control.action;
-    pinButton.title = next.detail === 'dock' ? '已设最高悬浮层级；可继续切到普通窗口' : next.detail === 'unsupported' ? '当前平台仅支持普通置顶' : next.detail === 'error' ? '层级变更失败，保留上一次真实状态' : '在普通窗口 / 悬浮于所有窗口之间切换';
     if (next.effective === 'unknown') notify('暂时无法确认窗口层级；请点按置顶按钮重新设置。');
   };
   const changeLayer = async () => {
@@ -405,6 +405,46 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     notify(settings.showClock ? '已显示鱼缸时间。' : '已隐藏鱼缸时间，右键可再次显示。');
     nextFrame();
   };
+  // ---- Pointer-driven hover ----
+  // CSS :hover can get stuck on one item in a frameless always-on-top WebKit
+  // window. Resolve the hovered target from live pointer coordinates instead,
+  // so both the right-click menu highlight and the toolbar descriptions follow
+  // the mouse reliably.
+  const railTip = el('div', { class: 'rail-tip', role: 'tooltip', 'aria-hidden': 'true' });
+  root.append(railTip);
+  const HOVERABLE = '.menu-item:not(:disabled), .ivory-btn[data-tip], .rail-toggle[data-tip], .weather-tag';
+  let hoveredElement: Element | null = null;
+  const setHovered = (next: Element | null): void => {
+    if (hoveredElement === next) return;
+    hoveredElement?.classList.remove('is-hovered');
+    hoveredElement = next;
+    hoveredElement?.classList.add('is-hovered');
+    const tip = next?.getAttribute('data-tip');
+    if (next && tip) {
+      railTip.textContent = tip;
+      railTip.classList.add('show');
+      railTip.setAttribute('aria-hidden', 'false');
+      const box = next.getBoundingClientRect();
+      const width = railTip.offsetWidth;
+      const height = railTip.offsetHeight;
+      const left = Math.round(Math.max(6, Math.min(box.left + box.width / 2 - width / 2, window.innerWidth - width - 6)));
+      const above = box.top - height - 8;
+      const top = Math.round(above >= 6 ? above : Math.min(box.bottom + 8, window.innerHeight - height - 6));
+      railTip.style.left = `${left}px`;
+      railTip.style.top = `${top}px`;
+    } else {
+      railTip.classList.remove('show');
+      railTip.setAttribute('aria-hidden', 'true');
+    }
+  };
+  const syncHover = (x: number, y: number): void => {
+    const hit = document.elementFromPoint(x, y);
+    setHovered(hit?.closest(HOVERABLE) ?? null);
+  };
+  window.addEventListener('pointermove', event => syncHover(event.clientX, event.clientY), { passive: true });
+  document.documentElement.addEventListener('pointerleave', () => setHovered(null));
+  window.addEventListener('blur', () => setHovered(null));
+
   // ---- Right-click menu: every tank action is reachable in one place ----
   type MenuEntry = { label: string; hint?: string; checked?: boolean; disabled?: boolean; action: () => void };
   const menuEntries = (): MenuEntry[] => [
@@ -424,8 +464,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     { label: railCollapsed ? '展开工具栏' : '收起工具栏', action: toggleRail },
     { label: isClient ? '关闭客户端窗口' : '收好鱼缸', hint: 'Esc', action: () => void bridge.windowAction('close').catch(e => notify(String(e))) },
   ];
-  const closeMenu = (): void => { contextMenu.classList.remove('open'); contextMenu.setAttribute('aria-hidden', 'true'); };
+  const closeMenu = (): void => { contextMenu.classList.remove('open'); contextMenu.setAttribute('aria-hidden', 'true'); setHovered(null); };
   const openMenu = (x: number, y: number): void => {
+    setHovered(null);
     contextMenu.replaceChildren();
     for (const item of menuEntries()) {
       const btn = el('button', { type: 'button', class: 'menu-item', role: 'menuitem', disabled: item.disabled });
@@ -439,6 +480,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     const rect = contextMenu.getBoundingClientRect();
     contextMenu.style.left = `${Math.round(Math.max(4, Math.min(x, window.innerWidth - rect.width - 4)))}px`;
     contextMenu.style.top = `${Math.round(Math.max(4, Math.min(y, window.innerHeight - rect.height - 4)))}px`;
+    syncHover(x, y);
   };
   root.addEventListener('contextmenu', event => {
     event.preventDefault();
@@ -558,7 +600,7 @@ const tankCSS = `
 /* Compact fold control lives in the top-right corner of the bottom toolbar (v0.3.0). */
 .rail-toggle { position: absolute; right: 3px; top: 3px; z-index: 1; width: 18px; height: 18px; padding: 2px; display: grid; place-items: center; background: transparent; border: 1px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; transition: background .1s, color .1s, box-shadow .1s; }
 .rail-toggle .icon { width: 10px; height: 10px; display: block; }
-.rail-toggle:hover { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
+.rail-toggle.is-hovered { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
 .rail-toggle:active { background: rgba(242, 202, 132, .2); box-shadow: inset 0 0 0 1px #f2ca8455; }
 .tide-root[data-rail='collapsed'] .rail-toggle { color: var(--gold-200, #ffe6ab); background: #e9bb642e; box-shadow: inset 0 0 0 1px #f1cd8066; }
 .aquarium-caption { position: absolute; left: 14px; top: 95px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .88); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
@@ -566,9 +608,9 @@ const tankCSS = `
 .tide-line { font-family: "Noto Serif SC Variable", serif; font-size: 11px; letter-spacing: .3px; color: #f1ecd6; margin: 0; line-height: 1.62; white-space: pre-line; }
 .weather-tag { position: absolute; left: 14px; bottom: 58px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .9); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 .weather-tag::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; background: var(--gold-300, #f2ca84); box-shadow: 2px -2px 0 0 #f2ca8480; }
-.weather-tag:hover { background: rgba(21, 63, 72, .98); border-color: var(--gold-300, #f2ca84); }
+.weather-tag.is-hovered { background: rgba(21, 63, 72, .98); border-color: var(--gold-300, #f2ca84); }
 
-.tank-rail { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; flex-direction: row; justify-content: center; align-items: center; padding: 5px 25px 5px 7px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
+.tank-rail { position: absolute; z-index: 6; left: 14px; right: 14px; bottom: 14px; display: flex; flex-direction: row; justify-content: center; align-items: center; padding: 5px 25px 5px 7px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
 .rail-actions { display: flex; flex-direction: row; align-items: center; gap: 2px; }
 /* Collapsed: the whole rail sinks to the bottom, leaving only the small fold button. */
 .tide-root[data-rail='collapsed'] .tank-rail { left: auto; right: 14px; bottom: 6px; width: 22px; height: 22px; padding: 0; translate: 0 0; opacity: 1; pointer-events: auto; }
@@ -580,12 +622,15 @@ const tankCSS = `
 .tide-root[data-mode='shelved'] .hud-bar { opacity: 0; pointer-events: none; }
 .ivory-btn { appearance: none; width: 32px; height: 32px; padding: 8px; background: transparent; border-radius: 0; display: grid; place-items: center; transition: background .1s, color .1s; color: #f1e3c2; }
 .ivory-btn .icon { width: 16px; height: 16px; display: block; }
-.ivory-btn:hover { background: #f0dd9d1f; color: var(--gold-200, #ffe6ab); }
+.ivory-btn.is-hovered { background: #f0dd9d1f; color: var(--gold-200, #ffe6ab); }
 .ivory-btn:active { transform: translate(1px, 1px); }
 .ivory-btn.on, .ivory-btn[aria-pressed='true'] { color: var(--gold-200, #ffe6ab); background: #e9bb6424; box-shadow: inset 0 0 0 2px #f1cd8073; }
 .feed-btn { color: var(--gold-200, #ffe6ab); background: #e5b65a1c; box-shadow: inset 0 0 0 2px #e5b65a40; }
-.feed-btn.cooling, .feed-btn.cooling:hover, .feed-btn.cooling:active { opacity: .42; color: var(--gold-200, #ffe6ab); background: #e5b65a0f; box-shadow: inset 0 0 0 2px #e5b65a26; transform: none; cursor: progress; }
+.feed-btn.cooling, .feed-btn.cooling.is-hovered, .feed-btn.cooling:active { opacity: .42; color: var(--gold-200, #ffe6ab); background: #e5b65a0f; box-shadow: inset 0 0 0 2px #e5b65a26; transform: none; cursor: progress; }
 .rail-gap { width: 0; height: 14px; border-left: 2px solid #f1dfb430; margin: 0 4px; }
+/* Pointer-driven toolbar descriptions: positioned by JS and clamped inside the window. */
+.rail-tip { position: fixed; z-index: 40; display: none; max-width: min(280px, calc(100vw - 12px)); padding: 5px 9px; background: rgba(6, 25, 31, .97); border: 1px solid #4b919aba; border-radius: 0; box-shadow: 2px 2px 0 rgba(2, 13, 17, .6); color: var(--gold-200, #ffe6ab); font: 11px/1.45 "Noto Serif SC Variable", "Songti SC", serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.rail-tip.show { display: block; }
 .tank-tip { position: absolute; left: 50%; top: 112px; translate: -50% 0; font-size: 11px; line-height: 1.55; max-width: 330px; padding: 6px 12px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); }
 .tank-tip.show { opacity: 1; }
 
@@ -593,7 +638,7 @@ const tankCSS = `
 .tank-menu { position: fixed; z-index: 30; display: none; min-width: 186px; max-width: 236px; max-height: min(70vh, 320px); overflow-y: auto; padding: 4px; background: rgba(6, 25, 31, .98); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .72); pointer-events: auto; scrollbar-width: thin; scrollbar-color: #3f8a93 transparent; }
 .tank-menu.open { display: flex; flex-direction: column; gap: 1px; }
 .menu-item { appearance: none; display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 7px; background: transparent; border: 0; border-radius: 0; color: var(--cream-100, #f7efd9); font: 12px/1.45 "Noto Serif SC Variable", "Songti SC", serif; text-align: left; cursor: pointer; white-space: nowrap; }
-.menu-item:hover:not(:disabled) { background: #f2ca8422; color: var(--gold-200, #ffe6ab); }
+.menu-item.is-hovered:not(:disabled) { background: #f2ca8422; color: var(--gold-200, #ffe6ab); }
 .menu-item:disabled { opacity: .42; cursor: default; }
 .menu-check { width: 12px; flex-shrink: 0; color: var(--gold-300, #f2ca84); font-size: 11px; }
 .menu-label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
