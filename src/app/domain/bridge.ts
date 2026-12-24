@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, getAllWindows } from '@tauri-apps/api/window';
 import { load } from '@tauri-apps/plugin-store';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { ClipboardEntry, ClipboardState, DbStats, Environment, KoiState, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { ClipboardEntry, ClipboardState, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
 import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
@@ -309,4 +309,83 @@ export async function setTankScale(scale: number): Promise<number> {
 /** The settings window can change the size; the tank window follows through this event. */
 export async function onTankScale(callback: (scale: number) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<number>('tank-scale', event => callback(event.payload)) : async () => {};
+}
+
+/* ---- Magic conch: local credential status and official OpenAI Responses API ---- */
+
+export const DEFAULT_CONCH_MODEL = 'gpt-4.1-mini';
+export const CONCH_INPUT_LIMIT = 500;
+const conchPreview = () => new URLSearchParams(location.search).get('conchDemo') === '1';
+export const conchDemoMode = () => !isTauri() && conchPreview();
+export function mockConchStatus(): ConchStatus {
+  return conchPreview()
+    ? { configured: true, model: `${DEFAULT_CONCH_MODEL} · 演示`, state: 'connected', note: '浏览器预览为演示状态' }
+    : { configured: false, model: null, state: 'unconfigured', note: null };
+}
+export async function getConchStatus(): Promise<ConchStatus> {
+  return isTauri() ? invoke<ConchStatus>('conch_status') : mockConchStatus();
+}
+export async function fetchConchModels(apiKey: string): Promise<string[]> {
+  if (!isTauri()) throw { code: 'demo-only', message: '浏览器预览不接收真实密钥，也不直连 OpenAI。' } as ConchFailure;
+  return invoke<string[]>('conch_models', { apiKey });
+}
+export async function saveConchConfig(apiKey: string, model: string): Promise<ConchStatus> {
+  if (!isTauri()) throw { code: 'demo-only', message: '浏览器预览不保存真实密钥；请在桌面版里配置。' } as ConchFailure;
+  return invoke<ConchStatus>('conch_save_config', { apiKey, model });
+}
+export async function removeConchConfig(): Promise<ConchStatus> {
+  if (!isTauri()) return mockConchStatus();
+  return invoke<ConchStatus>('conch_remove_config');
+}
+export async function askConch(messages: ConchMessage[]): Promise<string> {
+  if (conchDemoMode()) {
+    await new Promise(resolve => setTimeout(resolve, 420));
+    const last = messages[messages.length - 1]?.text.trim() ?? '';
+    return `这是一句演示回话：关于「${last.slice(0, 24)}${last.length > 24 ? '…' : ''}」，潮水先替你留一点安静。桌面版连接你自己的 OpenAI 账户后，我才会真的开口。`;
+  }
+  return invoke<string>('conch_ask', { messages });
+}
+export async function cancelConch(): Promise<void> {
+  if (isTauri()) await invoke('conch_cancel');
+}
+export async function openConchWindow(): Promise<void> {
+  if (isTauri()) { await invoke('conch_open'); return; }
+  window.dispatchEvent(new CustomEvent('lantern-conch-preview-open'));
+}
+export async function hideConchWindow(): Promise<void> {
+  if (isTauri()) await invoke('conch_hide');
+}
+export async function openSettingsSection(section: string): Promise<void> {
+  if (isTauri()) { await invoke('open_settings_section', { section }); return; }
+  window.dispatchEvent(new CustomEvent('lantern-settings-section', { detail: section }));
+}
+export async function onConchFocus(callback: () => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen('conch-focus', () => callback());
+  const handler = () => callback();
+  window.addEventListener('lantern-conch-focus', handler);
+  return () => window.removeEventListener('lantern-conch-focus', handler);
+}
+export async function onConchClosed(callback: () => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen('conch-closed', () => callback());
+  const handler = () => callback();
+  window.addEventListener('lantern-conch-closed', handler);
+  return () => window.removeEventListener('lantern-conch-closed', handler);
+}
+export async function onConchStatusChanged(callback: (status: ConchStatus) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<ConchStatus>('conch-status', event => callback(event.payload));
+  const handler = (event: Event) => callback((event as CustomEvent<ConchStatus>).detail);
+  window.addEventListener('lantern-conch-status', handler);
+  return () => window.removeEventListener('lantern-conch-status', handler);
+}
+export async function onConchBusy(callback: (busy: boolean) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<boolean>('conch-busy', event => callback(event.payload));
+  const handler = (event: Event) => callback((event as CustomEvent<boolean>).detail);
+  window.addEventListener('lantern-conch-busy', handler);
+  return () => window.removeEventListener('lantern-conch-busy', handler);
+}
+export async function onSettingsSection(callback: (section: string) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<string>('settings-section', event => callback(event.payload));
+  const handler = (event: Event) => callback((event as CustomEvent<string>).detail);
+  window.addEventListener('lantern-settings-section', handler);
+  return () => window.removeEventListener('lantern-settings-section', handler);
 }

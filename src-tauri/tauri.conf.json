@@ -40,6 +40,20 @@
         "skipTaskbar": false,
         "dragDropEnabled": false,
         "visible": false
+      },
+      {
+        "label": "conch",
+        "title": "潮汐窗 · 神奇海螺",
+        "url": "index.html?view=conch",
+        "width": 380,
+        "height": 500,
+        "resizable": false,
+        "transparent": false,
+        "alwaysOnTop": true,
+        "decorations": false,
+        "skipTaskbar": true,
+        "dragDropEnabled": false,
+        "visible": false
       }
     ],
     "security": {

@@ -1,7 +1,7 @@
 //! Frameless window placement, native material clipping, and lifecycle. No transparent hit-test hack.
 use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_store::StoreExt;
 
 /// Last user-chosen top-left corner in physical pixels, captured from real
@@ -62,6 +62,15 @@ mod native_tank {
     pub fn set_shelf_level(ptr: *mut c_void) {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
         window.setLevel(objc2_app_kit::NSNormalWindowLevel);
+    }
+    /// Match the conch window's level to the tank's ("always on top" follows the tank).
+    pub fn set_conch_level(ptr: *mut c_void, above_dock: bool) {
+        let window = unsafe { &*ptr.cast::<NSWindow>() };
+        if above_dock {
+            window.setLevel(TANK_LEVEL);
+        } else {
+            window.setLevel(objc2_app_kit::NSNormalWindowLevel);
+        }
     }
     pub fn is_above_dock(ptr: *mut c_void) -> bool {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
@@ -145,6 +154,8 @@ pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::i
 pub unsafe fn native_surface_front(ptr: *mut std::ffi::c_void) { native_tank::raise_above_dock(ptr); }
 #[cfg(target_os = "macos")]
 pub unsafe fn native_begin_drag(ptr: *mut std::ffi::c_void) { native_tank::begin_drag(ptr); }
+#[cfg(target_os = "macos")]
+pub fn native_set_conch_level(ptr: *mut std::ffi::c_void, above_dock: bool) { native_tank::set_conch_level(ptr, above_dock); }
 
 /// Size the window to a scale of its full 640×560 layout, respecting the user's position.
 pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -221,6 +232,59 @@ pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+const CONCH_WIDTH: f64 = 380.0;
+const CONCH_HEIGHT: f64 = 500.0;
+
+/// First-open placement: prefer right of the tank, then left, then below/above,
+/// always clamped inside the monitor's work area and never covering the tank's first choice.
+pub fn place_conch(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let conch = app.get_webview_window("conch").ok_or("缺少海螺窗口")?;
+    let tank = app.get_webview_window("tank").ok_or("缺少鱼缸窗口")?;
+    let monitor = conch.primary_monitor()?.or_else(|| tank.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return Ok(()); };
+    let factor = monitor.scale_factor();
+    let work = monitor.work_area();
+    let wx = work.position.x as f64 / factor;
+    let wy = work.position.y as f64 / factor;
+    let ww = work.size.width as f64 / factor;
+    let wh = work.size.height as f64 / factor;
+    let tank_pos = tank.outer_position()?;
+    let tank_size = tank.outer_size()?;
+    let tx = tank_pos.x as f64 / factor;
+    let ty = tank_pos.y as f64 / factor;
+    let tw = tank_size.width as f64 / factor;
+    let th = tank_size.height as f64 / factor;
+    let gap = 12.0;
+    let fits = |x: f64, y: f64| x >= wx && y >= wy && x + CONCH_WIDTH <= wx + ww && y + CONCH_HEIGHT <= wy + wh;
+    let candidates = [
+        (tx + tw + gap, ty),
+        (tx - CONCH_WIDTH - gap, ty),
+        (tx + (tw - CONCH_WIDTH) / 2.0, ty + th + gap),
+        (tx + (tw - CONCH_WIDTH) / 2.0, ty - CONCH_HEIGHT - gap),
+    ];
+    let (mut x, mut y) = candidates[0];
+    for (cx, cy) in candidates {
+        if fits(cx, cy) { x = cx; y = cy; break; }
+    }
+    let clamp = |value: f64, min: f64, max: f64| value.clamp(min, (max - min).max(0.0) + min);
+    x = clamp(x, wx, wx + ww - CONCH_WIDTH);
+    y = clamp(y, wy, wy + wh - CONCH_HEIGHT);
+    let _ = conch.set_size(tauri::LogicalSize::new(CONCH_WIDTH, CONCH_HEIGHT));
+    conch.set_position(tauri::LogicalPosition::new(x, y))?;
+    Ok(())
+}
+
+/// Mirror the tank's top-most level onto the conch window.
+pub fn sync_conch_layer(app: &AppHandle, always_on_top: bool, above_dock: bool) {
+    if let Some(conch) = app.get_webview_window("conch") {
+        let _ = conch.set_always_on_top(always_on_top);
+        #[cfg(target_os = "macos")]
+        if let Ok(ptr) = conch.ns_window() {
+            native_set_conch_level(ptr as *mut std::ffi::c_void, above_dock);
+        }
+    }
+}
+
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     match (window.label(), event) {
         ("tank", WindowEvent::CloseRequested { .. }) => { let _ = window.app_handle().exit(0); }
@@ -232,6 +296,16 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         ("settings", WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             let _ = window.hide();
+        }
+        // Closing the conch ends this conversation: release the in-flight request,
+        // clear the session token and hide the same webview for the next click.
+        ("conch", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            crate::conch::cancel_inflight();
+            crate::conch::next_generation();
+            let app = window.app_handle();
+            let _ = window.hide();
+            let _ = app.emit("conch-closed", ());
         }
         _ => {}
     }

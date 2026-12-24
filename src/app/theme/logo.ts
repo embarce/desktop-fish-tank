@@ -211,3 +211,42 @@ export function emblemSvg(size = 32): string {
   if (size === 32) emblemSvgCache = svg;
   return svg;
 }
+
+const CONCH_ICON: readonly string[] = [
+  '................',
+  '................',
+  '...kkkkkkkkk....',
+  '..kgggghhgggk...',
+  '.kgghhppgggggk..',
+  '.kghppggggggmk..',
+  'kgghggggggggmk..',
+  'kggggggggggmkk..',
+  'kgggggkggddmmk..',
+  '.kgggkkddkggmk..',
+  '.kggggggggmmmk..',
+  '..kggmmmmmmmk...',
+  '...kdddddddk....',
+  '....kkkkkkk.....',
+  '................',
+  '................',
+];
+const CONCH_COLORS: Record<string, string> = {
+  k: '#5b3a22', d: '#a86b2f', m: '#d2923f', g: '#e9b457', h: '#f6d080', p: '#ffe7ad',
+};
+/** Original 16×16 pixel conch title icon, sharing the reef's golden palette. */
+export function conchIconSvg(size = 24): string {
+  const runs = new Map<string, string>();
+  CONCH_ICON.forEach((row, y) => {
+    let x = 0;
+    while (x < row.length) {
+      const key = row[x]!;
+      if (!CONCH_COLORS[key]) { x++; continue; }
+      let end = x + 1;
+      while (end < row.length && row[end] === key) end++;
+      runs.set(CONCH_COLORS[key], (runs.get(CONCH_COLORS[key]) ?? '') + `M${x} ${y}h${end - x}v1h${x - end}z`);
+      x = end;
+    }
+  });
+  const paths = [...runs].map(([hex, d]) => `<path fill="${hex}" d="${d}"/>`).join('');
+  return `<svg class="conch-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="${size}" height="${size}" shape-rendering="crispEdges" aria-hidden="true">${paths}</svg>`;
+}

@@ -5,8 +5,11 @@ import '@fontsource/silkscreen/700.css';
 import './styles/index.css';
 import { mountTank } from './components/tank';
 import { mountSettings } from './components/settings';
+import { mountConch } from './components/conch';
 
 const root = document.querySelector<HTMLDivElement>('#app');
 if (!root) throw new Error('找不到鱼缸根节点');
-if (new URLSearchParams(location.search).get('view') === 'settings') void mountSettings(root);
+const view = new URLSearchParams(location.search).get('view');
+if (view === 'settings') void mountSettings(root);
+else if (view === 'conch') void mountConch(root);
 else void mountTank(root);

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[allow(dead_code)]
 mod clipboard;
+mod conch;
 mod contract;
 mod db;
 mod drag_region;
@@ -10,7 +11,7 @@ mod native;
 mod porter;
 mod window;
 
-use contract::*;
+use contract::{ConchFailure, ConchMessage, ConchStatus, *};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -203,6 +204,7 @@ fn apply_tank_layer(app: &AppHandle, layer: Layer) -> Result<LayerState, String>
     let above_dock = { let ptr = tank.ns_window().map_err(|_| "无法查询原生层级")?; window::native_is_above_dock(ptr as *mut std::ffi::c_void) };
     #[cfg(not(target_os = "macos"))]
     let above_dock = false;
+    window::sync_conch_layer(&app, always, above_dock);
     Ok(LayerState { effective: if above_dock { Layer::Surfaces } else if always { Layer::Floating } else { Layer::Normal }, requested: always, detail: if above_dock { "dock" } else { "app" }.to_owned() })
 }
 
@@ -213,6 +215,7 @@ fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { 
 async fn set_shelf_open(app: AppHandle, open: bool) -> Result<(), String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
     window::present_shelf(&tank, open).map_err(|_| "无法切换潮汐匣窗口".to_string())?;
+    if open { window::sync_conch_layer(&app, false, false); }
     if !open {
         // The compact tray is temporarily normal level; restore the user's
         // normal/floating choice when they return to the aquarium.
@@ -470,13 +473,98 @@ fn companion_progress(state: State<'_, AppState>, progress: CompanionProgress) -
 #[tauri::command]
 fn pick_art(state: State<'_, AppState>) -> ArtManifest { state.art_manifest.lock().unwrap().clone() }
 
+// --- Magic conch: local credentials, fixed persona, official OpenAI Responses API ---
+
+#[tauri::command]
+fn conch_status(app: AppHandle) -> Result<ConchStatus, String> { conch::status(&app) }
+
+#[tauri::command]
+async fn conch_models(app: AppHandle, api_key: String) -> Result<Vec<String>, ConchFailure> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = if api_key.trim().is_empty() {
+            conch::stored_key(&app).ok().flatten().ok_or_else(|| conch::redacted_fail("no-key", "请先填写 OpenAI API Key。"))?
+        } else { api_key.trim().to_owned() };
+        conch::fetch_models(&key)
+    })
+    .await.map_err(|_| ConchFailure { code: "busy".into(), message: "读取模型列表时线程中断，请再试一次。".into(), retry_after: None })?
+}
+
+#[tauri::command]
+async fn conch_save_config(app: AppHandle, api_key: String, model: String) -> Result<ConchStatus, ConchFailure> {
+    let next = conch::save_config(app.clone(), api_key, model).await?;
+    let _ = app.emit("conch-status", &next);
+    Ok(next)
+}
+
+#[tauri::command]
+fn conch_remove_config(app: AppHandle) -> Result<ConchStatus, String> {
+    let next = conch::remove_config(&app)?;
+    let _ = app.emit("conch-status", &next);
+    Ok(next)
+}
+
+#[tauri::command]
+async fn conch_ask(app: AppHandle, messages: Vec<ConchMessage>) -> Result<String, ConchFailure> {
+    let _ = app.emit("conch-busy", true);
+    let result = conch::ask(app.clone(), messages).await;
+    let _ = app.emit("conch-busy", false);
+    result
+}
+
+#[tauri::command]
+fn conch_cancel() {
+    conch::cancel_inflight();
+    conch::next_generation();
+}
+
+/// Open or summon the single conch window, placed beside the tank on first open.
+#[tauri::command]
+async fn conch_open(app: AppHandle) -> Result<(), String> {
+    let conch = app.get_webview_window("conch").ok_or("找不到海螺窗口")?;
+    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
+    if !conch.is_visible().unwrap_or(false) {
+        window::place_conch(&app).map_err(|_| "无法摆放海螺窗口")?;
+        let always = tank.is_always_on_top().unwrap_or(true);
+        #[cfg(target_os = "macos")]
+        let above_dock = tank.ns_window().ok().and_then(|ptr| Some(window::native_is_above_dock(ptr as *mut std::ffi::c_void))).unwrap_or(false);
+        #[cfg(not(target_os = "macos"))]
+        let above_dock = false;
+        window::sync_conch_layer(&app, always, above_dock);
+    }
+    if conch.is_minimized().unwrap_or(false) { let _ = conch.unminimize(); }
+    conch.show().map_err(|_| "无法打开海螺窗口")?;
+    conch.set_focus().map_err(|_| "无法聚焦海螺窗口")?;
+    let _ = app.emit("conch-focus", ());
+    Ok(())
+}
+
+/// Hide the conch while entering settings, keeping the in-memory draft until the user closes it.
+#[tauri::command]
+fn conch_hide(app: AppHandle) -> Result<(), String> {
+    if let Some(conch) = app.get_webview_window("conch") { let _ = conch.hide(); }
+    Ok(())
+}
+
+/// Open settings and point it at the conch card; the conch window stays hidden until summoned again.
+#[tauri::command]
+fn open_settings_section(app: AppHandle, section: String) -> Result<(), String> {
+    if let Some(conch) = app.get_webview_window("conch") { let _ = conch.hide(); }
+    if let Some(settings) = app.get_webview_window("settings") {
+        if settings.is_minimized().unwrap_or(false) { let _ = settings.unminimize(); }
+        settings.show().map_err(|_| "无法打开设置窗口")?;
+        settings.set_focus().map_err(|_| "无法聚焦设置窗口")?;
+    }
+    app.emit("settings-section", section).map_err(|_| "无法定位设置卡片")?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
@@ -517,6 +605,7 @@ pub fn run() {
                 state.sampler_stop.store(true, Ordering::Relaxed);
                 state.clipboard.stop();
             }
+            conch::cancel_inflight();
         }
         _ => {}
     });
