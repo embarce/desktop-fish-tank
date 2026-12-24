@@ -102,7 +102,7 @@ Local state lives in `aquarium.json` plus `lantern-tide.sqlite3` (WAL, mode `060
 
 - [Installation & running (unsigned builds)](docs/release/INSTALL.md) — macOS / Windows setup and how to allow an unsigned app
 - [Release process](docs/release/RELEASING.md) — local cross-platform bundling and GitHub Actions workflow
-- [Wiki](docs/wiki/Home.md) — [Features](docs/wiki/Features.md) · [FAQ](docs/wiki/FAQ.md) · [Development](docs/wiki/Development.md)
+- [Wiki](docs/wiki/en/Home.md) — [Features](docs/wiki/en/Features.md) · [FAQ](docs/wiki/en/FAQ.md) · [Development](docs/wiki/en/Development.md) · [Language index](docs/wiki/README.md)
 
 ## Contributing
 
