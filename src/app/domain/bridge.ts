@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, getAllWindows } from '@tauri-apps/api/window';
 import { load } from '@tauri-apps/plugin-store';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { ClipboardEntry, ClipboardState, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
 import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
@@ -338,16 +338,16 @@ export async function removeConchConfig(): Promise<ConchStatus> {
   if (!isTauri()) return mockConchStatus();
   return invoke<ConchStatus>('conch_remove_config');
 }
-export async function askConch(messages: ConchMessage[]): Promise<string> {
+export async function askConch(messages: ConchMessage[]): Promise<ConchAnswer> {
   if (conchDemoMode()) {
     await new Promise(resolve => setTimeout(resolve, 420));
     const last = messages[messages.length - 1];
     const text = last?.text.trim() ?? '';
     const images = last?.images?.length ?? 0;
     const subject = [text.slice(0, 24) + (text.length > 24 ? '…' : ''), images ? `${images} 张图片` : ''].filter(Boolean).join(' 与 ');
-    return `这是一句演示回话：关于「${subject || '这张图'}」，潮水先替你留一点安静。桌面版连上你填写的服务后，我才会真的开口。`;
+    return { text: `这是一句演示回话：关于「${subject || '这张图'}」，潮水先替你留一点安静。桌面版连上你填写的服务后，我才会真的开口。`, truncated: false };
   }
-  return invoke<string>('conch_ask', { messages });
+  return invoke<ConchAnswer>('conch_ask', { messages });
 }
 export async function cancelConch(): Promise<void> {
   if (isTauri()) await invoke('conch_cancel');

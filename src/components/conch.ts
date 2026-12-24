@@ -54,8 +54,13 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
   const empty = el('p', { class: 'conch-empty' }, ['把想问的话，轻轻放进来。']);
   const guide = el('div', { class: 'conch-guide', hidden: true }, [
     el('span', { class: 'guide-glyph', 'aria-hidden': 'true' }, ['潮']),
-    el('p', {}, ['海螺还没连上服务。填好 Base URL（密钥和模型可选），它就能回话了。']),
-    el('button', { type: 'button', class: 'conch-guide-btn' }, ['去设置']),
+    el('p', { class: 'guide-title' }, ['海螺还没连上服务，三步就能开口：']),
+    el('ol', { class: 'guide-steps' }, [
+      el('li', {}, [el('b', {}, ['填 Base URL']), '——任意 OpenAI 兼容接口，通常到 /v1']),
+      el('li', {}, [el('b', {}, ['填 API Key、选模型']), '——密钥可留空，模型可自动获取']),
+      el('li', {}, [el('b', {}, ['保存并测试']), '——通过后回来轻点海螺']),
+    ]),
+    el('button', { type: 'button', class: 'conch-guide-btn' }, ['打开设置']),
   ]);
   const rows = el('div', { class: 'conch-rows' });
   const messages = el('div', { class: 'conch-messages', role: 'log', 'aria-live': 'polite', 'aria-label': '与神奇海螺的对话' }, [empty, guide, rows]);
@@ -236,6 +241,15 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
     rows.append(bubble);
     scrollBottom();
   };
+  /** Shown under an answer the length limit cut short: one tap continues the reply. */
+  const truncatedRow = (): HTMLElement => {
+    const more = el('button', { type: 'button', class: 'conch-truncated-btn' }, ['继续说下去']);
+    more.addEventListener('click', () => {
+      more.closest('.conch-truncated')?.remove();
+      void send('从刚才断掉的地方，接着说下去。');
+    });
+    return el('div', { class: 'conch-truncated' }, [el('span', {}, ['这条回答停在了长度上限。']), more]);
+  };
   const resetConversation = (): void => {
     token++;
     history = [];
@@ -279,9 +293,10 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
       const answer = await bridge.askConch(history.map(m => ({ ...m })));
       if (myToken !== token) return; // cancelled or closed while in flight
       pendingBubble = null;
-      trace(`send <- answered chars=${answer.length}`);
-      history.push({ role: 'conch', text: answer });
+      trace(`send <- answered chars=${answer.text.length} truncated=${answer.truncated}`);
+      history.push({ role: 'conch', text: answer.text });
       addBubble(history[history.length - 1]!, true);
+      if (answer.truncated) rows.append(truncatedRow());
       newBtn.hidden = history.length < 2;
       setBusy(false);
     } catch (error) {
@@ -453,6 +468,12 @@ html[data-view='conch'], html[data-view='conch'] body { background: var(--sea-90
 .conch-guide[hidden] { display: none; }
 .guide-glyph { width: 42px; height: 42px; display: grid; place-items: center; border: 2px solid var(--gold-300); background: #f2ca8412; color: var(--gold-300); font: 600 20px/1 var(--font-ui); box-shadow: 3px 3px 0 var(--sea-950); }
 .conch-guide p { margin: 0; font: 11.5px/1.85 var(--font-ui); color: var(--mist-300); }
+.guide-title { color: var(--cream-200) !important; }
+.guide-steps { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 4px; font: 11px/1.7 var(--font-ui); color: var(--mist-300); text-align: left; }
+.guide-steps b { color: var(--gold-200); font-weight: 600; }
+.conch-truncated { align-self: flex-start; display: flex; align-items: center; gap: 8px; padding: 5px 9px; background: #24343a; border: 1px dashed var(--gold-300); font: 10.5px/1.5 var(--font-ui); color: var(--mist-300); }
+.conch-truncated-btn { border: 1px solid var(--gold-300); background: transparent; color: var(--gold-200); padding: 3px 8px; border-radius: 0; font: 10px/1.3 var(--font-ui); cursor: pointer; white-space: nowrap; }
+.conch-truncated-btn:hover { background: #f2ca8422; }
 .conch-guide-btn { border: 2px solid var(--gold-200); background: var(--gold-300); color: var(--sea-900); border-radius: 0; padding: 7px 16px; font: 600 12px var(--font-ui); letter-spacing: .5px; box-shadow: 3px 3px 0 var(--gold-700); cursor: pointer; }
 .conch-guide-btn:hover { background: var(--gold-200); }
 .conch-guide-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--gold-700); }

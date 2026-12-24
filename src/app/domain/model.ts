@@ -163,6 +163,8 @@ export interface ConchStatus {
 }
 /** One in-memory conversation turn sent to the native conch module. */
 export interface ConchMessage { role: 'user' | 'conch'; text: string; images?: string[]; }
+/** One conch reply; `truncated` means a length limit cut the answer short. */
+export interface ConchAnswer { text: string; truncated: boolean; }
 /** Redacted, actionable error from the native conch module. */
 export interface ConchFailure { code: string; message: string; retryAfter?: number | null; }
 

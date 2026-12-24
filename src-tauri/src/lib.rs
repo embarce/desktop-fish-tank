@@ -501,7 +501,7 @@ fn conch_remove_config(app: AppHandle) -> Result<ConchStatus, String> {
 }
 
 #[tauri::command]
-async fn conch_ask(app: AppHandle, messages: Vec<ConchMessage>) -> Result<String, ConchFailure> {
+async fn conch_ask(app: AppHandle, messages: Vec<ConchMessage>) -> Result<ConchAnswer, ConchFailure> {
     let _ = app.emit("conch-busy", true);
     let result = conch::ask(app.clone(), messages).await;
     let _ = app.emit("conch-busy", false);

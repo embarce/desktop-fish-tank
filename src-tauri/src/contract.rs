@@ -229,6 +229,14 @@ pub struct ConchMessage {
     pub images: Vec<String>,
 }
 
+/// One conch answer: the plain text plus whether it was cut short by a length limit.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchAnswer {
+    pub text: String,
+    pub truncated: bool,
+}
+
 /// Redacted, actionable failure. Never holds request bodies, headers, keys or provider text.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

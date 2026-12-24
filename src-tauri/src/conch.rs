@@ -2,7 +2,7 @@
 //! plain conversation (no fixed persona) and optional image inputs.
 //! Only this module can read the API key. No key, request body, reply text or
 //! provider payload may ever be logged or returned to the webview.
-use crate::contract::{ConchFailure, ConchMessage, ConchStatus};
+use crate::contract::{ConchAnswer, ConchFailure, ConchMessage, ConchStatus};
 use serde_json::{json, Value};
 use std::io::Read;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -17,7 +17,7 @@ const MAX_MESSAGES: usize = 10;
 const MAX_INPUT_CHARS: usize = 8_000;
 const MAX_IMAGES: usize = 3;
 const MAX_IMAGE_BYTES: usize = 1_048_576;
-const MAX_OUTPUT_TOKENS: u32 = 320;
+const MAX_OUTPUT_TOKENS: u32 = 2048;
 const MAX_REPLY_CHARS: usize = 2_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -368,20 +368,24 @@ fn build_messages(messages: &[ConchMessage]) -> Result<Vec<Value>, ConchFailure>
     Ok(out)
 }
 
-fn reply_text(value: &Value) -> Result<String, ConchFailure> {
+fn reply_text(value: &Value) -> Result<ConchAnswer, ConchFailure> {
     let choice = value.get("choices").and_then(Value::as_array).and_then(|list| list.first());
     let content = choice.and_then(|c| c.get("message")).and_then(|m| m.get("content"));
-    let text = match content {
+    let raw = match content {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(parts)) => parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
     };
-    let text = text.trim().chars().take(MAX_REPLY_CHARS).collect::<String>();
+    let trimmed = raw.trim();
+    // The model hit its token budget (`length`) or our display cap cut the tail.
+    let truncated = choice.and_then(|c| c.get("finish_reason")).and_then(Value::as_str) == Some("length")
+        || trimmed.chars().count() > MAX_REPLY_CHARS;
+    let text = trimmed.chars().take(MAX_REPLY_CHARS).collect::<String>();
     if text.is_empty() { return Err(fail("bad-response", "这次没有收到文字，请再问一次。")); }
-    Ok(text)
+    Ok(ConchAnswer { text, truncated })
 }
 
-fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_tokens: u32, timeout: Duration) -> Result<String, ConchFailure> {
+fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_tokens: u32, timeout: Duration) -> Result<ConchAnswer, ConchFailure> {
     let body = json!({ "model": model, "messages": messages, "max_tokens": max_tokens, "stream": false });
     let mut request = agent(timeout).post(endpoint(base, "chat/completions"))
         .header("Content-Type", "application/json");
@@ -411,7 +415,7 @@ fn post_chat(base: &str, key: &str, model: &str, messages: Vec<Value>, max_token
     })?;
     let reply = reply_text(&parsed);
     match &reply {
-        Ok(text) => eprintln!("[conch] chat <- status={} bytes={} ms={} reply_chars={}", status.as_u16(), bytes.len(), started.elapsed().as_millis(), text.chars().count()),
+        Ok(answer) => eprintln!("[conch] chat <- status={} bytes={} ms={} reply_chars={} truncated={}", status.as_u16(), bytes.len(), started.elapsed().as_millis(), answer.text.chars().count(), answer.truncated),
         Err(outcome) => eprintln!("[conch] chat <- status={} bytes={} ms={} error={}", status.as_u16(), bytes.len(), started.elapsed().as_millis(), outcome.code),
     }
     reply
@@ -505,7 +509,7 @@ pub fn remove_config(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
 }
 
 /// One short turn. No fixed persona/system prompt, bounded context, optional images.
-pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<String, ConchFailure> {
+pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<ConchAnswer, ConchFailure> {
     let _busy = acquire_busy("海螺还在回答上一句，请等它说完。")?;
 
     CANCELLED.store(false, Ordering::SeqCst);
@@ -572,10 +576,14 @@ mod tests {
     }
     #[test]
     fn parses_chat_completion_text() {
-        let value = json!({ "choices": [{ "message": { "role": "assistant", "content": "潮水刚好。" } }] });
-        assert_eq!(reply_text(&value).unwrap(), "潮水刚好。");
+        let value = json!({ "choices": [{ "message": { "role": "assistant", "content": "潮水刚好。" }, "finish_reason": "stop" }] });
+        let answer = reply_text(&value).unwrap();
+        assert_eq!(answer.text, "潮水刚好。");
+        assert!(!answer.truncated);
+        let cut = json!({ "choices": [{ "message": { "content": "说到一半" }, "finish_reason": "length" }] });
+        assert!(reply_text(&cut).unwrap().truncated);
         let parts = json!({ "choices": [{ "message": { "content": [{ "type": "text", "text": "一句" }, { "type": "text", "text": "两句" }] } }] });
-        assert_eq!(reply_text(&parts).unwrap(), "一句\n两句");
+        assert_eq!(reply_text(&parts).unwrap().text, "一句\n两句");
         assert_eq!(reply_text(&json!({ "choices": [] })).unwrap_err().code, "bad-response");
     }
     #[test]
