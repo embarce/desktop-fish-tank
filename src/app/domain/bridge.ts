@@ -9,7 +9,7 @@ import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
 import type { ThermalState } from './model';
 import {
-  advanceOpenTime, emptyState, markFirstLaunch, migrateLegacy, recordCare, type CareEventKind,
+  advanceOpenTime, emptyState, markFirstLaunch, migrateLegacy, normalizeCodexState, recordCare, type CareEventKind,
   type CodexState,
 } from './species';
 
@@ -467,7 +467,7 @@ function parseCodex(text: string): CodexState | null {
   try {
     const value = JSON.parse(text) as CodexState;
     if (!value || value.schemaVersion !== 1 || !Array.isArray(value.creatures) || !Array.isArray(value.customSpecies)) return null;
-    return value;
+    return normalizeCodexState(value);
   } catch { return null; }
 }
 

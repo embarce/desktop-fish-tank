@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { Pond } from '../src/app/domain/pond';
 import {
   ACHIEVEMENTS, SYSTEM_SPECIES, advanceOpenTime, allLatestSpecies, completeKoiAscension,
   condenseCreature, createCustomSpecies, customPackage, edgeEligibility, emptyState, evolveCreature,
   importCustomSpecies, initialCustomDraft, markFirstLaunch, migrateLegacy, publishCustomSpecies,
-  reconcileAchievements, recordCare, requirementProgress, selectEdge, speciesById, validateCustomSpecies,
-  setGrowthFocus,
-  type CustomDraft,
+  normalizeCodexState, reconcileAchievements, recordCare, requirementProgress, selectEdge, speciesById, validateCustomSpecies,
+  setGrowthFocus, sizeCap,
+  type CodexState, type CustomDraft,
 } from '../src/app/domain/species';
 
 const DAY = new Date('2026-12-25T10:00:00Z');
@@ -100,6 +101,20 @@ describe('care, growth and achievements', () => {
     expect(fed.focus).toBe('vitality');
   });
 
+  it('backfills level and size for saves created before those fields existed', () => {
+    const fresh = markFirstLaunch(emptyState(), DAY.toISOString(), 1).state;
+    const old = JSON.parse(JSON.stringify(fresh)) as CodexState & { creatures: Record<string, unknown>[] };
+    for (const creature of old.creatures) { Reflect.deleteProperty(creature, 'level'); Reflect.deleteProperty(creature, 'levelProgress'); Reflect.deleteProperty(creature, 'bodySize'); Reflect.deleteProperty(creature, 'dailySizeGain'); }
+    old.creatures[0]!.growth = 70;
+    const migrated = normalizeCodexState(old as unknown as CodexState);
+    for (const creature of migrated.creatures) {
+      expect(creature.level).toBeGreaterThanOrEqual(1);
+      expect(creature.bodySize).toBeGreaterThanOrEqual(24);
+      expect(creature.bodySize).toBeLessThanOrEqual(sizeCap(creature.level));
+    }
+    expect(migrated.creatures[0]!.level).toBeGreaterThanOrEqual(2);
+  });
+
   it('unlocks achievements idempotently and grants species in the same reducer', () => {
     let state = markFirstLaunch(emptyState(), DAY.toISOString(), 1).state;
     state = advanceOpenTime(state, 3600, DAY, 2).state;
@@ -112,6 +127,17 @@ describe('care, growth and achievements', () => {
 });
 
 describe('evolution rules', () => {
+  it('applies size grades to tank collision and pace without changing legacy residents that have no appearance', () => {
+    const pond = new Pond({ mode: 'single', species: ['clown'] }); pond.reset();
+    const baseSize = pond.fish[0]!.size, baseSpeed = pond.fish[0]!.speed;
+    pond.setAppearances({ clown: { spriteId: 'test-small', name: '小浪', scale: .88 } });
+    expect(pond.fish[0]!.size).toBeLessThan(baseSize);
+    expect(pond.fish[0]!.speed).toBeGreaterThan(baseSpeed);
+    pond.setAppearances({ clown: { spriteId: 'test-giant', name: '大浪', scale: 1.24 } });
+    expect(pond.fish[0]!.size).toBeGreaterThan(baseSize);
+    expect(pond.fish[0]!.speed).toBeLessThan(baseSpeed);
+  });
+
   it('shows exact progress and does not let a branch auto-pick itself', () => {
     let state = markFirstLaunch(emptyState(), DAY.toISOString(), 1).state;
     let creature = state.creatures.find(item => item.speciesId === 'puffer')!;
@@ -130,15 +156,58 @@ describe('evolution rules', () => {
     state = advanceOpenTime(state, 3600, new Date('2026-12-27T10:00:00Z'), 1).state;
     creature = state.creatures.find(item => item.id === creature.id)!;
     const finals = speciesById(state, 'puffer')!.edges.filter(item => item.choiceGroup === 'puffer-final');
-    expect(finals.every(edge => edgeEligibility(state, creature, edge).met)).toBe(true);
-    expect(evolveCreature(state, creature.id, finals[0]!.id, DAY.toISOString()).reason).toBe('not-ready');
-    state = selectEdge(state, creature.id, finals[0]!.id);
+    const ember = finals.find(edge => edge.to === 'ember')!, armor = finals.find(edge => edge.to === 'armor')!;
+    expect(creature.level).toBeGreaterThanOrEqual(3);
+    expect(creature.bodySize).toBeLessThan(60);
+    expect(edgeEligibility(state, creature, ember).met).toBe(true);
+    expect(edgeEligibility(state, creature, armor).met).toBe(false);
+    expect(evolveCreature(state, creature.id, ember.id, DAY.toISOString()).reason).toBe('not-ready');
+    state = selectEdge(state, creature.id, ember.id);
     creature = state.creatures.find(item => item.id === creature.id)!;
-    expect(edgeEligibility(state, creature, finals[0]!).ready).toBe(true);
-    const outcome = evolveCreature(state, creature.id, finals[0]!.id, DAY.toISOString());
+    expect(edgeEligibility(state, creature, ember).ready).toBe(true);
+    const outcome = evolveCreature(state, creature.id, ember.id, DAY.toISOString());
     expect(outcome.evolved).toBe(true);
     expect(outcome.state.creatures.find(item => item.id === creature.id)!.formId).toBe('ember');
+    expect(outcome.state.creatures.find(item => item.id === creature.id)!.level).toBeGreaterThanOrEqual(3);
+    expect(outcome.state.creatures.find(item => item.id === creature.id)!.bodySize).toBeGreaterThanOrEqual(35);
     expect(outcome.state.stats.branches).toBe(1);
+  });
+
+  it('raises the body-size cap by level while daily care only moves size toward that cap', () => {
+    let state = markFirstLaunch(emptyState(), DAY.toISOString(), 1).state;
+    const id = state.creatures.find(item => item.speciesId === 'clown')!.id;
+    let creature = state.creatures.find(item => item.id === id)!;
+    expect(creature).toMatchObject({ level: 1, bodySize: 24 });
+    expect(sizeCap(creature.level)).toBe(36);
+    for (let i = 0; i < 10; i++) state = recordCare(state, 'feed', DAY).state;
+    creature = state.creatures.find(item => item.id === id)!;
+    expect(creature.level).toBeGreaterThanOrEqual(2);
+    expect(creature.bodySize).toBeLessThanOrEqual(30);
+    expect(creature.dailySizeGain).toBe(6);
+    // The next day can fill toward the current cap but can never cross it.
+    for (let i = 0; i < 6; i++) state = recordCare(state, 'feed', new Date('2026-12-26T10:00:00Z')).state;
+    creature = state.creatures.find(item => item.id === id)!;
+    expect(creature.bodySize).toBe(36);
+    const capped = { ...state, creatures: state.creatures.map(item => item.id === id ? { ...item, level: 3, bodySize: 68, dailySizeGain: 0, dailyCare: 0, careDay: '2026-12-28' } : item) };
+    const next = recordCare(capped, 'feed', new Date('2026-12-28T10:00:00Z')).state.creatures.find(item => item.id === id)!;
+    expect(next.bodySize).toBe(68);
+    expect(next.level).toBeLessThanOrEqual(3);
+  });
+
+  it('lets a sturdy puffer take the heavy route while blocking that branch for a compact one', () => {
+    let state = markFirstLaunch(emptyState(), DAY.toISOString(), 1).state;
+    let creature = state.creatures.find(item => item.speciesId === 'puffer')!;
+    creature = { ...creature, formId: 'spike', openSeconds: 1500, level: 3, growth: 85, bodySize: 60, traits: { vitality: 6, spirit: 6, affinity: 2 } };
+    state = { ...state, creatures: state.creatures.map(item => item.id === creature.id ? creature : item) };
+    const edges = speciesById(state, 'puffer')!.edges.filter(edge => edge.choiceGroup === 'puffer-final');
+    const armor = edges.find(edge => edge.to === 'armor')!, ember = edges.find(edge => edge.to === 'ember')!;
+    expect(edgeEligibility(state, creature, armor).met).toBe(true);
+    expect(edgeEligibility(state, creature, ember).met).toBe(false);
+    state = selectEdge(state, creature.id, armor.id);
+    const outcome = evolveCreature(state, creature.id, armor.id, DAY.toISOString());
+    expect(outcome.evolved).toBe(true);
+    expect(outcome.creature?.formId).toBe('armor');
+    expect(outcome.creature?.bodySize).toBe(60);
   });
 
   it('reports a clear requirement and treats solid growth as sufficient for linear species', () => {
@@ -193,6 +262,16 @@ describe('custom species workshop', () => {
     const errors = validateCustomSpecies(createCustomSpecies({ ...draft, id: 'bad' }, []));
     expect(errors.join('；')).toContain('PNG 帧');
     expect(errors.join('；')).toContain('无法从起点到达');
+  });
+
+  it('rejects contradictory or empty body-size conditions in authored routes', () => {
+    const draft = customDraft();
+    draft.edges[0]!.requirements.push({ kind: 'bodySize', min: 70, max: 50 });
+    const errors = validateCustomSpecies(createCustomSpecies({ ...draft, id: 'bad-size' }, []));
+    expect(errors.join('；')).toContain('体型下限不能高于上限');
+    draft.edges[0]!.requirements = draft.edges[0]!.requirements.filter(item => item.kind !== 'bodySize');
+    draft.edges[0]!.requirements.push({ kind: 'bodySize' });
+    expect(validateCustomSpecies(createCustomSpecies({ ...draft, id: 'empty-size' }, [])).join('；')).toContain('至少需要下限或上限之一');
   });
 
   it('publishes immutable versions and roundtrips the export package after validation', () => {

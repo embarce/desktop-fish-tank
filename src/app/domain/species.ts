@@ -11,6 +11,7 @@ export type CareEventKind = 'feed' | 'habitat' | 'social' | 'novelty';
 export type BehaviorTemplate = 'school-fish' | 'hover-fish' | 'bottom-walker' | 'octopus' | 'serpent' | 'swimmer';
 export type SpeciesOrigin = 'system' | 'custom';
 export type FormStyle = 'base' | 'bright' | 'crown' | 'armor' | 'spirit' | 'coral' | 'abyss' | 'gold' | 'jade' | 'ember';
+export type SizeGrade = 'small' | 'balanced' | 'sturdy' | 'giant';
 
 export type BuiltinArt = {
   kind: 'builtin';
@@ -41,6 +42,8 @@ export type EvolutionRequirement =
   | { kind: 'ageSeconds'; value: number }
   | { kind: 'growth'; value: number }
   | { kind: 'trait'; trait: TraitKey; value: number }
+  | { kind: 'level'; value: number }
+  | { kind: 'bodySize'; min?: number; max?: number }
   | { kind: 'achievement'; achievementId: string };
 
 export interface EvolutionEdge {
@@ -103,6 +106,11 @@ export interface Creature {
   appearanceFormId: string | null;
   openSeconds: number;
   growth: number;
+  /** Persistent maturity across forms. Level controls the upper bound of body size. */
+  level: number;
+  levelProgress: number;
+  /** Actual body size 0–100. It only grows toward sizeCap(level), never decays. */
+  bodySize: number;
   traits: TraitState;
   care: CareState;
   /** Optional care emphasis. It only adds a small daily growth bonus and never locks a branch. */
@@ -118,6 +126,7 @@ export interface Creature {
   dailyCare: number;
   dailyGrowth: number;
   dailyOpenSeconds: number;
+  dailySizeGain: number;
 }
 
 export type AchievementMetric =
@@ -176,6 +185,21 @@ export const TRAIT_LABELS: Record<TraitKey, string> = {
   affinity: '亲和',
 };
 
+export const LEVEL_MAX = 5;
+export const SIZE_GRADE_LABELS: Record<SizeGrade, string> = {
+  small: '小巧',
+  balanced: '匀称',
+  sturdy: '壮硕',
+  giant: '巨型',
+};
+
+export const SIZE_GRADE_SCALE: Record<SizeGrade, number> = {
+  small: 0.88,
+  balanced: 1,
+  sturdy: 1.12,
+  giant: 1.24,
+};
+
 export const TEMPLATE_LABELS: Record<BehaviorTemplate, string> = {
   'school-fish': '群游鱼',
   'hover-fish': '悬浮生物',
@@ -207,15 +231,18 @@ function edge(id: string, from: string, to: string, label: string, requirements:
   return { id, from, to, label, requirements, ...extra };
 }
 
-const grow = (minutes: number, growth: number): EvolutionRequirement[] => [
+const grow = (minutes: number, growth: number, level = 2): EvolutionRequirement[] => [
   { kind: 'ageSeconds', value: minutes * 60 },
   { kind: 'growth', value: growth },
+  { kind: 'level', value: level },
 ];
 
-const branch = (minutes: number, trait: TraitKey, level: number): EvolutionRequirement[] => [
+const branch = (minutes: number, trait: TraitKey, traitLevel: number, size: { min?: number; max?: number }): EvolutionRequirement[] => [
   { kind: 'ageSeconds', value: minutes * 60 },
   { kind: 'growth', value: 80 },
-  { kind: 'trait', trait, value: level },
+  { kind: 'level', value: 3 },
+  { kind: 'trait', trait, value: traitLevel },
+  { kind: 'bodySize', ...size },
 ];
 
 export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
@@ -229,7 +256,7 @@ export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
     ],
     edges: [
       edge('clown-young', 'fry', 'reef', '熟悉礁石', grow(8, 20)),
-      edge('clown-adult', 'reef', 'anemone', '成为伴生者', grow(18, 80)),
+      edge('clown-adult', 'reef', 'anemone', '成为伴生者', grow(18, 80, 3)),
     ],
   },
   {
@@ -242,7 +269,7 @@ export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
     ],
     edges: [
       edge('tangyoung', 'fry', 'reef', '学会巡礁', grow(9, 20)),
-      edge('tangtide', 'reef', 'tide', '留住潮纹', grow(20, 80)),
+      edge('tangtide', 'reef', 'tide', '留住潮纹', grow(20, 80, 3)),
     ],
   },
   {
@@ -251,13 +278,13 @@ export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
     forms: [
       builtinForm('fry', '幼豚', '圆圆的一小团，遇到水面涟漪会先停住。', 'puffer', 'base', .84),
       builtinForm('spike', '刺豚', '已经学会在受惊时鼓起，也愿意追着鱼食游一小段。', 'puffer', 'bright', .98),
-      builtinForm('ember', '霞光豚', '活泼路线：身体边缘带暖金色，喜欢在喂食时冲到前面。', 'puffer', 'ember', 1.08),
+      builtinForm('ember', '霞光豚', '灵性路线：身体边缘带暖金色，喜欢在石洞与水面之间来回探索。', 'puffer', 'ember', 1.08),
       builtinForm('armor', '重甲豚', '活力路线：鳞片更厚，浮停时像一枚安静的小盾。', 'puffer', 'armor', 1.14),
     ],
     edges: [
       edge('puffer-adult', 'fry', 'spike', '长成刺豚', grow(10, 24)),
-      edge('puffer-ember', 'spike', 'ember', '霞光路线', branch(22, 'vitality', 2), { choiceGroup: 'puffer-final' }),
-      edge('puffer-armor', 'spike', 'armor', '重甲路线', branch(22, 'spirit', 2), { choiceGroup: 'puffer-final' }),
+      edge('puffer-ember', 'spike', 'ember', '霞光路线', branch(22, 'spirit', 2, { max: 59 }), { choiceGroup: 'puffer-final' }),
+      edge('puffer-armor', 'spike', 'armor', '重甲路线', branch(22, 'vitality', 2, { min: 60 }), { choiceGroup: 'puffer-final' }),
     ],
   },
   {
@@ -270,7 +297,7 @@ export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
     ],
     edges: [
       edge('angel-tall', 'fry', 'tallfin', '展开长鳍', grow(10, 22)),
-      edge('angel-crown', 'tallfin', 'crown', '凝成潮冠', grow(20, 80)),
+      edge('angel-crown', 'tallfin', 'crown', '凝成潮冠', grow(20, 80, 3)),
     ],
   },
   {
@@ -284,8 +311,8 @@ export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
     ],
     edges: [
       edge('turtle-young', 'hatchling', 'cruiser', '熟悉礁床', grow(14, 28)),
-      edge('turtle-star', 'cruiser', 'star', '星甲路线', branch(30, 'spirit', 2), { choiceGroup: 'turtle-final' }),
-      edge('turtle-reef', 'cruiser', 'reef', '古礁路线', branch(30, 'affinity', 2), { choiceGroup: 'turtle-final' }),
+      edge('turtle-star', 'cruiser', 'star', '星甲路线', branch(30, 'spirit', 2, { max: 59 }), { choiceGroup: 'turtle-final' }),
+      edge('turtle-reef', 'cruiser', 'reef', '古礁路线', branch(30, 'affinity', 2, { min: 60 }), { choiceGroup: 'turtle-final' }),
     ],
   },
   {
@@ -299,8 +326,8 @@ export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
     ],
     edges: [
       edge('octo-shift', 'fry', 'shifter', '学会变色', grow(10, 24)),
-      edge('octo-weaver', 'shifter', 'weaver', '珊瑚路线', branch(22, 'spirit', 2), { choiceGroup: 'octo-final' }),
-      edge('octo-ink', 'shifter', 'inktide', '墨潮路线', branch(22, 'vitality', 2), { choiceGroup: 'octo-final' }),
+      edge('octo-weaver', 'shifter', 'weaver', '珊瑚路线', branch(22, 'spirit', 2, { max: 59 }), { choiceGroup: 'octo-final' }),
+      edge('octo-ink', 'shifter', 'inktide', '墨潮路线', branch(22, 'vitality', 2, { min: 60 }), { choiceGroup: 'octo-final' }),
     ],
   },
   {
@@ -314,8 +341,8 @@ export const SYSTEM_SPECIES: readonly SpeciesDefinition[] = [
     ],
     edges: [
       edge('seahorse-coral', 'fry', 'coral', '熟悉珊瑚', grow(12, 26)),
-      edge('seahorse-crown', 'coral', 'crown', '潮冠路线', branch(26, 'spirit', 2), { choiceGroup: 'seahorse-final' }),
-      edge('seahorse-jade', 'coral', 'jade', '澜尾路线', branch(26, 'affinity', 2), { choiceGroup: 'seahorse-final' }),
+      edge('seahorse-crown', 'coral', 'crown', '潮冠路线', branch(26, 'spirit', 2, { max: 59 }), { choiceGroup: 'seahorse-final' }),
+      edge('seahorse-jade', 'coral', 'jade', '澜尾路线', branch(26, 'affinity', 2, { min: 60 }), { choiceGroup: 'seahorse-final' }),
     ],
   },
   {
@@ -395,6 +422,48 @@ export function formIndex(species: SpeciesDefinition, formId: string): number {
   return Math.max(0, species.forms.findIndex(form => form.id === formId));
 }
 
+/** A branching form is terminal even when it sits at index 2 or 3; terminal forms can reach Lv.5. */
+export function formLevelCap(species: SpeciesDefinition | undefined, formId: string): number {
+  if (!species) return 2;
+  const index = formIndex(species, formId);
+  if (!species.edges.some(edge => edge.from === formId)) return LEVEL_MAX;
+  return index === 0 ? 2 : 4;
+}
+
+/** Level 1 may grow to 36; each level opens another 16 points, so only Lv.5 reaches 100. */
+export function sizeCap(level: number): number {
+  return Math.min(100, 20 + Math.max(1, Math.min(LEVEL_MAX, Math.round(level))) * 16);
+}
+
+export function sizeGrade(bodySize: number): SizeGrade {
+  const value = Math.max(0, bodySize);
+  return value >= 85 ? 'giant' : value >= 60 ? 'sturdy' : value >= 35 ? 'balanced' : 'small';
+}
+
+export function levelThreshold(level: number): number {
+  return 20 + (Math.max(1, level) - 1) * 5;
+}
+
+function levelUp(creature: Creature, species: SpeciesDefinition | undefined, growth: number): void {
+  const cap = formLevelCap(species, creature.formId);
+  creature.level = Math.max(1, Math.min(LEVEL_MAX, Math.round(creature.level || 1)));
+  creature.levelProgress = Math.max(0, creature.levelProgress || 0) + Math.max(0, growth);
+  while (creature.level < cap && creature.levelProgress >= levelThreshold(creature.level)) {
+    creature.levelProgress -= levelThreshold(creature.level);
+    creature.level += 1;
+  }
+  if (creature.level >= LEVEL_MAX) creature.levelProgress = 0;
+}
+
+function growBodySize(creature: Creature, amount: number): void {
+  const used = Math.max(0, Math.min(6, creature.dailySizeGain ?? 0));
+  if (!(amount > 0) || used >= 6) return;
+  const allowed = Math.min(amount, 6 - used);
+  const current = Math.max(0, creature.bodySize || 0), cap = sizeCap(creature.level || 1);
+  const applied = Math.min(allowed, Math.max(0, cap - current));
+  if (applied > 0) { creature.bodySize = Math.min(cap, current + applied); creature.dailySizeGain = used + applied; }
+}
+
 export function activeCreature(state: CodexState, speciesId: string): Creature | undefined {
   return state.creatures.find(item => item.speciesId === speciesId && item.status !== 'completed' && item.status !== 'archived');
 }
@@ -412,28 +481,41 @@ export function requirementMet(state: CodexState, creature: Creature, requiremen
     case 'ageSeconds': return creature.openSeconds >= requirement.value;
     case 'growth': return creature.growth >= requirement.value;
     case 'trait': return traitLevel(creature.traits[requirement.trait]) >= requirement.value;
+    case 'level': return (creature.level || 1) >= requirement.value;
+    case 'bodySize': return (requirement.min === undefined || creature.bodySize >= requirement.min) && (requirement.max === undefined || creature.bodySize <= requirement.max);
     case 'achievement': return Boolean(state.unlockedAchievements[requirement.achievementId]);
   }
 }
 
-export type RequirementProgress = { requirement: EvolutionRequirement; current: number; target: number; ratio: number; met: boolean; label: string };
+export type RequirementProgress = { requirement: EvolutionRequirement; current: number; target: number; ratio: number; met: boolean; label: string; statusText: string };
 
 export function describeRequirement(requirement: EvolutionRequirement): string {
   switch (requirement.kind) {
     case 'ageSeconds': return `开缸陪伴 ${Math.ceil(requirement.value / 60)} 分钟`;
     case 'growth': return `当前形态成长达到 ${requirement.value}`;
     case 'trait': return `${TRAIT_LABELS[requirement.trait]}达到 ${requirement.value} 级`;
+    case 'level': return `进化等级达到 Lv.${requirement.value}`;
+    case 'bodySize': {
+      if (requirement.min !== undefined && requirement.max !== undefined) return `体型值在 ${requirement.min}–${requirement.max} 之间`;
+      if (requirement.max !== undefined) return `体型不超过 ${requirement.max}（${SIZE_GRADE_LABELS[sizeGrade(requirement.max)]}或更小）`;
+      return `体型达到 ${requirement.min ?? 0}（${SIZE_GRADE_LABELS[sizeGrade(requirement.min ?? 0)]}或更大）`;
+    }
     case 'achievement': return `达成成就「${ACHIEVEMENT_BY_ID[requirement.achievementId]?.label ?? requirement.achievementId}」`;
   }
 }
 
 export function requirementProgress(state: CodexState, creature: Creature, requirement: EvolutionRequirement): RequirementProgress {
-  let current = 0, target = 1;
-  if (requirement.kind === 'ageSeconds') { current = creature.openSeconds; target = requirement.value; }
-  else if (requirement.kind === 'growth') { current = creature.growth; target = requirement.value; }
-  else if (requirement.kind === 'trait') { current = traitLevel(creature.traits[requirement.trait]); target = requirement.value; }
-  else { current = state.unlockedAchievements[requirement.achievementId] ? 1 : 0; target = 1; }
-  return { requirement, current, target, ratio: Math.max(0, Math.min(1, target > 0 ? current / target : 1)), met: requirementMet(state, creature, requirement), label: describeRequirement(requirement) };
+  let current = 0, target = 1, ratio = 0, met = requirementMet(state, creature, requirement), statusText = '';
+  if (requirement.kind === 'ageSeconds') { current = creature.openSeconds; target = requirement.value; ratio = target > 0 ? current / target : 1; statusText = `${Math.floor(current / 60)} / ${Math.ceil(target / 60)} 分钟`; }
+  else if (requirement.kind === 'growth') { current = creature.growth; target = requirement.value; ratio = target > 0 ? current / target : 1; statusText = `${Math.round(current)} / ${target}`; }
+  else if (requirement.kind === 'trait') { current = traitLevel(creature.traits[requirement.trait]); target = requirement.value; ratio = target > 0 ? current / target : 1; statusText = `Lv.${current} / Lv.${target}`; }
+  else if (requirement.kind === 'level') { current = creature.level || 1; target = requirement.value; ratio = target > 0 ? current / target : 1; statusText = `Lv.${current} / Lv.${target}`; }
+  else if (requirement.kind === 'bodySize') {
+    current = creature.bodySize;
+    if (requirement.max !== undefined) { target = requirement.max; ratio = met ? 1 : Math.max(0, Math.min(1, target / Math.max(1, current))); statusText = met ? `${Math.round(current)} · ${SIZE_GRADE_LABELS[sizeGrade(current)]}` : `当前 ${Math.round(current)}，需不高于 ${target}`; }
+    else { target = requirement.min ?? 0; ratio = target > 0 ? current / target : 1; statusText = `${Math.round(current)} / ${target} · ${SIZE_GRADE_LABELS[sizeGrade(current)]}`; }
+  } else { current = state.unlockedAchievements[requirement.achievementId] ? 1 : 0; target = 1; ratio = current; statusText = current ? '已满足' : '尚未达成'; }
+  return { requirement, current, target, ratio: Math.max(0, Math.min(1, ratio)), met, label: describeRequirement(requirement), statusText: met && requirement.kind !== 'bodySize' ? '已满足' : statusText };
 }
 
 export function availableEdges(state: CodexState, creature: Creature): EvolutionEdge[] {
@@ -519,10 +601,27 @@ function createCreature(state: CodexState, species: SpeciesDefinition, name: str
   return {
     id: `creature-${state.nextCreatureId++}`,
     name, speciesId: species.id, speciesVersion: species.version, formId: species.rootFormId, appearanceFormId: null,
-    openSeconds: 0, growth: 0, traits: { vitality: 0, spirit: 0, affinity: 0 }, care: { fullness: 64, calm: 62, curiosity: 64 }, focus: null,
+    openSeconds: 0, growth: 0, level: 1, levelProgress: 0, bodySize: 24,
+    traits: { vitality: 0, spirit: 0, affinity: 0 }, care: { fullness: 64, calm: 62, curiosity: 64 }, focus: null,
     selectedEdgeId: null, inTank, status: inTank ? 'active' : 'resting', acquiredAt: now, updatedAt: now, evolvedAt: null, history: [],
-    careDay: '', dailyCare: 0, dailyGrowth: 0, dailyOpenSeconds: 0,
+    careDay: '', dailyCare: 0, dailyGrowth: 0, dailyOpenSeconds: 0, dailySizeGain: 0,
   };
+}
+
+/** Backfill save files created before level and body size existed. It never lowers an explicit value. */
+export function normalizeCodexState(input: CodexState): CodexState {
+  const next = cloneState(input);
+  for (const creature of next.creatures) {
+    const species = speciesById(next, creature.speciesId, creature.speciesVersion);
+    const capLevel = formLevelCap(species, creature.formId);
+    const inferredLevel = 1 + Math.min(LEVEL_MAX - 1, Math.max(0, creature.history?.length ?? 0) * 2 + Math.floor(Math.max(0, creature.growth ?? 0) / 40));
+    creature.level = Math.max(1, Math.min(capLevel, Math.round(creature.level ?? inferredLevel)));
+    creature.levelProgress = Math.max(0, Math.min(levelThreshold(creature.level) - 1, creature.levelProgress ?? ((creature.growth ?? 0) * .4) % levelThreshold(creature.level)));
+    const inferredSize = 24 + Math.max(0, creature.growth ?? 0) * .25 + Math.max(0, creature.history?.length ?? 0) * 8;
+    creature.bodySize = Math.max(0, Math.min(sizeCap(creature.level), creature.bodySize ?? inferredSize));
+    creature.dailySizeGain = Math.max(0, Math.min(6, creature.dailySizeGain ?? 0));
+  }
+  return next;
 }
 
 export function condenseCreature(state: CodexState, speciesId: string, name?: string, now = new Date().toISOString()): { state: CodexState; creature?: Creature } {
@@ -604,7 +703,7 @@ function scrubDay(state: CodexState, day: string): void {
   if (!state.stats.lastOpenDay) { state.stats.lastOpenDay = day; }
   else if (day > state.stats.lastOpenDay) { state.stats.lastOpenDay = day; state.stats.openDays += 1; }
   for (const creature of state.creatures) {
-    if (creature.careDay !== day) { creature.careDay = day; creature.dailyCare = 0; creature.dailyGrowth = 0; creature.dailyOpenSeconds = 0; }
+    if (creature.careDay !== day) { creature.careDay = day; creature.dailyCare = 0; creature.dailyGrowth = 0; creature.dailyOpenSeconds = 0; creature.dailySizeGain = 0; }
   }
 }
 
@@ -632,7 +731,8 @@ export function recordCare(state: CodexState, kind: CareEventKind, now = new Dat
   const stamp = now.toISOString();
   let anyChanged = false;
   for (const creature of residents) {
-    if (creature.careDay !== day) { creature.careDay = day; creature.dailyCare = 0; creature.dailyGrowth = 0; creature.dailyOpenSeconds = 0; }
+    const species = speciesById(next, creature.speciesId, creature.speciesVersion);
+    if (creature.careDay !== day) { creature.careDay = day; creature.dailyCare = 0; creature.dailyGrowth = 0; creature.dailyOpenSeconds = 0; creature.dailySizeGain = 0; }
     if (creature.dailyCare >= 6) continue;
     creature.dailyCare += 1;
     anyChanged = true;
@@ -653,9 +753,12 @@ export function recordCare(state: CodexState, kind: CareEventKind, now = new Dat
     if (creature.dailyGrowth < 20) {
       const careTrait: TraitKey = kind === 'feed' ? 'vitality' : kind === 'social' ? 'affinity' : 'spirit';
       const gain = Math.min(creature.focus === careTrait ? 5 : 4, 20 - creature.dailyGrowth);
+      const actual = Math.min(gain, Math.max(0, 100 - creature.growth));
       creature.growth = Math.min(100, creature.growth + gain);
       creature.dailyGrowth += gain;
+      levelUp(creature, species, actual);
     }
+    growBodySize(creature, kind === 'feed' ? 2 : kind === 'novelty' ? 1.4 : kind === 'habitat' ? 1.2 : 1);
   }
   const result = reconcileAchievements(next, stamp);
   if (!anyChanged) return { state: bump(result.state), changed: false, reason: 'capped', newlyUnlocked: result.unlocked };
@@ -673,18 +776,21 @@ export function advanceOpenTime(state: CodexState, seconds: number, now = new Da
   const stamp = now.toISOString();
   for (const creature of next.creatures) {
     if (!creature.inTank || creature.status !== 'active') continue;
-    if (creature.careDay !== day) { creature.careDay = day; creature.dailyCare = 0; creature.dailyGrowth = 0; creature.dailyOpenSeconds = 0; }
+    const species = speciesById(next, creature.speciesId, creature.speciesVersion);
+    if (creature.careDay !== day) { creature.careDay = day; creature.dailyCare = 0; creature.dailyGrowth = 0; creature.dailyOpenSeconds = 0; creature.dailySizeGain = 0; }
     creature.openSeconds += add;
+    if (creature.speciesId === 'koi') creature.openSeconds = Math.max(creature.openSeconds, Math.max(0, Math.floor(koiSeconds ?? 0)));
+    if (creature.speciesId === 'koi') syncKoiStage(creature);
     const billable = Math.min(add, Math.max(0, 3600 - creature.dailyOpenSeconds));
     creature.dailyOpenSeconds += billable;
-    creature.growth = Math.min(100, creature.growth + billable / 60);
+    const growth = billable / 60;
+    const actual = Math.min(growth, Math.max(0, 100 - creature.growth));
+    creature.growth = Math.min(100, creature.growth + growth);
+    levelUp(creature, species, actual);
+    growBodySize(creature, billable / 1800);
     creature.care.fullness = Math.max(24, creature.care.fullness - billable / 420);
     creature.care.calm = Math.max(30, creature.care.calm - billable / 720);
     creature.care.curiosity = Math.max(28, creature.care.curiosity - billable / 600);
-    if (creature.speciesId === 'koi') {
-      creature.openSeconds = Math.max(creature.openSeconds, Math.max(0, Math.floor(koiSeconds ?? 0)));
-      syncKoiStage(creature);
-    }
     creature.updatedAt = stamp;
   }
   const result = reconcileAchievements(next, stamp);
@@ -843,6 +949,15 @@ export function validateCustomSpecies(species: SpeciesDefinition): string[] {
     if (!ids.has(edge.from) || !ids.has(edge.to)) errors.push(`路线「${edge.label}」连接了不存在的形态`);
     if (edge.from === edge.to) errors.push(`路线「${edge.label}」不能让形态回到自身`);
     const list = adjacency.get(edge.from) ?? []; list.push(edge.to); adjacency.set(edge.from, list);
+    for (const requirement of edge.requirements) {
+      if (requirement.kind === 'level' && (!Number.isFinite(requirement.value) || requirement.value < 1 || requirement.value > LEVEL_MAX)) errors.push(`路线「${edge.label}」的等级条件必须在 1–${LEVEL_MAX} 之间`);
+      if (requirement.kind === 'bodySize') {
+        if (requirement.min !== undefined && (!Number.isFinite(requirement.min) || requirement.min < 0 || requirement.min > 100)) errors.push(`路线「${edge.label}」的体型下限必须在 0–100 之间`);
+        if (requirement.max !== undefined && (!Number.isFinite(requirement.max) || requirement.max < 0 || requirement.max > 100)) errors.push(`路线「${edge.label}」的体型上限必须在 0–100 之间`);
+        if (requirement.min !== undefined && requirement.max !== undefined && requirement.min > requirement.max) errors.push(`路线「${edge.label}」的体型下限不能高于上限`);
+        if (requirement.min === undefined && requirement.max === undefined) errors.push(`路线「${edge.label}」的体型条件至少需要下限或上限之一`);
+      }
+    }
   }
   const reached = new Set<string>(); const stack = [species.rootFormId];
   while (stack.length) { const id = stack.pop()!; if (reached.has(id)) continue; reached.add(id); stack.push(...(adjacency.get(id) ?? [])); }
@@ -922,6 +1037,8 @@ export interface CompiledResidentVisual {
   baseKind: CreatureKind;
   style: FormStyle;
   scale: number;
+  bodyScale: number;
+  sizeGrade: SizeGrade;
   koiStage?: KoiStage;
   template: BehaviorTemplate;
   customFrames?: string[];
@@ -936,12 +1053,16 @@ export function compiledVisual(state: CodexState, speciesId: string): CompiledRe
   const formId = creature?.appearanceFormId ?? creature?.formId ?? species.rootFormId;
   const form = formOf(species, formId) ?? species.forms[0];
   if (!form) return undefined;
+  const grade = sizeGrade(creature?.bodySize ?? 24);
+  const gradeScale = SIZE_GRADE_SCALE[grade];
   if (form.art.kind === 'custom') {
-    return { speciesId, creatureId: creature?.id, name: creature?.name ?? species.name, formId, appearanceFormId: creature?.appearanceFormId ?? null, spriteKey: `${species.id}@${species.version}:${form.id}`, baseKind: TEMPLATE_BASE[species.template], style: 'base', scale: 1, template: species.template, customFrames: form.art.frames, customWidth: form.art.width, customHeight: form.art.height };
+    const baseScale = Math.max(form.art.width, form.art.height) / 32;
+    return { speciesId, creatureId: creature?.id, name: creature?.name ?? species.name, formId, appearanceFormId: creature?.appearanceFormId ?? null, spriteKey: `${species.id}@${species.version}:${form.id}:${grade}`, baseKind: TEMPLATE_BASE[species.template], style: 'base', scale: gradeScale, bodyScale: baseScale * gradeScale, sizeGrade: grade, template: species.template, customFrames: form.art.frames, customWidth: form.art.width, customHeight: form.art.height };
   }
+  const finalScale = (form.art.scale ?? 1) * gradeScale;
   return {
     speciesId, creatureId: creature?.id, name: creature?.name ?? species.name, formId, appearanceFormId: creature?.appearanceFormId ?? null,
-    spriteKey: `builtin:${form.art.baseKind}:${form.art.style}:${form.art.koiStage ?? ''}:${form.art.scale ?? 1}`,
-    baseKind: form.art.baseKind, style: form.art.style, scale: form.art.scale ?? 1, koiStage: form.art.koiStage, template: species.template,
+    spriteKey: `builtin:${form.art.baseKind}:${form.art.style}:${form.art.koiStage ?? ''}:${finalScale.toFixed(3)}:${grade}`,
+    baseKind: form.art.baseKind, style: form.art.style, scale: finalScale, bodyScale: finalScale, sizeGrade: grade, koiStage: form.art.koiStage, template: species.template,
   };
 }

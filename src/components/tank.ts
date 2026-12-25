@@ -533,7 +533,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   /** Compile the codex's chosen forms into drawable frames and hand them to the Pond. */
   const applyCodexState = async (next: CodexState): Promise<void> => {
     codex = next;
-    const appearances: Record<string, { spriteId: string; name: string; latin: string; blurb: string }> = {};
+    const appearances: Record<string, { spriteId: string; name: string; latin: string; blurb: string; scale: number }> = {};
     for (const species of SYSTEM_SPECIES) {
       const leader = activeCreature(next, species.id);
       if (!leader?.inTank) continue;
@@ -541,7 +541,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
       if (!visual) continue;
       await registerCompiledVisual(visual);
       const form = formOf(species, visual.appearanceFormId ?? visual.formId);
-      appearances[species.id] = { spriteId: visual.spriteKey, name: leader.name, latin: species.latin, blurb: form?.description ?? species.description };
+      appearances[species.id] = { spriteId: visual.spriteKey, name: leader.name, latin: species.latin, blurb: form?.description ?? species.description, scale: visual.bodyScale };
     }
     pond.setAppearances(appearances);
     const extras = [];
@@ -556,7 +556,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
       extras.push({
         id: creature.id, kind: visual.baseKind, spriteId: visual.spriteKey, name: creature.name,
         latin: species.latin, blurb: form?.description ?? species.description,
-        size: Math.max(.55, Math.min(1.8, (visual.customWidth ?? 32) / 32)),
+        size: Math.max(.55, Math.min(2.2, visual.bodyScale)),
       });
     }
     pond.setExtraResidents(extras);

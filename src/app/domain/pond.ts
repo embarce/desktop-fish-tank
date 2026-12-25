@@ -499,7 +499,13 @@ export class Pond {
     fish.displayName = appearance.name;
     if (appearance.latin) fish.displayLatin = appearance.latin;
     if (appearance.blurb) fish.displayBlurb = appearance.blurb;
-    if (appearance.scale) fish.size = Math.max(.45, Math.min(2.2, creatureDesign(fish.kind, fish.koi?.stage).size * appearance.scale));
+    if (appearance.scale) {
+      fish.size = Math.max(.45, Math.min(2.2, creatureDesign(fish.kind, fish.koi?.stage).size * appearance.scale));
+      // Smaller residents turn and cruise a little faster; larger residents trade pace and
+      // shelter access for presence. Default legacy residents have no appearance scale and
+      // therefore keep their tuned movement exactly.
+      fish.speed *= Math.max(.9, Math.min(1.06, 1.24 - appearance.scale * .24));
+    }
   }
 
   private makeCreature(kind: CreatureKind, index: number, slot: Slot): Fish {

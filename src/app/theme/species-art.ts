@@ -89,11 +89,11 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-async function customFrames(art: Extract<FormArt, { kind: 'custom' }>): Promise<HTMLCanvasElement[]> {
+async function customFrames(art: Extract<FormArt, { kind: 'custom' }>, scale = 1): Promise<HTMLCanvasElement[]> {
   const frames: HTMLCanvasElement[] = [];
   for (const src of art.frames.slice(0, 3)) {
     const image = await loadImage(src);
-    const canvas = document.createElement('canvas'); canvas.width = art.width; canvas.height = art.height;
+    const canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(art.width * scale)); canvas.height = Math.max(1, Math.round(art.height * scale));
     const ctx = canvas.getContext('2d')!; ctx.imageSmoothingEnabled = false;
     ctx.drawImage(image, 0, 0, art.width, art.height);
     frames.push(canvas);
@@ -107,7 +107,7 @@ export async function registerCompiledVisual(visual: CompiledResidentVisual): Pr
   if (hasRuntimeSprite(visual.spriteKey)) return;
   if (visual.customFrames) {
     try {
-      const frames = await customFrames({ kind: 'custom', width: visual.customWidth ?? 32, height: visual.customHeight ?? 32, frames: visual.customFrames });
+      const frames = await customFrames({ kind: 'custom', width: visual.customWidth ?? 32, height: visual.customHeight ?? 32, frames: visual.customFrames }, visual.scale);
       registerRuntimeSprite(visual.spriteKey, frames);
     } catch (error) { console.warn('[species] custom sprite unavailable', error); }
     return;

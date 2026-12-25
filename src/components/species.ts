@@ -5,9 +5,9 @@ import {
   ACHIEVEMENTS, ACHIEVEMENT_BY_ID, TEMPLATE_LABELS, TRAIT_LABELS,
   achievementProgress, activeCreature, allLatestSpecies, availableEdges,
   condenseCreature, customPackage, edgeEligibility, evolveCreature, formOf, importCustomSpecies,
-  initialCustomDraft, latestCustomSpecies, migrateCreatureVersion, publishCustomSpecies, renameCreature,
+  initialCustomDraft, latestCustomSpecies, LEVEL_MAX, levelThreshold, migrateCreatureVersion, publishCustomSpecies, renameCreature,
   selectEdge, setAppearanceForm, setCreatureArchived, setCreatureInTank, setGrowthFocus, speciesById, traitLevel,
-  type BehaviorTemplate, type CodexState, type Creature, type CustomDraft, type EvolutionEdge,
+  sizeCap, sizeGrade, SIZE_GRADE_LABELS, type BehaviorTemplate, type CodexState, type Creature, type CustomDraft, type EvolutionEdge,
   type FormDefinition, type SpeciesDefinition,
 } from '../app/domain/species';
 import { previewFormCanvas } from '../app/theme/species-art';
@@ -65,7 +65,7 @@ function editableDraft(name: string, frames: string[], template: BehaviorTemplat
   const root = initialCustomDraft(name, frames, template, 32, 32, accent);
   root.latin = latin; root.description = description;
   root.forms.push({ id: 'adult', name: '成长形态', description: '从起点继续长大后的样子。', art: { kind: 'custom', width: 32, height: 32, frames: [...frames] } });
-  root.edges = [{ id: 'origin-adult', from: 'origin', to: 'adult', label: '第一次成长', requirements: [{ kind: 'ageSeconds', value: 900 }, { kind: 'growth', value: 40 }] }];
+  root.edges = [{ id: 'origin-adult', from: 'origin', to: 'adult', label: '第一次成长', requirements: [{ kind: 'ageSeconds', value: 900 }, { kind: 'growth', value: 40 }, { kind: 'level', value: 2 }] }];
   return root;
 }
 
@@ -211,7 +211,7 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
         const form = formOf(species, creature.appearanceFormId ?? creature.formId);
         const item = el('button', { type: 'button', class: 'sp-creature-row', 'aria-pressed': selectedCreatureId === creature.id }, [
           el('div', {}, [el('strong', {}, [creature.name]), el('small', {}, [`${species?.name ?? '未知物种'} · ${form?.name ?? creature.formId}`])]),
-          el('div', { class: 'sp-row-meta' }, [el('span', {}, [formatAge(creature.openSeconds)]), el('b', {}, [creature.status === 'completed' ? '化龙完成' : `${Math.round(creature.growth)} / 100`])]),
+          el('div', { class: 'sp-row-meta' }, [el('span', {}, [`Lv.${creature.level} · ${SIZE_GRADE_LABELS[sizeGrade(creature.bodySize)]} · ${formatAge(creature.openSeconds)}`]), el('b', {}, [creature.status === 'completed' ? '化龙完成' : `${Math.round(creature.growth)} / 100`])]),
         ]);
         item.addEventListener('click', () => { selectedSpeciesId = creature.speciesId; selectedCreatureId = creature.id; render(); }); list.append(item);
       }
@@ -271,14 +271,14 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
     for (const edge of edges) {
       const eligible = edgeEligibility(state, creature, edge);
       const requirements = el('div', { class: 'sp-requirements' });
-      for (const item of eligible.progress) requirements.append(el('div', { class: 'sp-req' }, [el('span', {}, [item.label]), progressBar(item.current, item.target, item.label), el('small', {}, [item.met ? '已满足' : `${item.current} / ${item.target}`])]));
+      for (const item of eligible.progress) requirements.append(el('div', { class: 'sp-req' }, [el('span', {}, [item.label]), progressBar(item.current, item.target, item.label), el('small', {}, [item.statusText])]));
       const actions = el('div', { class: 'sp-action-row' });
       if (edge.choiceGroup) {
         const choose = actionButton(eligible.selected ? '已选这条路线' : '选择这条路线', async () => { const next = selectEdge(state, creature.id, edge.id); await mutate(() => ({ state: next, result: null, changed: next !== state })); setStatus(`已选择「${eligible.targetName}」路线。`); render(); }, eligible.selected ? 'ghost' : 'primary', eligible.selected);
         actions.append(choose);
       }
       if (edge.special === 'guardian-dragon') actions.append(el('span', { class: 'sp-note' }, ['打开鱼缸，轻点顶部的「鱼跃龙门」迎门。']));
-      else actions.append(actionButton(eligible.ready ? '准备进化' : '还差一些条件', () => evolve(creature, edge), 'primary', !eligible.ready));
+      else actions.append(actionButton(eligible.ready ? '准备进化' : eligible.met && edge.choiceGroup ? '先选择这条路线' : '还差一些条件', () => evolve(creature, edge), 'primary', !eligible.ready));
       wrap.append(el('section', { class: `sp-edge ${eligible.selected ? 'selected' : ''}` }, [el('div', { class: 'sp-edge-head' }, [el('strong', {}, [edge.label]), el('span', {}, [`→ ${eligible.targetName}`])]), requirements, actions]));
     }
     return wrap;
@@ -292,9 +292,16 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
     wrap.append(el('div', { class: 'sp-name-row' }, [name, rename]));
     wrap.append(el('div', { class: 'sp-stat-grid' }, [
       el('div', {}, [el('small', {}, ['当前形态']), el('strong', {}, [currentForm.name])]),
-      el('div', {}, [el('small', {}, ['潮龄']), el('strong', {}, [formatAge(creature.openSeconds)])]),
+      el('div', {}, [el('small', {}, ['进化等级']), el('strong', {}, [`Lv.${creature.level} / ${LEVEL_MAX}`])]),
       el('div', {}, [el('small', {}, ['当前成长']), el('strong', {}, [`${Math.round(creature.growth)} / 100`])]),
+      el('div', {}, [el('small', {}, ['实际体型']), el('strong', {}, [`${SIZE_GRADE_LABELS[sizeGrade(creature.bodySize)]} · ${Math.round(creature.bodySize)} / ${sizeCap(creature.level)}`])]),
+      el('div', {}, [el('small', {}, ['潮龄']), el('strong', {}, [formatAge(creature.openSeconds)])]),
       el('div', {}, [el('small', {}, ['陪伴状态']), el('strong', {}, [creature.inTank ? '正在鱼缸' : creature.status === 'archived' ? '已归档' : '待机冻结'])]),
+    ]));
+    wrap.append(el('div', { class: 'sp-growth-meters' }, [
+      el('div', {}, [el('span', {}, [creature.level >= 5 ? '等级已满' : '下一等级进度']), progressBar(creature.level >= 5 ? levelThreshold(5) : creature.levelProgress, levelThreshold(Math.min(5, creature.level)), `${creature.name}进化等级进度`), el('small', {}, [creature.level >= 5 ? '已满级' : `${Math.round(creature.levelProgress)} / ${levelThreshold(creature.level)}`])]),
+      el('div', {}, [el('span', {}, ['实际体型']), progressBar(creature.bodySize, sizeCap(creature.level), `${creature.name}实际体型`), el('small', {}, [`${Math.round(creature.bodySize)} / ${sizeCap(creature.level)}`])]),
+      el('p', {}, ['等级只提高体型上限；喂食、入栖、陪伴和开缸时间在每日上限内推动实际体型。体型会改变速度、碰撞范围与部分栖位资格。']),
     ]));
     wrap.append(progressBar(creature.growth, 100, `${creature.name}当前形态成长`));
     wrap.append(el('div', { class: 'sp-trait-row' }, Object.entries(TRAIT_LABELS).map(([key, label]) => el('div', { class: 'sp-trait' }, [el('span', {}, [label]), el('strong', {}, [`Lv.${traitLevel(creature.traits[key as keyof typeof TRAIT_LABELS])}`]), progressBar(creature.traits[key as keyof typeof TRAIT_LABELS] % 3, 3, label)]))));
@@ -448,7 +455,7 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
     if (draft.forms.length >= 5) { setStatus('第一版最多支持 5 个形态。'); render(); return; }
     const id = `form-${Date.now().toString(36)}`;
     draft.forms.push({ id, name: branch ? '新分支' : '下一形态', description: '继续编辑这个形态的精灵与条件。', art: { kind: 'custom', width: parent.art.width, height: parent.art.height, frames: [...parent.art.frames] } });
-    const edge: EvolutionEdge = { id: `${parent.id}-${id}`, from: parent.id, to: id, label: branch ? '选择这条分支' : '继续成长', requirements: branch ? [{ kind: 'ageSeconds', value: 1800 }, { kind: 'growth', value: 60 }, { kind: 'trait', trait: 'spirit', value: 1 }] : [{ kind: 'ageSeconds', value: 900 }, { kind: 'growth', value: 40 }] };
+    const edge: EvolutionEdge = { id: `${parent.id}-${id}`, from: parent.id, to: id, label: branch ? '选择这条分支' : '继续成长', requirements: branch ? [{ kind: 'ageSeconds', value: 1800 }, { kind: 'growth', value: 60 }, { kind: 'level', value: 3 }, { kind: 'trait', trait: 'spirit', value: 1 }] : [{ kind: 'ageSeconds', value: 900 }, { kind: 'growth', value: 40 }, { kind: 'level', value: draftFormIndex === 0 ? 2 : 3 }] };
     if (branch) edge.choiceGroup = `branch-${parent.id}`;
     draft.edges.push(edge); draftFormIndex = draft.forms.length - 1; editorFrame = 2; editorUndo = []; render();
   };
@@ -566,14 +573,24 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
     if (draftFormIndex > 0) {
       const edge = draft.edges.find(item => item.to === form.id);
       if (edge) {
-        const growthReq = edge.requirements.find(item => item.kind === 'growth'), ageReq = edge.requirements.find(item => item.kind === 'ageSeconds'), traitReq = edge.requirements.find(item => item.kind === 'trait');
+        const growthReq = edge.requirements.find(item => item.kind === 'growth'), ageReq = edge.requirements.find(item => item.kind === 'ageSeconds'), traitReq = edge.requirements.find(item => item.kind === 'trait'), levelReq = edge.requirements.find(item => item.kind === 'level'), sizeReq = edge.requirements.find(item => item.kind === 'bodySize');
         const growth = el('input', { type: 'number', class: 'sp-input', min: 1, max: 100, value: String(growthReq?.kind === 'growth' ? growthReq.value : 40), 'aria-label': '成长条件' });
         const age = el('input', { type: 'number', class: 'sp-input', min: 1, max: 1440, value: String(ageReq?.kind === 'ageSeconds' ? ageReq.value / 60 : 15), 'aria-label': '陪伴分钟条件' });
+        const level = el('select', { class: 'sp-filter', 'aria-label': '进化等级条件' }, [el('option', { value: '' }, ['不限等级']), ...Array.from({ length: 5 }, (_, index) => index + 1).map(value => el('option', { value: String(value), selected: levelReq?.kind === 'level' && levelReq.value === value }, [`Lv.${value}`]))]);
+        const sizeMin = el('input', { type: 'number', class: 'sp-input', min: 0, max: 100, placeholder: '不限', value: sizeReq?.kind === 'bodySize' && sizeReq.min !== undefined ? String(sizeReq.min) : '', 'aria-label': '体型值下限' });
+        const sizeMax = el('input', { type: 'number', class: 'sp-input', min: 0, max: 100, placeholder: '不限', value: sizeReq?.kind === 'bodySize' && sizeReq.max !== undefined ? String(sizeReq.max) : '', 'aria-label': '体型值上限' });
         const trait = el('select', { class: 'sp-filter', 'aria-label': '特质条件' }, [el('option', { value: '' }, ['不需要特质']), ...Object.entries(TRAIT_LABELS).map(([value, label]) => el('option', { value, selected: traitReq?.kind === 'trait' && traitReq.trait === value }, [label]))]);
         const traitValue = el('select', { class: 'sp-filter', 'aria-label': '特质等级条件' }, [el('option', { value: '1', selected: traitReq?.kind !== 'trait' || traitReq.value === 1 }, ['1 级']), el('option', { value: '2', selected: traitReq?.kind === 'trait' && traitReq.value === 2 }, ['2 级'])]);
-        const syncEdge = (): void => { edge.requirements = [{ kind: 'growth', value: Math.max(1, Number(growth.value) || 40) }, { kind: 'ageSeconds', value: Math.max(1, Number(age.value) || 15) * 60 }]; if (trait.value) edge.requirements.push({ kind: 'trait', trait: trait.value as 'vitality' | 'spirit' | 'affinity', value: Number(traitValue.value) || 1 }); };
-        growth.addEventListener('change', syncEdge); age.addEventListener('change', syncEdge); trait.addEventListener('change', syncEdge); traitValue.addEventListener('change', syncEdge);
-        main.append(el('div', { class: 'sp-condition-row' }, [el('strong', {}, ['进入这个形态需要']), el('label', {}, ['成长 ', growth]), el('label', {}, ['陪伴分钟 ', age]), el('label', {}, ['特质 ', trait]), traitValue, edge.choiceGroup ? el('span', { class: 'sp-note' }, ['这是一条分支路线；玩家必须明确选择。']) : el('span', { class: 'sp-note' }, ['线性路线，条件满足后由玩家确认。'])]));
+        const syncEdge = (): void => {
+          edge.requirements = [{ kind: 'growth', value: Math.max(1, Number(growth.value) || 40) }, { kind: 'ageSeconds', value: Math.max(1, Number(age.value) || 15) * 60 }];
+          if (level.value) edge.requirements.push({ kind: 'level', value: Number(level.value) });
+          if (trait.value) edge.requirements.push({ kind: 'trait', trait: trait.value as 'vitality' | 'spirit' | 'affinity', value: Number(traitValue.value) || 1 });
+          const min = sizeMin.value.trim() === '' ? undefined : Math.max(0, Math.min(100, Number(sizeMin.value)));
+          const max = sizeMax.value.trim() === '' ? undefined : Math.max(0, Math.min(100, Number(sizeMax.value)));
+          if (min !== undefined || max !== undefined) edge.requirements.push({ kind: 'bodySize', min, max });
+        };
+        growth.addEventListener('change', syncEdge); age.addEventListener('change', syncEdge); level.addEventListener('change', syncEdge); trait.addEventListener('change', syncEdge); traitValue.addEventListener('change', syncEdge); sizeMin.addEventListener('change', syncEdge); sizeMax.addEventListener('change', syncEdge);
+        main.append(el('div', { class: 'sp-condition-row' }, [el('strong', {}, ['进入这个形态需要']), el('label', {}, ['成长 ', growth]), el('label', {}, ['陪伴分钟 ', age]), el('label', {}, ['等级 ', level]), el('label', {}, ['体型下限 ', sizeMin]), el('label', {}, ['体型上限 ', sizeMax]), el('label', {}, ['特质 ', trait]), traitValue, edge.choiceGroup ? el('span', { class: 'sp-note' }, ['这是一条分支路线；玩家必须明确选择。']) : el('span', { class: 'sp-note' }, ['线性路线，条件满足后由玩家确认。'])]));
       }
     }
     main.append(importInput, packageInput, el('div', { class: 'sp-action-row' }, [actionButton('换一张本机图片重做起点', () => importInput.click(), 'ghost'), actionButton('取消草稿', () => { draft = null; render(); }, 'ghost')]));
@@ -635,6 +652,7 @@ html[data-view='species'] body { font-family: var(--font-ui); }
 .sp-empty-card,.sp-lock-card { border:2px solid #2c6b76; background:var(--sea-850); padding:10px; margin-top:10px; display:grid; gap:7px; } .sp-empty-card p,.sp-lock-card p { margin:0; color:var(--mist-300); font-size:11px; line-height:1.5; }
 .sp-creature-panel { margin-top:12px; border-top:2px solid #2c6b76; padding-top:12px; } .sp-name-row { display:flex; gap:6px; } .sp-name-row input { flex:1; min-width:0; }
 .sp-stat-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:9px 0; } .sp-stat-grid div { border:1px solid #2c6b76; padding:6px; display:grid; gap:2px; } .sp-stat-grid small { color:var(--mist-300); font-size:9px; } .sp-stat-grid strong { font-size:11px; }
+.sp-growth-meters { border:1px solid #2c6b76; background:#0a2128; padding:8px; margin:8px 0; display:grid; gap:7px; } .sp-growth-meters > div { display:grid; grid-template-columns:minmax(0,1fr) 96px 48px; align-items:center; gap:6px; font-size:9px; color:var(--mist-300); } .sp-growth-meters > div small { color:var(--gold-200); text-align:right; } .sp-growth-meters p { margin:0; color:var(--mist-300); font-size:9px; line-height:1.5; }
 .sp-bar { display:block; height:9px; border:1px solid #4b919a; background:#04161b; overflow:hidden; } .sp-bar i { display:block; height:100%; background:linear-gradient(90deg,var(--mint-300),var(--gold-300)); }
 .sp-trait-row { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin:8px 0; } .sp-trait { display:grid; gap:3px; font-size:9px; } .sp-trait strong { color:var(--gold-200); } .sp-care-row { display:flex; flex-wrap:wrap; gap:5px; margin:8px 0; } .sp-care-row span { border:1px solid #2c6b76; padding:2px 4px; font-size:9px; color:var(--mist-300); }
 .sp-focus-row { border:1px solid #2c6b76; padding:7px; margin:8px 0; display:grid; gap:6px; } .sp-focus-row > span { color:var(--mist-300); font-size:9px; } .sp-focus-row .sp-btn { display:inline-block; margin-right:4px; }

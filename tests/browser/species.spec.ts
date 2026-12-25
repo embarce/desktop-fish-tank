@@ -77,10 +77,13 @@ test('imports a real local PNG as a draft without invoking a network service', a
 test('previews requirements and commits an evolution only after explicit confirmation', async ({ page }) => {
   const state = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
   const clown = state.creatures.find((creature: { speciesId: string }) => creature.speciesId === 'clown');
-  clown.openSeconds = 900; clown.growth = 40;
+  clown.openSeconds = 900; clown.growth = 40; clown.level = 2; clown.levelProgress = 0; clown.bodySize = 40;
   await page.evaluate(next => localStorage.setItem('lantern-tide-codex-v1', JSON.stringify(next)), state);
   await page.reload();
+  await expect(page.locator('.sp-creature-panel')).toContainText('Lv.2 / 5');
+  await expect(page.locator('.sp-creature-panel')).toContainText('匀称 · 40 / 52');
   await expect(page.locator('.sp-edge')).toContainText('熟悉礁石');
+  await expect(page.locator('.sp-edge')).toContainText('进化等级达到 Lv.2');
   await expect(page.locator('.sp-edge')).toContainText('已满足');
   const evolve = page.getByRole('button', { name: '准备进化' });
   await expect(evolve).toBeEnabled();
@@ -91,4 +94,24 @@ test('previews requirements and commits an evolution only after explicit confirm
   expect(changed.formId).toBe('reef');
   expect(changed.history).toHaveLength(1);
   expect(after.stats.evolutions).toBe(1);
+});
+
+test('uses level and body size to separate compact and heavy evolution branches', async ({ page }) => {
+  const state = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
+  const puffer = state.creatures.find((creature: { speciesId: string }) => creature.speciesId === 'puffer');
+  Object.assign(puffer, { formId: 'spike', openSeconds: 1500, level: 3, levelProgress: 0, bodySize: 60, growth: 85, traits: { vitality: 6, spirit: 6, affinity: 2 } });
+  await page.evaluate(next => localStorage.setItem('lantern-tide-codex-v1', JSON.stringify(next)), state);
+  await page.reload();
+  await page.getByRole('button', { name: /河豚/ }).click();
+  const heavy = page.locator('.sp-edge').filter({ hasText: '重甲路线' });
+  const compact = page.locator('.sp-edge').filter({ hasText: '霞光路线' });
+  await expect(heavy).toContainText('体型达到 60');
+  await expect(compact).toContainText('当前 60，需不高于 59');
+  await expect(compact.getByRole('button', { name: '还差一些条件' })).toBeDisabled();
+  await heavy.getByRole('button', { name: '选择这条路线', exact: true }).click();
+  await expect(heavy.getByRole('button', { name: '准备进化', exact: true })).toBeEnabled();
+  await heavy.getByRole('button', { name: '准备进化', exact: true }).click();
+  await expect(page.locator('.sp-status')).toContainText('完成了蜕变');
+  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
+  expect(after.creatures.find((creature: { speciesId: string }) => creature.speciesId === 'puffer').formId).toBe('armor');
 });
