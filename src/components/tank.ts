@@ -20,7 +20,8 @@ import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
 import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, FOCUS_DURATIONS, pauseFocus, resumeFocus, startFocus, tickFocus, type EchoState, type FocusDuration } from '../app/domain/focus';
-import { onLocaleChange, t } from '../app/i18n';
+import { locale, onLocaleChange, t } from '../app/i18n';
+import { dailyFishEligible, pickDailyFish } from '../app/domain/daily-fish';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
   root.innerHTML = `<style>${tankCSS}</style>`;
@@ -101,6 +102,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     el('span', { class: 'drop-bottle', 'aria-hidden': 'true' }, ['▣']),
     el('strong', {}, [t('drop.prompt')]),
   ]);
+  const fishWhisper = el('aside', { class: 'fish-whisper', role: 'status', 'aria-live': 'polite', hidden: true });
   // Transparent keyboard/screen-reader entry over the conch's generous hit square.
   const conchButton = el('button', { type: 'button', class: 'conch-hit', 'aria-label': CONCH.tip, 'data-tip': CONCH.tip, title: CONCH.tip });
   const positionConchButton = (): void => {
@@ -120,7 +122,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     return Math.abs(x - centerX) <= CONCH.hit.r && Math.abs(y - centerY) <= CONCH.hit.r;
   };
   positionConchButton();
-  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner, dropVeil);
+  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner, dropVeil, fishWhisper);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -590,6 +592,17 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     goldenDrop = true; goldenSpawned = false;
     notify(t('focus.completed')); void audio.tone('soft'); nextFrame();
   };
+  const maybeDailyFish = (): void => {
+    if (mode !== 'float' || document.hidden || focusSheetOpen || paletteOpen || banner.classList.contains('show')) return;
+    const today = localDay(new Date());
+    try { if (localStorage.getItem('lantern-tide-daily-fish') === today) return; } catch { /* storage can be unavailable */ }
+    const facts = { locale: locale(), openMinutes: companion.todaySeconds / 60, weather: settings.weather ?? environment.weather, focusDone: echo.dailyFeedCount, hardwareBand: tide(snapshot).stress, fileDrops: 0 };
+    if (!dailyFishEligible(facts, new Date().getHours())) return;
+    fishWhisper.textContent = pickDailyFish(facts, Math.floor(Date.now() / 86_400_000));
+    fishWhisper.hidden = false;
+    try { localStorage.setItem('lantern-tide-daily-fish', today); } catch { /* no-op */ }
+    window.setTimeout(() => { fishWhisper.hidden = true; }, 10_000);
+  };
   const renderStats = (): void => {
     const run = `已运行 ${formatClock(sessionSeconds)}`;
     const days = `陪伴 ${companion.openDays} 天`;
@@ -925,6 +938,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     paletteOpen = false;
     shell.dataset['palette'] = 'off';
     if (restoreFocus) clockFace.focus({ preventScroll: true });
+    else if (document.activeElement === paletteInput) paletteInput.blur();
   };
   const setPaletteSelection = (next: number): void => {
     const rows = [...paletteList.querySelectorAll<HTMLButtonElement>('.palette-row')];
@@ -1172,7 +1186,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } else { maybeDropGolden(); nextFrame(); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } else { maybeDropGolden(); maybeDailyFish(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
   window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
@@ -1192,6 +1206,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   try { applySceneryState(activeScenery(await bridge.loadSceneryWorkspace())); }
   catch (e) { bridge.reportUiIssue('settings', e); }
   pond.drainEvents();
+  window.setTimeout(maybeDailyFish, 5000);
   renderStats();
   if (pond.gateReady()) notify(GATE_READY_NOTICE);
   // The native window is already sized and placed by configure(); startup only
@@ -1283,6 +1298,9 @@ const tankCSS = `
 .drop-veil[hidden] { display: none; }
 .drop-veil strong { font: 600 11px/1.5 "Noto Serif SC Variable", serif; letter-spacing: .4px; }
 .drop-bottle { display: grid; place-items: center; width: 28px; height: 36px; flex-shrink: 0; color: var(--gold-200); background: #93e6cd1f; border: 2px solid var(--mint-300); font: 16px/1 var(--font-pixel); }
+.fish-whisper { position: absolute; right: 28px; top: 94px; z-index: 14; max-width: 178px; padding: 8px 11px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 10px/1.55 "Noto Serif SC Variable", serif; text-align: left; pointer-events: none; }
+.fish-whisper::after { content: ''; position: absolute; left: 18px; bottom: -7px; width: 10px; height: 10px; background: rgba(6, 25, 31, .96); border-right: 2px solid var(--mint-300, #93e6cd); border-bottom: 2px solid var(--mint-300, #93e6cd); transform: rotate(45deg); }
+.fish-whisper[hidden] { display: none; }
 .tide-root[data-drop='on'] .drop-veil { animation: dropFloat .7s steps(3) infinite alternate; }
 @keyframes dropFloat { from { translate: -50% calc(-50% - 3px); } to { translate: -50% calc(-50% + 3px); } }
 .banner-title { font: 600 20px/1.2 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: 4px; color: var(--gold-200, #ffe6ab); }
