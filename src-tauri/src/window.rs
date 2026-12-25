@@ -22,15 +22,19 @@ pub static DRAG_ARMED: AtomicBool = AtomicBool::new(true);
 pub const SHELF_SCALE: f64 = MAX_TANK_SCALE;
 
 /// The aquarium keeps its 640×560 logical layout (a 2× backing for the
-/// 320×280 pixel grid) and scales with the tank preset. The right-hand metrics
-/// panel and the tip band above the tank stay at a fixed readable physical size
-/// in both presets, so the window is `TANK_WIDTH * scale + PANEL_WIDTH` by
-/// `TANK_HEIGHT * scale + TIP_HEIGHT`. Must stay in sync with
+/// 320×280 pixel grid) and scales with the tank preset. The tip band above and
+/// the two-row metrics bar below the tank stay at a fixed readable physical size
+/// in both presets, so the window is `TANK_WIDTH * scale` by
+/// `TANK_HEIGHT * scale + TIP_HEIGHT + METRICS_HEIGHT`. Must stay in sync with
 /// `tauri.conf.json` (`windows[0].width/height`) and `.tide-root` in `tank.ts`.
-const PANEL_WIDTH: f64 = 150.0;
 const TIP_HEIGHT: f64 = 44.0;
+const METRICS_HEIGHT: f64 = 44.0;
 const TANK_WIDTH: f64 = 640.0;
 const TANK_HEIGHT: f64 = 560.0;
+
+fn window_size(scale: f64) -> (f64, f64) {
+    (TANK_WIDTH * scale, TANK_HEIGHT * scale + TIP_HEIGHT + METRICS_HEIGHT)
+}
 /// Gap kept between the tank and the right/bottom edge of the work area.
 const TANK_MARGIN: f64 = 13.0;
 /// Scale used when nothing has been persisted yet: the desktop-pet size.
@@ -130,8 +134,7 @@ pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<()
     let work_y = work.position.y as f64 / factor;
     let work_width = work.size.width as f64 / factor;
     let work_height = work.size.height as f64 / factor;
-    let width = TANK_WIDTH * scale + PANEL_WIDTH;
-    let height = TANK_HEIGHT * scale + TIP_HEIGHT;
+    let (width, height) = window_size(scale);
     let current = tank.inner_size()?.to_logical::<f64>(factor);
     let same_size = (current.width - width).abs() < 1.0 && (current.height - height).abs() < 1.0;
     if same_size && !initial_park { return Ok(()); }
@@ -167,8 +170,8 @@ pub fn present_shelf(tank: &WebviewWindow, open: bool) -> Result<(), Box<dyn std
     if !open {
         // Do not reposition the aquarium when restoring from the tray. The saved
         // preset is the user's size, not the drawer's temporary full size.
-        let scale = stored_scale(&tank.app_handle());
-        tank.set_size(tauri::LogicalSize::new(TANK_WIDTH * scale + PANEL_WIDTH, TANK_HEIGHT * scale + TIP_HEIGHT))?;
+        let (width, height) = window_size(stored_scale(&tank.app_handle()));
+        tank.set_size(tauri::LogicalSize::new(width, height))?;
         return Ok(());
     }
     resize(tank, SHELF_SCALE, false)?;

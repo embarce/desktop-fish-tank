@@ -48,27 +48,24 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   // identical whether the toolbar is expanded or collapsed.
   rail.append(railActions);
   const tip = el('div', { class: 'tank-tip', role: 'status' });
-  const metricCard = (key: string, label: string) => {
+  const metricCell = (key: string, label: string) => {
     const val = el('span', { class: 'metric-val' }, ['—']);
-    const fill = el('span', { class: 'metric-fill' });
-    return { key, val, fill, node: el('div', { class: 'metric-card', 'data-metric': key }, [
-      el('div', { class: 'metric-head' }, [el('span', { class: 'metric-label' }, [label]), val]),
-      el('div', { class: 'metric-bar' }, [fill]),
+    return { key, val, node: el('div', { class: 'metric-cell', 'data-metric': key, 'data-level': 'none' }, [
+      el('span', { class: 'metric-label' }, [label]), val,
     ]) };
   };
-  const cpuCard = metricCard('cpu', 'CPU');
-  const gpuCard = metricCard('gpu', 'GPU');
-  const memoryCard = metricCard('memory', '内存');
+  const cpuCell = metricCell('cpu', 'CPU');
+  const gpuCell = metricCell('gpu', 'GPU');
+  const memoryCell = metricCell('memory', '内存');
   const netDown = el('span', { class: 'net-val' }, ['↓ —']);
   const netUp = el('span', { class: 'net-val' }, ['↑ —']);
+  const netCell = el('div', { class: 'metric-cell metric-net', 'data-metric': 'network' }, [
+    el('span', { class: 'metric-label' }, ['网络']),
+    el('span', { class: 'net-row' }, [netDown, netUp]),
+  ]);
+  // Two compact rows below the canvas: CPU / GPU, then network / memory.
   const metricsPanel = el('aside', { class: 'metrics-panel', 'aria-label': '系统实时占用' }, [
-    el('div', { class: 'metrics-title' }, [el('span', {}, ['SYSTEM']), el('span', { class: 'metrics-sub' }, ['实时占用'])]),
-    cpuCard.node, gpuCard.node,
-    el('div', { class: 'metric-card metric-net', 'data-metric': 'network' }, [
-      el('div', { class: 'metric-head' }, [el('span', { class: 'metric-label' }, ['网络'])]),
-      el('div', { class: 'net-row' }, [netDown, netUp]),
-    ]),
-    memoryCard.node,
+    cpuCell.node, gpuCell.node, netCell, memoryCell.node,
   ]);
   const contextMenu = el('div', { class: 'tank-menu', role: 'menu', 'aria-label': '鱼缸功能菜单', 'aria-hidden': 'true' });
   scene.append(canvas, top, caption, weatherTag, rail, railToggle);
@@ -183,10 +180,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     return `${(value / 1048576).toFixed(1)} MB/s`;
   };
   const syncMetrics = (s: Snapshot): void => {
-    for (const [card, value] of [[cpuCard, s.cpuPercent], [gpuCard, s.gpuPercent], [memoryCard, s.memoryPercent]] as const) {
-      card.val.textContent = pctText(value);
-      card.node.dataset['level'] = value === null ? 'none' : value >= 85 ? 'high' : value >= 65 ? 'mid' : 'low';
-      card.fill.style.width = value === null ? '0%' : `${Math.min(100, Math.max(0, value)).toFixed(1)}%`;
+    for (const [cell, value] of [[cpuCell, s.cpuPercent], [gpuCell, s.gpuPercent], [memoryCell, s.memoryPercent]] as const) {
+      cell.val.textContent = pctText(value);
+      cell.node.dataset['level'] = value === null ? 'none' : value >= 85 ? 'high' : value >= 65 ? 'mid' : 'low';
     }
     netDown.textContent = `↓ ${rateText(s.networkDownBps)}`;
     netUp.textContent = `↑ ${rateText(s.networkUpBps)}`;
@@ -604,9 +600,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
 }
 
 const tankCSS = `
-/* The tank scales with the tank-scale variable; the 150px metrics panel and 44px tip
-   band stay at a fixed physical size in both presets by dividing out the scale. */
-.tide-root { position: relative; width: calc(640px + 150px / var(--tank-scale)); height: calc(560px + 44px / var(--tank-scale)); overflow: hidden; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
+/* The tank scales with the tank-scale variable; the 44px tip band above and the
+   44px two-row metrics bar below stay at a fixed physical size in both presets. */
+.tide-root { position: relative; width: 640px; height: calc(560px + 88px / var(--tank-scale)); overflow: hidden; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
 .tide-root button { appearance: none; border: 0; color: inherit; }
 .aquarium { position: absolute; left: 0; top: calc(44px / var(--tank-scale)); width: 640px; height: 560px; z-index: 0; pointer-events: none; }
 .aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
@@ -647,6 +643,7 @@ const tankCSS = `
 .tide-root[data-mode='shelved'] .tank-rail,
 .tide-root[data-mode='shelved'] .weather-tag,
 .tide-root[data-mode='shelved'] .tank-tip,
+.tide-root[data-mode='shelved'] .metrics-panel,
 .tide-root[data-mode='shelved'] .hud-bar { opacity: 0; pointer-events: none; }
 .ivory-btn { appearance: none; width: 32px; height: 32px; padding: 8px; background: transparent; border-radius: 0; display: grid; place-items: center; transition: background .1s, color .1s; color: #f1e3c2; }
 .ivory-btn .icon { width: 16px; height: 16px; display: block; }
@@ -663,21 +660,19 @@ const tankCSS = `
 .tank-tip { position: absolute; left: 0; top: 0; width: 640px; height: calc(44px / var(--tank-scale)); display: flex; align-items: center; justify-content: center; padding: 3px 12px; font-size: 11px; line-height: 1.4; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .92); border: 2px solid var(--gold-300, #f2ca84); border-bottom: 0; border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; overflow: hidden; box-shadow: 3px 0 0 rgba(2, 13, 17, .5); }
 .tank-tip.show { opacity: 1; }
 
-/* ---- Right-hand live system metrics: CPU / GPU / network / memory ---- */
-.metrics-panel { position: absolute; left: 640px; top: calc(44px / var(--tank-scale)); width: calc(150px / var(--tank-scale)); height: 560px; z-index: 3; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px; background: rgba(6, 25, 31, .84); border: 2px solid #4b919aba; border-left: 0; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); color: var(--cream-100, #f7efd9); pointer-events: auto; }
-.metrics-title { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; padding-bottom: 7px; border-bottom: 1px solid #4b919a66; font: 400 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.2px; color: var(--mint-300, #93e6cd); }
-.metrics-sub { font: 10px/1 "Noto Serif SC Variable", serif; letter-spacing: .5px; color: #a9c8be; }
-.metric-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: rgba(4, 22, 27, .72); border: 1px solid #4b919a55; }
-.metric-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
-.metric-label { font: 11px/1.2 "Noto Serif SC Variable", serif; letter-spacing: .6px; color: #cfe4dc; }
-.metric-val { font: 400 14px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.3px; color: var(--gold-200, #ffe6ab); }
-.metric-bar { width: 100%; height: 6px; background: #0a2128; border: 1px solid #3d7f88aa; overflow: hidden; }
-.metric-fill { display: block; height: 100%; width: 0; background: #7fe0c0; transition: width .25s linear; }
-.metric-card[data-level='mid'] .metric-fill { background: #f2ca84; }
-.metric-card[data-level='high'] .metric-fill { background: #f07a86; }
-.metric-net { gap: 7px; }
-.net-row { display: flex; flex-direction: column; gap: 4px; }
-.net-val { font: 400 10px/1.3 "Silkscreen", "Bricolage Grotesque Variable", monospace; color: #d9eee6; white-space: nowrap; }
+/* ---- Bottom live system metrics: CPU / GPU on row 1, network / memory on row 2 ---- */
+.metrics-panel { position: absolute; left: 0; top: calc(560px + 44px / var(--tank-scale)); width: 640px; height: calc(44px / var(--tank-scale)); z-index: 3; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; background: rgba(6, 25, 31, .9); border: calc(2px / var(--tank-scale)) solid #4b919aba; border-top: 0; border-radius: 0; box-shadow: 3px 0 0 rgba(2, 13, 17, .45); color: var(--cream-100, #f7efd9); pointer-events: auto; }
+.metric-cell { display: flex; align-items: center; gap: calc(8px / var(--tank-scale)); padding: 0 calc(10px / var(--tank-scale)); min-width: 0; }
+.metric-cell:nth-child(-n+2) { border-bottom: calc(1px / var(--tank-scale)) solid #4b919a55; }
+.metric-cell:nth-child(odd) { border-right: calc(1px / var(--tank-scale)) solid #4b919a55; }
+.metric-label { font: calc(10px / var(--tank-scale))/1 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: .6px; color: #a9c8be; flex-shrink: 0; }
+.metric-val { font: 400 calc(12px / var(--tank-scale))/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.2px; color: #93e6cd; white-space: nowrap; }
+.metric-cell[data-level='none'] .metric-val { color: #8fa8a4; }
+.metric-cell[data-level='mid'] .metric-val { color: var(--gold-200, #ffe6ab); }
+.metric-cell[data-level='high'] .metric-val { color: #f07a86; }
+.metric-net { gap: calc(8px / var(--tank-scale)); }
+.net-row { display: flex; align-items: baseline; gap: calc(8px / var(--tank-scale)); min-width: 0; }
+.net-val { font: 400 calc(9px / var(--tank-scale))/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.2px; color: #d9eee6; white-space: nowrap; }
 
 /* ---- Right-click menu: all tank actions in one pixel-styled list ---- */
 .tank-menu { position: fixed; z-index: 30; display: none; min-width: 186px; max-width: 236px; max-height: min(70vh, 320px); overflow-y: auto; padding: 4px; background: rgba(6, 25, 31, .98); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .72); pointer-events: auto; scrollbar-width: thin; scrollbar-color: #3f8a93 transparent; }
@@ -776,14 +771,6 @@ const tankCSS = `
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { height: calc(14px / var(--tank-scale)); width: 0; margin: 0 calc(3px / var(--tank-scale)); border-left-width: calc(2px / var(--tank-scale)); border-top-width: 0; }
 .tide-root[data-size='pet'] .tank-tip { max-width: 640px; font-size: calc(11px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(10px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .metrics-title { font-size: calc(9px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .metrics-sub,
-.tide-root[data-size='pet'] .metric-label { font-size: calc(10px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .metric-val { font-size: calc(14px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .net-val { font-size: calc(10px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .metric-bar { height: calc(6px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .metric-card { gap: calc(6px / var(--tank-scale)); padding: calc(8px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .metrics-panel { gap: calc(10px / var(--tank-scale)); padding: calc(12px / var(--tank-scale)) calc(10px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-toggle:focus-visible { outline-width: calc(2px / var(--tank-scale)); outline-offset: calc(3px / var(--tank-scale)); }
 /* ---- Standalone client window: opaque deep-sea backdrop, integer pixel zoom, bottom toolbar ---- */
 .tide-root[data-view='client'] { width: 100vw; height: 100vh; background: var(--sea-900, #0a2128); transform: none; --client-zoom: 2; }
