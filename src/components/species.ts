@@ -11,13 +11,14 @@ import {
   type FormDefinition, type SpeciesDefinition,
 } from '../app/domain/species';
 import { previewFormCanvas } from '../app/theme/species-art';
+import { createSceneryStudio, sceneryStudioCss, type SceneryStudio } from './scenery-studio';
 import {
   FORGE_PALETTE, addPixelOutline, blankFrames, drawPixel, generatedFrames, readSpriteFile,
 } from '../app/theme/species-forge';
 import { RESIDENT_SPECIES, type ResidentSelection, type ResidentSpecies } from '../app/domain/model';
 import type { ConchStatus } from '../app/domain/model';
 
-type Tab = 'codex' | 'waters' | 'forge';
+type Tab = 'codex' | 'waters' | 'forge' | 'scenery';
 
 function formatAge(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
@@ -71,7 +72,7 @@ function editableDraft(name: string, frames: string[], template: BehaviorTemplat
 
 export async function mountSpecies(root: HTMLElement): Promise<void> {
   document.documentElement.dataset['view'] = 'species';
-  root.innerHTML = `<style>${css}</style>`;
+  root.innerHTML = `<style>${css}${sceneryStudioCss}</style>`;
   let state: CodexState = await bridge.loadCodex();
   let conchStatus: ConchStatus = await bridge.getConchStatus().catch(() => ({ configured: false, baseUrl: null, model: null, maxTokens: 2048, temperature: null, state: 'unconfigured', note: null }));
   let tab: Tab = 'codex';
@@ -89,6 +90,7 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
   let editorUndo: string[] = [];
   let importInput: HTMLInputElement;
   let packageInput: HTMLInputElement;
+  let sceneryStudio: SceneryStudio | null = null;
 
   const close = el('button', { type: 'button', class: 'sp-close', 'aria-label': '关闭物种志', title: '关闭物种志' });
   close.innerHTML = ICON('close'); close.addEventListener('click', () => void bridge.windowAction('close'));
@@ -125,7 +127,7 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
 
   const renderNav = (): HTMLElement => {
     const nav = el('aside', { class: 'sp-nav', 'aria-label': '物种志分区' });
-    const tabs: readonly (readonly [Tab, string, string])[] = [['codex', '物种图鉴', String(allLatestSpecies(state).length)], ['waters', '我的水域', String(state.creatures.filter(item => item.status !== 'completed').length)], ['forge', '创作工坊', String(latestCustomSpecies(state).length)]];
+    const tabs: readonly (readonly [Tab, string, string])[] = [['codex', '物种图鉴', String(allLatestSpecies(state).length)], ['waters', '我的水域', String(state.creatures.filter(item => item.status !== 'completed').length)], ['forge', '创作工坊', String(latestCustomSpecies(state).length)], ['scenery', '造景方案', '']];
     const list = el('div', { class: 'sp-tabs' });
     for (const [id, label, count] of tabs) {
       const node = el('button', { type: 'button', class: 'sp-tab', 'aria-current': tab === id ? 'page' : undefined }, [el('span', {}, [label]), el('b', {}, [count])]);
@@ -603,8 +605,9 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
     let main: HTMLElement, detail: HTMLElement;
     if (tab === 'codex') { main = renderCodexMain(); detail = renderSpeciesDetail(); }
     else if (tab === 'waters') { main = renderWatersMain(); detail = renderSpeciesDetail(); }
-    else { main = renderForgeMain(); detail = renderForgeRail(); }
-    const status = el('div', { class: 'sp-status', role: 'status', 'aria-live': 'polite' }, [statusText || (tab === 'forge' ? '本机创作，不联网。' : '选择一项查看下一步。')]);
+    else if (tab === 'forge') { main = renderForgeMain(); detail = renderForgeRail(); }
+    else { main = sceneryStudio!.renderMain(); detail = sceneryStudio!.renderDetail(); }
+    const status = el('div', { class: 'sp-status', role: 'status', 'aria-live': 'polite' }, [statusText || (tab === 'forge' ? '本机创作，不联网。' : tab === 'scenery' ? '造景只改变视觉与装饰，不改变核心栖位几何。' : '选择一项查看下一步。')]);
     body.replaceChildren(nav, main, detail, status);
   };
 
@@ -612,7 +615,8 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
   const scheduleRender = (): void => { if (pendingRender) return; pendingRender = requestAnimationFrame(() => { pendingRender = 0; void refresh(); }); };
   window.addEventListener('lantern-codex-changed', scheduleRender);
   const unlisten = await bridge.onCodexChanged(scheduleRender);
-  window.addEventListener('beforeunload', () => { if (pendingRender) cancelAnimationFrame(pendingRender); window.removeEventListener('lantern-codex-changed', scheduleRender); void unlisten(); }, { once: true });
+  sceneryStudio = await createSceneryStudio({ onStatus: setStatus, onChanged: () => render() });
+  window.addEventListener('beforeunload', () => { if (pendingRender) cancelAnimationFrame(pendingRender); window.removeEventListener('lantern-codex-changed', scheduleRender); sceneryStudio?.destroy(); void unlisten(); }, { once: true });
   render();
 }
 
@@ -628,7 +632,7 @@ html[data-view='species'] body { font-family: var(--font-ui); }
 .sp-nav { grid-row:1; border-right:2px solid #2c6b76; padding:12px 10px; background:#071c22dd; overflow:auto; }
 .sp-tabs { display:grid; gap:5px; } .sp-tab { appearance:none; border:2px solid #2c6b76; background:var(--sea-850); color:var(--cream-100); min-height:42px; padding:7px 9px; display:flex; justify-content:space-between; align-items:center; font-weight:700; }
 .sp-tab[aria-current='page'] { color:var(--sea-950); background:var(--gold-300); border-color:var(--gold-200); box-shadow:3px 3px 0 #020d11; }
-.sp-tab b { font:12px var(--font-pixel); } .sp-summary { margin:16px 2px 10px; display:grid; grid-template-columns:1fr auto; gap:5px 8px; font-size:11px; color:var(--mist-300); } .sp-summary strong { color:var(--gold-200); }
+.sp-tab b { font:12px var(--font-pixel); } .sp-tab b:empty { display:none; } .sp-summary { margin:16px 2px 10px; display:grid; grid-template-columns:1fr auto; gap:5px 8px; font-size:11px; color:var(--mist-300); } .sp-summary strong { color:var(--gold-200); }
 .sp-next-goal { border:2px solid #2c6b76; padding:9px; display:grid; gap:5px; margin-top:12px; background:#0a2128; } .sp-next-goal small { color:var(--mint-300); } .sp-next-goal span { font:10px var(--font-pixel); color:var(--mist-300); }
 .sp-content { grid-column:2; grid-row:1; min-width:0; overflow-y:auto; overflow-x:hidden; padding:14px; }
 .sp-detail { grid-column:3; grid-row:1; min-width:0; overflow:auto; border-left:2px solid #2c6b76; background:#071c22ee; padding:14px; }

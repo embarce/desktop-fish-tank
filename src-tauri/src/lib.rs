@@ -491,6 +491,13 @@ fn codex_state(state: State<'_, AppState>) -> Result<Option<String>, String> {
     state.db.with(|conn| db::codex_load(conn))
 }
 
+#[tauri::command]
+fn species_catalog_seed(state: State<'_, AppState>, json: String) -> Result<usize, String> {
+    if json.len() > MAX_CODEX_BYTES { return Err("系统物种目录超过本机上限，未写入".into()); }
+    let definitions: Vec<serde_json::Value> = serde_json::from_str(&json).map_err(|_| "系统物种目录格式无效")?;
+    state.db.with(|conn| db::species_catalog_seed(conn, &definitions, &now()))
+}
+
 /// Save one validated codex document with compare-and-swap on its revision.
 #[tauri::command]
 fn codex_save(app: AppHandle, state: State<'_, AppState>, json: String, expected_revision: u64) -> Result<u64, String> {
@@ -512,6 +519,22 @@ fn open_species_window(app: AppHandle) -> Result<(), String> {
     species.set_focus().map_err(|_| "无法聚焦物种志窗口")?;
     let _ = app.emit("species-focus", ());
     Ok(())
+}
+
+#[tauri::command]
+fn scenery_workspace(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.db.with(|conn| db::scenery_load(conn))
+}
+
+#[tauri::command]
+fn scenery_workspace_save(app: AppHandle, state: State<'_, AppState>, json: String, expected_revision: u64) -> Result<u64, String> {
+    if json.len() > MAX_CODEX_BYTES { return Err("造景方案超过本机上限，未写入".into()); }
+    let parsed: serde_json::Value = serde_json::from_str(&json).map_err(|_| "造景方案格式无效，未写入")?;
+    if parsed.get("formatVersion").and_then(|value| value.as_u64()) != Some(1) { return Err("造景方案版本不受支持，未写入".into()); }
+    let revision = state.db.with(|conn| db::scenery_save(conn, &json, expected_revision, &now()))?
+        .ok_or_else(|| "造景方案已在另一个窗口更新，请重新载入后再试".to_string())?;
+    let _ = app.emit("scenery-changed", revision);
+    Ok(revision)
 }
 
 #[tauri::command]
@@ -611,7 +634,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, open_species_window, species_generate_image, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;

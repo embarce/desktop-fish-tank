@@ -72,6 +72,12 @@ impl Database {
             tx.pragma_update(None, "user_version", 3).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
         }
+        if version < 4 {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute_batch(SCHEMA_V4).map_err(|e| format!("无法建立鱼与造景持久化表：{e}"))?;
+            tx.pragma_update(None, "user_version", 4).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 }
@@ -131,6 +137,43 @@ CREATE TABLE IF NOT EXISTS species_state (
 );
 ";
 
+/// v4 promotes fish, species definitions and scenery schemes out of the codex snapshot
+/// into queryable records. `species_state` remains a full rollback snapshot; when rows
+/// exist they are authoritative for creatures and custom species on load.
+const SCHEMA_V4: &str = "
+CREATE TABLE IF NOT EXISTS species_catalog (
+  species_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  origin TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (species_id, version)
+);
+CREATE TABLE IF NOT EXISTS fish_creatures (
+  id TEXT PRIMARY KEY,
+  species_id TEXT NOT NULL,
+  species_version INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL,
+  in_tank INTEGER NOT NULL,
+  sort_order INTEGER NOT NULL,
+  payload TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_fish_species ON fish_creatures(species_id, species_version);
+CREATE TABLE IF NOT EXISTS scenery_designs (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  payload TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scenery_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+";
+
 // --- meta -------------------------------------------------------------------
 
 pub fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -171,19 +214,124 @@ pub fn dragon_unlocked(conn: &Connection) -> rusqlite::Result<bool> {
 // --- species codex ----------------------------------------------------------
 
 pub fn codex_load(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    conn.query_row("SELECT json FROM species_state WHERE id = 1", [], |row| row.get(0)).optional()
+    let Some(raw) = conn.query_row("SELECT json FROM species_state WHERE id = 1", [], |row| row.get::<_, String>(0)).optional()? else { return Ok(None); };
+    let mut root: serde_json::Value = match serde_json::from_str(&raw) { Ok(value) => value, Err(_) => return Ok(Some(raw)) };
+    let fish_count: i64 = conn.query_row("SELECT COUNT(*) FROM fish_creatures", [], |row| row.get(0))?;
+    if fish_count > 0 {
+        let mut statement = conn.prepare("SELECT payload FROM fish_creatures ORDER BY sort_order ASC")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut creatures = Vec::new();
+        for payload in rows.flatten() { if let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) { creatures.push(value); } }
+        if let Some(object) = root.as_object_mut() { object.insert("creatures".into(), serde_json::Value::Array(creatures)); }
+    }
+    let custom_count: i64 = conn.query_row("SELECT COUNT(*) FROM species_catalog WHERE origin = 'custom'", [], |row| row.get(0))?;
+    if custom_count > 0 {
+        let mut statement = conn.prepare("SELECT payload FROM species_catalog WHERE origin = 'custom' ORDER BY species_id ASC, version ASC")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut species = Vec::new();
+        for payload in rows.flatten() { if let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) { species.push(value); } }
+        if let Some(object) = root.as_object_mut() { object.insert("customSpecies".into(), serde_json::Value::Array(species)); }
+    }
+    Ok(Some(serde_json::to_string(&root).unwrap_or(raw)))
 }
 
 /// Compare-and-swap by revision. `None` means another window wrote first and the caller must reload.
-pub fn codex_save(conn: &Connection, json: &str, expected_revision: u64, now: &str) -> rusqlite::Result<Option<u64>> {
-    let current: Option<i64> = conn.query_row("SELECT revision FROM species_state WHERE id = 1", [], |row| row.get(0)).optional()?;
+pub fn codex_save(conn: &mut Connection, json: &str, expected_revision: u64, now: &str) -> rusqlite::Result<Option<u64>> {
+    let snapshot: serde_json::Value = serde_json::from_str(json).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let tx = conn.transaction()?;
+    let current: Option<i64> = tx.query_row("SELECT revision FROM species_state WHERE id = 1", [], |row| row.get(0)).optional()?;
     if current.unwrap_or(0).max(0) as u64 != expected_revision { return Ok(None); }
     let next = expected_revision.saturating_add(1);
-    conn.execute(
+    tx.execute(
         "INSERT INTO species_state(id, json, revision, updated_at) VALUES (1, ?1, ?2, ?3)
          ON CONFLICT(id) DO UPDATE SET json = excluded.json, revision = excluded.revision, updated_at = excluded.updated_at",
         params![json, next.min(i64::MAX as u64) as i64, now],
     )?;
+    tx.execute("DELETE FROM fish_creatures", [])?;
+    if let Some(creatures) = snapshot.get("creatures").and_then(serde_json::Value::as_array) {
+        for (index, creature) in creatures.iter().enumerate() {
+            let id = creature.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+            if id.is_empty() { continue; }
+            let species_id = creature.get("speciesId").and_then(serde_json::Value::as_str).unwrap_or("");
+            let species_version = creature.get("speciesVersion").and_then(serde_json::Value::as_u64).unwrap_or(1) as i64;
+            let name = creature.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+            let status = creature.get("status").and_then(serde_json::Value::as_str).unwrap_or("active");
+            let in_tank = if creature.get("inTank").and_then(serde_json::Value::as_bool).unwrap_or(false) { 1 } else { 0 };
+            tx.execute(
+                "INSERT INTO fish_creatures(id, species_id, species_version, name, status, in_tank, sort_order, payload, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![id, species_id, species_version, name, status, in_tank, index as i64, creature.to_string(), now],
+            )?;
+        }
+    }
+    tx.execute("DELETE FROM species_catalog WHERE origin = 'custom'", [])?;
+    if let Some(species) = snapshot.get("customSpecies").and_then(serde_json::Value::as_array) {
+        for item in species {
+            let id = item.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+            if id.is_empty() { continue; }
+            let version = item.get("version").and_then(serde_json::Value::as_u64).unwrap_or(1) as i64;
+            tx.execute(
+                "INSERT INTO species_catalog(species_id, version, origin, payload, updated_at) VALUES (?1, ?2, 'custom', ?3, ?4)
+                 ON CONFLICT(species_id, version) DO UPDATE SET origin = excluded.origin, payload = excluded.payload, updated_at = excluded.updated_at",
+                params![id, version, item.to_string(), now],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(Some(next))
+}
+
+/// Persist the immutable system catalog into SQLite while keeping code as the release source.
+pub fn species_catalog_seed(conn: &mut Connection, definitions: &[serde_json::Value], now: &str) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM species_catalog WHERE origin = 'system'", [])?;
+    let mut count = 0usize;
+    for item in definitions {
+        let Some(id) = item.get("id").and_then(serde_json::Value::as_str) else { continue; };
+        let version = item.get("version").and_then(serde_json::Value::as_u64).unwrap_or(1) as i64;
+        tx.execute(
+            "INSERT INTO species_catalog(species_id, version, origin, payload, updated_at) VALUES (?1, ?2, 'system', ?3, ?4)
+             ON CONFLICT(species_id, version) DO UPDATE SET origin = excluded.origin, payload = excluded.payload, updated_at = excluded.updated_at",
+            params![id, version, item.to_string(), now],
+        )?;
+        count += 1;
+    }
+    tx.commit()?;
+    Ok(count)
+}
+
+// --- scenery schemes --------------------------------------------------------
+
+pub fn scenery_load(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    let mut statement = conn.prepare("SELECT payload FROM scenery_designs ORDER BY updated_at ASC, id ASC")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut designs = Vec::new();
+    for payload in rows.flatten() { if let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) { designs.push(value); } }
+    if designs.is_empty() { return Ok(None); }
+    let active = meta_get(conn, "scenery_active_id")?;
+    let revision = meta_u64(conn, "scenery_revision")?;
+    Ok(Some(serde_json::json!({ "formatVersion": 1, "revision": revision, "activeId": active, "designs": designs }).to_string()))
+}
+
+pub fn scenery_save(conn: &mut Connection, json: &str, expected_revision: u64, now: &str) -> rusqlite::Result<Option<u64>> {
+    let workspace: serde_json::Value = serde_json::from_str(json).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let tx = conn.transaction()?;
+    let current = meta_get(&tx, "scenery_revision")?.and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+    if current != expected_revision { return Ok(None); }
+    let next = expected_revision.saturating_add(1);
+    tx.execute("DELETE FROM scenery_designs", [])?;
+    if let Some(designs) = workspace.get("designs").and_then(serde_json::Value::as_array) {
+        for design in designs {
+            let id = design.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+            if id.is_empty() { continue; }
+            let name = design.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+            let version = design.get("version").and_then(serde_json::Value::as_u64).unwrap_or(1) as i64;
+            tx.execute("INSERT INTO scenery_designs(id, name, version, payload, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, name, version, design.to_string(), now])?;
+        }
+    }
+    let active = workspace.get("activeId").and_then(serde_json::Value::as_str).unwrap_or("");
+    meta_set(&tx, "scenery_active_id", active)?;
+    meta_set(&tx, "scenery_revision", &next.to_string())?;
+    tx.commit()?;
     Ok(Some(next))
 }
 
@@ -439,7 +587,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.lock();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(koi_seconds(&conn).unwrap(), 0);
         assert!(!dragon_unlocked(&conn).unwrap());
         koi_set(&conn, 1380, "2026-12-23T10:00:00Z").unwrap();
@@ -473,12 +621,44 @@ mod tests {
     #[test]
     fn species_state_uses_optimistic_revision_and_rejects_stale_writes() {
         let db = Database::open_in_memory().unwrap();
-        let conn = db.lock();
+        let mut conn = db.lock();
         assert!(codex_load(&conn).unwrap().is_none());
-        assert_eq!(codex_save(&conn, "{\"revision\":1}", 0, "2026-12-25T00:00:00Z").unwrap(), Some(1));
+        assert_eq!(codex_save(&mut conn, "{\"revision\":1}", 0, "2026-12-25T00:00:00Z").unwrap(), Some(1));
         assert_eq!(codex_load(&conn).unwrap().as_deref(), Some("{\"revision\":1}"));
         // A second window still on revision 0 cannot overwrite the first window's state.
-        assert_eq!(codex_save(&conn, "{\"revision\":2}", 0, "2026-12-25T00:00:01Z").unwrap(), None);
-        assert_eq!(codex_save(&conn, "{\"revision\":2}", 1, "2026-12-25T00:00:02Z").unwrap(), Some(2));
+        assert_eq!(codex_save(&mut conn, "{\"revision\":2}", 0, "2026-12-25T00:00:01Z").unwrap(), None);
+        assert_eq!(codex_save(&mut conn, "{\"revision\":2}", 1, "2026-12-25T00:00:02Z").unwrap(), Some(2));
+    }
+
+    #[test]
+    fn fish_species_and_scenery_are_persisted_as_queryable_rows() {
+        let db = Database::open_in_memory().unwrap();
+        let mut conn = db.lock();
+        let snapshot = serde_json::json!({
+            "revision": 1,
+            "creatures": [
+                {"id": "fish-1", "speciesId": "clown", "speciesVersion": 1, "name": "栗子", "status": "active", "inTank": true},
+                {"id": "fish-2", "speciesId": "custom-1", "speciesVersion": 2, "name": "小灯", "status": "resting", "inTank": false}
+            ],
+            "customSpecies": [{"id": "custom-1", "version": 2, "name": "潮灯兽"}]
+        }).to_string();
+        assert_eq!(codex_save(&mut conn, &snapshot, 0, "2026-12-25T00:00:00Z").unwrap(), Some(1));
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM fish_creatures", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM species_catalog WHERE origin = 'custom'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        let loaded: serde_json::Value = serde_json::from_str(&codex_load(&conn).unwrap().unwrap()).unwrap();
+        assert_eq!(loaded["creatures"].as_array().unwrap().len(), 2);
+        assert_eq!(loaded["creatures"][1]["name"], "小灯");
+        assert_eq!(loaded["customSpecies"][0]["version"], 2);
+
+        let catalog = vec![serde_json::json!({"id":"clown","version":1,"name":"小丑鱼"}), serde_json::json!({"id":"puffer","version":1,"name":"河豚"})];
+        assert_eq!(species_catalog_seed(&mut conn, &catalog, "2026-12-25T00:00:00Z").unwrap(), 2);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM species_catalog WHERE origin = 'system'", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+
+        let workspace = serde_json::json!({"formatVersion":1,"revision":1,"activeId":"scenery-1","designs":[{"id":"scenery-1","version":1,"name":"海藻庭院","theme":"kelp","props":[]}]}).to_string();
+        assert_eq!(scenery_save(&mut conn, &workspace, 0, "2026-12-25T00:00:00Z").unwrap(), Some(1));
+        assert_eq!(scenery_save(&mut conn, &workspace, 0, "2026-12-25T00:00:01Z").unwrap(), None);
+        let stored: serde_json::Value = serde_json::from_str(&scenery_load(&conn).unwrap().unwrap()).unwrap();
+        assert_eq!(stored["activeId"], "scenery-1");
+        assert_eq!(stored["designs"][0]["name"], "海藻庭院");
     }
 }

@@ -13,7 +13,9 @@ import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
 import { clipTime, formatBytes } from '../app/domain/status';
 import { ACHIEVEMENT_BY_ID, SYSTEM_SPECIES, activeCreature, compiledVisual, completeKoiAscension, formOf, speciesById, type CodexState } from '../app/domain/species';
+import { activeScenery, type SceneryDesign } from '../app/domain/scenery-design';
 import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
+import { paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
 import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
@@ -263,6 +265,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let koi: KoiState = { seconds: 0, unlocked: false };
   let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
   let codex: CodexState | null = null;
+  let sceneryDesign: SceneryDesign | null = null;
   let codexPendingSeconds = 0;
   let codexFlushBusy = false;
   let sessionSeconds = 0, gateDrop = 0, gateAnimClock = 0, ticks = 0, lastTick = performance.now();
@@ -356,6 +359,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     // bubbles → night tint → water front (warmth/haze/steam/pops) → weather & night lights.
     paintReefBase(ctx);
     paintWaterBack(ctx, time, visual, { reduced: reduced(), night: nightMix });
+    if (sceneryDesign) {
+      paintSceneryTheme(ctx, sceneryDesign);
+      paintSceneryProps(ctx, sceneryDesign, time, 'back');
+    }
     pond.paintDragonBack(ctx);
     paintPillars(ctx);
     pond.paintTucked(ctx);
@@ -373,6 +380,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
       lit: reduced() || Math.floor(time) % 5 === 0,
     });
     pond.paint(ctx);
+    if (sceneryDesign) paintSceneryProps(ctx, sceneryDesign, time, 'front');
     if (nightMix > .02) {
       ctx.save(); ctx.globalCompositeOperation = 'source-atop';
       ctx.fillStyle = `rgba(24,30,92,${Math.round(nightMix * .40 * 100) / 100})`;
@@ -857,6 +865,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   }));
   unlisten.push(await bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; pond.setKoiState(koi.seconds, koi.unlocked); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onCodexChanged(() => { void bridge.loadCodex().then(applyCodexState).catch(e => bridge.reportUiIssue('settings', e)); }));
+  unlisten.push(await bridge.onSceneryChanged(() => { void bridge.loadSceneryWorkspace().then(next => { sceneryDesign = activeScenery(next); shell.dataset['scenery'] = sceneryDesign.id; nextFrame(); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
@@ -876,6 +885,8 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   applyTopBar(settings.topBarHidden);
   applyResidents(settings.tankResidents, false);
   try { codex = await bridge.loadCodex(); await applyCodexState(codex); }
+  catch (e) { bridge.reportUiIssue('settings', e); }
+  try { sceneryDesign = activeScenery(await bridge.loadSceneryWorkspace()); shell.dataset['scenery'] = sceneryDesign.id; }
   catch (e) { bridge.reportUiIssue('settings', e); }
   pond.drainEvents();
   renderStats();
