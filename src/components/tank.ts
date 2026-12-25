@@ -633,6 +633,24 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     };
   };
   clipQuickClose.addEventListener('click', hideClipQuick);
+  let typingReadyAt = 0;
+  const syncTyping = async (): Promise<void> => {
+    if (!settings.typingCompanion) { await bridge.setTypingEnabled(false).catch(() => {}); await bridge.setTypingActive(false).catch(() => {}); return; }
+    try {
+      await bridge.setTypingEnabled(true);
+      await bridge.setTypingActive(mode === 'float' && !document.hidden);
+    } catch (error) {
+      settings = { ...settings, typingCompanion: false };
+      void bridge.saveSettings(settings);
+      notify(String(error));
+    }
+  };
+  const onTypingMilestone = (): void => {
+    const now = performance.now();
+    if (!settings.typingCompanion || now < typingReadyAt) return;
+    typingReadyAt = now + 90_000;
+    if (pond.feedPlankton()) { notify('水面落下了一粒文字浮游生物。'); nextFrame(); recordTankCare('novelty'); }
+  };
   const renderStats = (): void => {
     const run = `已运行 ${formatClock(sessionSeconds)}`;
     const days = `陪伴 ${companion.openDays} 天`;
@@ -717,6 +735,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     else if (event.kind === 'leap-cancelled') notify('阿鲤被叫了回来，跃龙门改天再试。');
     else if (event.kind === 'golden-eaten') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenEaten')); void audio.tone('food'); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
     else if (event.kind === 'golden-expired') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenExpired')); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
+    else if (event.kind === 'plankton-eaten') { void audio.tone('soft'); }
     else void onAscended();
   };
   const drainPond = (): void => { for (const event of pond.drainEvents()) onPondEvent(event); };
@@ -919,6 +938,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     else { nextFrame(); maybeDropGolden(); }
     if (mode === 'shelved') { void bridge.readShelf().then(setShelf).catch(e => notify(String(e))); void loadClipboard(); }
     if (mode === 'float') void bridge.clipboardKind().then(kind => { if (kind === 'files') refreshDrawer(); }).catch(() => {});
+    void syncTyping();
   };
   const syncFeedButton = (): void => {
     const cooling = performance.now() < feedReadyAt;
@@ -1201,6 +1221,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
     if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
     if (next.soundMix) { settings.soundMix = next.soundMix; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: next.soundMix }); }
+    if (typeof next.typingCompanion === 'boolean') { settings.typingCompanion = next.typingCompanion; void syncTyping(); }
     applyResidents(selection);
     updateHeader();
     nextFrame();
@@ -1216,8 +1237,9 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
+  unlisten.push(await bridge.onTypingMilestone(onTypingMilestone));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } else { maybeDropGolden(); maybeDailyFish(); nextFrame(); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); void syncTyping(); } else { maybeDropGolden(); maybeDailyFish(); void syncTyping(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
   window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
@@ -1231,6 +1253,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   applyRail(settings.railCollapsed);
   applyTopBar(settings.topBarHidden);
   audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix });
+  void syncTyping();
   applyResidents(settings.tankResidents, false);
   try { codex = await bridge.loadCodex(); await applyCodexState(codex); }
   catch (e) { bridge.reportUiIssue('settings', e); }

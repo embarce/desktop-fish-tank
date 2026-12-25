@@ -163,7 +163,8 @@ export type PondEvent =
   | { kind: 'leap-cancelled' }
   | { kind: 'ascended' }
   | { kind: 'golden-eaten' }
-  | { kind: 'golden-expired' };
+  | { kind: 'golden-expired' }
+  | { kind: 'plankton-eaten' };
 
 /** A wrap in progress: the dragon's head rides a helix around one pillar's axis. */
 export interface DragonCoil {
@@ -248,7 +249,7 @@ export type TapOutcome =
   | { kind: 'gate'; action: GateTapAction; seconds?: number };
 export interface Pellet {
   id: number; x: number; y: number; rest: boolean;
-  kind: 'normal' | 'golden';
+  kind: 'normal' | 'golden' | 'plankton';
   /** Seconds since spawning and since landing on the reef. */
   age: number; restAge: number;
   /** Sink speed and drift phase for the lazy sway while falling. */
@@ -728,6 +729,15 @@ export class Pond {
     return true;
   }
 
+  /** Tiny cyan plankton dropped after an aggregate typing milestone. */
+  feedPlankton(): boolean {
+    if (this.pellets.some(p => p.kind === 'plankton')) return false;
+    const id = this.next++;
+    this.pellets.push({ id, kind: 'plankton', x: 116 + (id * 37 % 88), y: 58, rest: false, age: 0, restAge: 0, vy: PELLET_START_VY * .28, phase: id * 1.37, drift: Math.sin(id * 2.1) * 6 });
+    this.ripples.push({ x: 160, y: 62, age: 0, size: 8 });
+    return true;
+  }
+
   /** Match hungry fish to food: only a handful of keen fish get a target, falling pellets are
    *  preferred, and each fish keeps its target while it is still the best bid (hysteresis). */
   private claimFood(asleep: boolean): Map<number, Pellet> {
@@ -740,12 +750,12 @@ export class Pond {
     for (const fish of this.fish) {
       if (fish.startle > 0 || fish.hide || fish.leap) continue;
       for (const food of this.pellets) {
-        const golden = food.kind === 'golden';
+        const golden = food.kind === 'golden', plankton = food.kind === 'plankton';
         const scrounging = food.rest && food.restAge > REST_PATIENCE;
-        const need = golden ? .04 : scrounging ? HUNGER_SCROUNGE : HUNGER_SEEK;
+        const need = golden ? .04 : plankton ? .08 : scrounging ? HUNGER_SCROUNGE : HUNGER_SEEK;
         if (fish.hunger <= need) continue;
         const d = Math.hypot(food.x - fish.x, food.y - fish.y);
-        const notice = golden ? 230 : 118 + fish.hunger * 68 + (fish.size - 1) * 32 + (scrounging ? 46 : 0);
+        const notice = golden ? 230 : plankton ? 175 : 118 + fish.hunger * 68 + (fish.size - 1) * 32 + (scrounging ? 46 : 0);
         if (d > notice) continue;
         // falling pellets draw first; a pellet that has waited on the reef becomes steadily easier
         const restPenalty = food.rest ? Math.max(0, 48 - Math.max(0, food.restAge - 1.2) * 10) : 0;
@@ -783,6 +793,8 @@ export class Pond {
       this.ripples.push({ x: food.x, y: food.y, age: 0, size: 16 });
       for (let i = 0; i < 10; i++) this.sparks.push({ x: food.x + (i % 5) - 2, y: food.y + Math.floor(i / 5) - 1, age: 0, life: .55 + (i % 3) * .12, drift: (i % 2 ? 1 : -1) * (4 + i) });
       this.events.push({ kind: 'golden-eaten' });
+    } else if (food.kind === 'plankton') {
+      this.events.push({ kind: 'plankton-eaten' });
     }
   }
 
@@ -1481,6 +1493,7 @@ export class Pond {
       this.events.push({ kind: 'golden-expired' });
       for (const p of expiredGolden) this.ripples.push({ x: p.x, y: p.y, age: 0, size: 14 });
     }
+    if (this.pellets.some(p => p.kind === 'plankton' && p.age >= 12)) this.pellets = this.pellets.filter(p => !(p.kind === 'plankton' && p.age >= 12));
     for (const p of this.pellets) {
       p.age += safeDt;
       if (p.rest) { p.restAge += safeDt; continue; }
@@ -1848,7 +1861,7 @@ export class Pond {
       ctx.fillStyle = fireworkColor(f.color, k);
       ctx.fillRect(Math.round(f.x), Math.round(f.y), k > .55 ? 2 : 1, k > .55 ? 2 : 1);
     }
-    for (const p of this.pellets) drawPellet(ctx, p.x, p.y, p.kind === 'golden');
+    for (const p of this.pellets) drawPellet(ctx, p.x, p.y, p.kind);
     for (const r of this.ripples) {
       const k = r.age / .85; const radius = 3 + r.size * (1 - (1 - k) * (1 - k));
       drawRipple(ctx, r.x, r.y, radius, Math.max(0, (1 - k) * .7));

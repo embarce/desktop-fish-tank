@@ -153,6 +153,7 @@ export interface Settings {
   /** Local five-track Tide Audio mix; never synced. */
   soundMix: SoundMix;
   clipboardQuick: boolean;
+  typingCompanion: boolean;
   /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
   tankResidents: ResidentSelection;
 }

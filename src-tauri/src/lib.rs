@@ -10,6 +10,7 @@ mod metrics;
 mod native;
 mod porter;
 mod window;
+mod typing;
 
 use contract::{ConchFailure, ConchMessage, ConchStatus, *};
 use std::fs;
@@ -34,6 +35,7 @@ pub struct AppState {
     db: Arc<db::Database>, db_path: std::path::PathBuf,
     clipboard: Arc<clipboard::Runtime>,
     memory_busy: Arc<AtomicBool>,
+    typing: Arc<typing::Runtime>,
     sampler_stop: Arc<AtomicBool>,
 }
 fn now() -> String { chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }
@@ -296,6 +298,17 @@ fn web_diagnostics(level: &str, message: String) { eprintln!("[web {level}] {}",
 fn system_locale() -> Vec<String> {
     sys_locale::get_locale().into_iter().collect()
 }
+
+#[tauri::command]
+fn typing_status(state: State<'_, AppState>) -> typing::TypingStatus { state.typing.status() }
+
+#[tauri::command]
+fn typing_set_enabled(state: State<'_, AppState>, enabled: bool) -> Result<typing::TypingStatus, String> {
+    typing::set_enabled(&state.typing, enabled)
+}
+
+#[tauri::command]
+fn typing_set_active(state: State<'_, AppState>, active: bool) { typing::set_active(&state.typing, active); }
 
 const ECHO_STATE_KEY: &str = "echo_state";
 
@@ -720,7 +733,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
@@ -732,6 +745,8 @@ pub fn run() {
             let db_path = data_dir.join("lantern-tide.sqlite3");
             let database = Arc::new(db::Database::open(&db_path)?);
             let clipboard_runtime = clipboard::Runtime::new(&database);
+            let typing_runtime = typing::Runtime::new();
+            typing::install(app.handle().clone(), typing_runtime.clone());
             let ledger = porter::Ledger::load(&database, &cache_dir);
             let manifest: ArtManifest = serde_json::from_str(include_str!("../../src/assets/art/manifest.json")).map_err(|e| e.to_string())?;
             let _ = ArtSlot::parse(serde_json::to_value(&manifest)?)?;
@@ -743,6 +758,7 @@ pub fn run() {
                 layer_op: Mutex::new(()), _settings: build_store(app.handle())?,
                 db: database.clone(), db_path, clipboard: clipboard_runtime.clone(),
                 memory_busy: Arc::new(AtomicBool::new(false)), sampler_stop: sampler_stop.clone(),
+                typing: typing_runtime,
             });
             clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime);
             spawn_sampler(app.handle().clone(), sampler_stop);

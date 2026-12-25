@@ -68,3 +68,20 @@ describe('Golden Morsel pond behaviour', () => {
     expect(pond.pellets.some(pellet => pellet.kind === 'golden')).toBe(false);
   });
 });
+
+describe('typing plankton pond behaviour', () => {
+  it('spawns one tiny target and lets the school consume it', () => {
+    const pond = new Pond(); pond.reset();
+    expect(pond.feedPlankton()).toBe(true);
+    expect(pond.feedPlankton()).toBe(false);
+    expect(pond.pellets[0]).toMatchObject({ kind: 'plankton', y: 58 });
+    const events = [];
+    for (let i = 0; i < 60 * 14; i++) {
+      pond.step(1 / 60, 'calm', false, false);
+      events.push(...pond.drainEvents());
+      if (events.some(event => event.kind === 'plankton-eaten')) break;
+    }
+    expect(events.some(event => event.kind === 'plankton-eaten')).toBe(true);
+    expect(pond.pellets.some(pellet => pellet.kind === 'plankton')).toBe(false);
+  });
+});

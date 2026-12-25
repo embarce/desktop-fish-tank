@@ -23,7 +23,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
-  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false,
+  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false, typingCompanion: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
@@ -36,7 +36,7 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: merged.clipboardQuick === true, tankResidents: residents };
+  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: merged.clipboardQuick === true, typingCompanion: merged.typingCompanion === true, tankResidents: residents };
 }
 function clampLanguage(value: unknown): LanguagePreference { return value === 'zh-CN' || value === 'en' ? value : 'system'; }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
@@ -322,6 +322,26 @@ export async function onPorterDrop(callback: (notice: PorterDropNotice) => void)
   const handler = (event: Event) => { const detail = (event as CustomEvent<PorterDropNotice>).detail; callback({ accepted: detail?.accepted === true, count: Number(detail?.count) || 0, skipped: Number(detail?.skipped) || 0 }); };
   window.addEventListener('lantern-porter-drop', handler);
   return () => window.removeEventListener('lantern-porter-drop', handler);
+}
+
+export interface TypingStatus { supported: boolean; trusted: boolean; enabled: boolean; active: boolean; }
+export async function typingStatus(): Promise<TypingStatus> {
+  if (isTauri()) return invoke<TypingStatus>('typing_status');
+  return { supported: false, trusted: false, enabled: false, active: false };
+}
+export async function setTypingEnabled(enabled: boolean): Promise<TypingStatus> {
+  if (isTauri()) return invoke<TypingStatus>('typing_set_enabled', { enabled });
+  if (enabled) throw new Error('浏览器预览不模拟系统级输入监听');
+  return typingStatus();
+}
+export async function setTypingActive(active: boolean): Promise<void> {
+  if (isTauri()) await invoke('typing_set_active', { active });
+}
+export async function onTypingMilestone(callback: () => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen('typing-milestone', () => callback());
+  const handler = () => callback();
+  window.addEventListener('lantern-typing-milestone', handler);
+  return () => window.removeEventListener('lantern-typing-milestone', handler);
 }
 export async function onProgress(callback: (p: TransferProgress) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<TransferProgress>('porter-progress', event => callback(event.payload)) : async () => {};

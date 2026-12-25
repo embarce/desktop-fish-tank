@@ -2384,14 +2384,21 @@ export function paintNightLights(ctx: CanvasRenderingContext2D, t: number, night
 /* ------------------------------------------------------------------ *
  * Misc helpers used by the tank/pond painters
  * ------------------------------------------------------------------ */
-export function drawPellet(ctx: CanvasRenderingContext2D, x: number, y: number, golden = false): void {
-  if (golden) {
+export function drawPellet(ctx: CanvasRenderingContext2D, x: number, y: number, kind: 'normal' | 'golden' | 'plankton' = 'normal'): void {
+  if (kind === 'golden') {
     const px = Math.round(x - 3), py = Math.round(y - 3);
     ctx.fillStyle = 'rgba(255,226,138,.20)';
     ctx.fillRect(px - 2, py + 1, 10, 6); ctx.fillRect(px + 1, py - 2, 4, 10);
     ctx.fillStyle = '#fff0ad'; ctx.fillRect(px + 1, py, 5, 6); ctx.fillRect(px, py + 1, 7, 4);
     ctx.fillStyle = '#f2ca84'; ctx.fillRect(px + 1, py + 1, 5, 4); ctx.fillRect(px + 2, py, 3, 6);
     ctx.fillStyle = '#fffbe2'; ctx.fillRect(px + 2, py + 1, 2, 2);
+    return;
+  }
+  if (kind === 'plankton') {
+    const px = Math.round(x - 2), py = Math.round(y - 2);
+    ctx.fillStyle = 'rgba(147,230,205,.22)'; ctx.fillRect(px, py + 1, 5, 3);
+    ctx.fillStyle = '#93e6cd'; ctx.fillRect(px + 1, py, 3, 4); ctx.fillRect(px, py + 1, 5, 2);
+    ctx.fillStyle = '#e8fff7'; ctx.fillRect(px + 2, py + 1, 1, 1);
     return;
   }
   const px = Math.round(x - 2), py = Math.round(y - 2);
