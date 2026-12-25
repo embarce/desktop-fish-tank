@@ -161,7 +161,9 @@ export type PondEvent =
   | { kind: 'koi-stage'; stage: KoiStage }
   | { kind: 'koi-ready' }
   | { kind: 'leap-cancelled' }
-  | { kind: 'ascended' };
+  | { kind: 'ascended' }
+  | { kind: 'golden-eaten' }
+  | { kind: 'golden-expired' };
 
 /** A wrap in progress: the dragon's head rides a helix around one pillar's axis. */
 export interface DragonCoil {
@@ -246,6 +248,7 @@ export type TapOutcome =
   | { kind: 'gate'; action: GateTapAction; seconds?: number };
 export interface Pellet {
   id: number; x: number; y: number; rest: boolean;
+  kind: 'normal' | 'golden';
   /** Seconds since spawning and since landing on the reef. */
   age: number; restAge: number;
   /** Sink speed and drift phase for the lazy sway while falling. */
@@ -706,11 +709,23 @@ export class Pond {
       // so fish can pick them off mid-water before any reach the reef.
       const x = clamp(160 + (i - (count - 1) / 2) * 12 + ((id * 7) % 5) - 2, 48, 272);
       this.pellets.push({
-        id, x, y: 61 + i * 2.5, rest: false, age: 0, restAge: 0,
+        id, kind: 'normal', x, y: 61 + i * 2.5, rest: false, age: 0, restAge: 0,
         vy: PELLET_START_VY + (id % 3), phase: id * 1.37, drift: Math.sin(id * 2.1) * 4,
       });
     }
     if (n > 0) this.ripples.push({ x: 160, y: 62, age: 0, size: 12 });
+  }
+
+  /** One special glowing pellet for a completed Tide Focus session. */
+  feedGolden(): boolean {
+    if (this.pellets.some(p => p.kind === 'golden')) return false;
+    const id = this.next++;
+    this.pellets.push({
+      id, kind: 'golden', x: 160, y: 58, rest: false, age: 0, restAge: 0,
+      vy: PELLET_START_VY * .55, phase: id * 1.37, drift: Math.sin(id * 2.1) * 2,
+    });
+    this.ripples.push({ x: 160, y: 62, age: 0, size: 18 });
+    return true;
   }
 
   /** Match hungry fish to food: only a handful of keen fish get a target, falling pellets are
@@ -725,11 +740,12 @@ export class Pond {
     for (const fish of this.fish) {
       if (fish.startle > 0 || fish.hide || fish.leap) continue;
       for (const food of this.pellets) {
+        const golden = food.kind === 'golden';
         const scrounging = food.rest && food.restAge > REST_PATIENCE;
-        const need = scrounging ? HUNGER_SCROUNGE : HUNGER_SEEK;
+        const need = golden ? .04 : scrounging ? HUNGER_SCROUNGE : HUNGER_SEEK;
         if (fish.hunger <= need) continue;
         const d = Math.hypot(food.x - fish.x, food.y - fish.y);
-        const notice = 118 + fish.hunger * 68 + (fish.size - 1) * 32 + (scrounging ? 46 : 0);
+        const notice = golden ? 230 : 118 + fish.hunger * 68 + (fish.size - 1) * 32 + (scrounging ? 46 : 0);
         if (d > notice) continue;
         // falling pellets draw first; a pellet that has waited on the reef becomes steadily easier
         const restPenalty = food.rest ? Math.max(0, 48 - Math.max(0, food.restAge - 1.2) * 10) : 0;
@@ -744,7 +760,8 @@ export class Pond {
     for (const bid of bids) if (bid.fish.kind === 'dragon' && contested.has(bid.food.id)) bid.score += 22;
     bids.sort((a, b) => a.score - b.score || a.fish.id - b.fish.id || a.food.id - b.food.id);
     const taken = new Set<number>();
-    const limit = Math.min(MAX_FORAGERS, this.pellets.length);
+    const hasGolden = this.pellets.some(food => food.kind === 'golden');
+    const limit = Math.min(hasGolden ? 4 : MAX_FORAGERS, this.pellets.length);
     for (const bid of bids) {
       if (claims.size >= limit) break;
       if (claims.has(bid.fish.id) || taken.has(bid.food.id)) continue;
@@ -762,6 +779,11 @@ export class Pond {
     fish.hunger = Math.max(0, fish.hunger - BITE_HUNGER);
     fish.target = 0;
     fish.speed *= .55;
+    if (food.kind === 'golden') {
+      this.ripples.push({ x: food.x, y: food.y, age: 0, size: 16 });
+      for (let i = 0; i < 10; i++) this.sparks.push({ x: food.x + (i % 5) - 2, y: food.y + Math.floor(i / 5) - 1, age: 0, life: .55 + (i % 3) * .12, drift: (i % 2 ? 1 : -1) * (4 + i) });
+      this.events.push({ kind: 'golden-eaten' });
+    }
   }
 
   /** The resident currently claiming a spot (including one still swimming in or out). */
@@ -1453,6 +1475,12 @@ export class Pond {
     }
 
     if (this.pellets.length > 14) this.pellets.splice(0, this.pellets.length - 14);
+    const expiredGolden = this.pellets.filter(p => p.kind === 'golden' && p.age >= 30);
+    if (expiredGolden.length) {
+      this.pellets = this.pellets.filter(p => p.kind !== 'golden');
+      this.events.push({ kind: 'golden-expired' });
+      for (const p of expiredGolden) this.ripples.push({ x: p.x, y: p.y, age: 0, size: 14 });
+    }
     for (const p of this.pellets) {
       p.age += safeDt;
       if (p.rest) { p.restAge += safeDt; continue; }
@@ -1820,7 +1848,7 @@ export class Pond {
       ctx.fillStyle = fireworkColor(f.color, k);
       ctx.fillRect(Math.round(f.x), Math.round(f.y), k > .55 ? 2 : 1, k > .55 ? 2 : 1);
     }
-    for (const p of this.pellets) drawPellet(ctx, p.x, p.y);
+    for (const p of this.pellets) drawPellet(ctx, p.x, p.y, p.kind === 'golden');
     for (const r of this.ripples) {
       const k = r.age / .85; const radius = 3 + r.size * (1 - (1 - k) * (1 - k));
       drawRipple(ctx, r.x, r.y, radius, Math.max(0, (1 - k) * .7));

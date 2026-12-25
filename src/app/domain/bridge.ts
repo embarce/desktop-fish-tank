@@ -13,6 +13,7 @@ import {
   type CodexState,
 } from './species';
 import { defaultSceneryWorkspace, normalizeSceneryWorkspace, type SceneryWorkspace } from './scenery-design';
+import { defaultEchoState, normalizeEchoState, type EchoState } from './focus';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
@@ -103,6 +104,18 @@ export async function getEnvironment(): Promise<Environment> {
 export async function getSystemLanguages(): Promise<string[]> {
   if (isTauri()) { try { return await invoke<string[]>('system_locale'); } catch { return []; } }
   return typeof navigator !== 'undefined' && navigator.languages?.length ? [...navigator.languages] : [typeof navigator !== 'undefined' ? navigator.language : 'en'];
+}
+
+export async function getEchoState(): Promise<EchoState> {
+  if (isTauri()) return normalizeEchoState(await invoke<EchoState>('echo_state'));
+  try { return normalizeEchoState(JSON.parse(localStorage.getItem('lantern-tide-echo') ?? 'null')); }
+  catch { return defaultEchoState(); }
+}
+
+export async function saveEchoState(echo: EchoState): Promise<void> {
+  const next = normalizeEchoState(echo);
+  if (isTauri()) { await invoke('echo_save', { echo: next }); return; }
+  try { localStorage.setItem('lantern-tide-echo', JSON.stringify(next)); } catch { /* preview only */ }
 }
 let mockMetricsCleared = false;
 /** Browser preview only: a deterministic rolling curve so the chart and labels can be checked. */

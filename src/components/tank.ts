@@ -19,6 +19,8 @@ import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme } from '../ap
 import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
+import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, FOCUS_DURATIONS, pauseFocus, resumeFocus, startFocus, tickFocus, type EchoState, type FocusDuration } from '../app/domain/focus';
+import { onLocaleChange, t } from '../app/i18n';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
   root.innerHTML = `<style>${tankCSS}</style>`;
@@ -51,7 +53,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const petRun = el('span', { class: 'pet-run' }), petDays = el('span', { class: 'pet-days' });
   // The companion readout hangs off the clock plate in pet mode like a footer on the same plaque.
   const petStats = el('button', { type: 'button', class: 'pet-stats', 'aria-label': '陪伴记录' }, [petRun, petDays]);
-  const clockFace = el('div', { class: 'clock-face', role: 'timer', 'aria-label': '当前时间' }, [clockTime, clockDate]);
+  const clockFace = el('button', { type: 'button', class: 'clock-face', 'aria-label': '当前时间，点击打开潮汐专注' }, [clockTime, clockDate]);
   const gatePrompt = el('button', { type: 'button', class: 'gate-prompt', 'aria-label': '鱼跃龙门：请下龙门，让阿鲤跃过去', title: '点击请下龙门，让阿鲤跃过去' }, [
     el('span', { class: 'gate-prompt-title' }, ['鱼跃龙门']),
     el('span', { class: 'gate-prompt-hint' }, ['点击迎门']),
@@ -141,7 +143,34 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const drawerStatus = el('p', { class: 'drawer-status', role: 'status', 'aria-live': 'polite' });
   shelfActions.append(pasteButton, stageButton);
   drawer.append(el('div', { class: 'drawer-head' }, [el('span', { class: 'drawer-symbol' }, ['潮', el('small', {}, ['COLLECT'])]), el('div', { class: 'drawer-heading' }, [el('div', { class: 'drawer-title-line' }, [shelfTitle, count]), el('span', { class: 'drawer-english' }, [el('b', {}, ['PORTER']), ' / 拾起的片刻'])])]), drawerTabs, el('div', { class: 'drawer-panels' }, [clipboardPanel, filePanel]), drawerStatus, el('div', { class: 'drawer-foot' }, [shelfActions, allCopy, clipFoot]), back);
-  root.append(el('main', { class: 'tide-root', 'data-mode': 'float' }, [scene, drawer]));
+
+  const focusTitle = el('strong', { class: 'focus-title' }, [t('focus.title')]);
+  const focusSub = el('p', { class: 'focus-sub' }, [t('focus.subtitle')]);
+  const focusClose = el('button', { type: 'button', class: 'focus-close', 'aria-label': t('focus.close'), title: t('focus.close') }, ['×']);
+  const focusTime = el('output', { class: 'focus-time', 'aria-live': 'polite' }, ['25:00']);
+  const focusDurations = el('div', { class: 'focus-durations', role: 'radiogroup', 'aria-label': t('focus.duration') });
+  const focusDurationInputs: { minutes: FocusDuration; input: HTMLInputElement; label: HTMLSpanElement }[] = [];
+  for (const minutes of FOCUS_DURATIONS) {
+    const input = el('input', { type: 'radio', name: 'focus-duration', value: String(minutes) });
+    const label = el('span', {}, [`${minutes} min`]);
+    focusDurationInputs.push({ minutes, input, label });
+    focusDurations.append(el('label', { class: 'focus-duration' }, [input, label]));
+  }
+  const focusPrimary = el('button', { type: 'button', class: 'focus-primary' }, [t('focus.start')]);
+  const focusCancel = el('button', { type: 'button', class: 'focus-cancel', hidden: true }, [t('focus.cancel')]);
+  const focusGlowLabel = el('span', { class: 'focus-glow-label' });
+  const focusGlowFill = el('i');
+  const focusGlowBar = el('div', { class: 'focus-glow-bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, [focusGlowFill]);
+  const focusStatus = el('p', { class: 'focus-status', role: 'status', 'aria-live': 'polite' });
+  const focusSheet = el('section', { class: 'focus-sheet', 'aria-label': t('focus.title') }, [
+    el('div', { class: 'focus-head' }, [el('div', {}, [focusTitle, focusSub]), focusClose]),
+    focusDurations,
+    focusTime,
+    el('div', { class: 'focus-actions' }, [focusPrimary, focusCancel]),
+    el('div', { class: 'focus-glow' }, [el('div', { class: 'focus-glow-copy' }, [focusGlowLabel]), focusGlowBar]),
+    focusStatus,
+  ]);
+  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-focus': 'off' }, [scene, drawer, focusSheet]));
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
 
@@ -276,17 +305,79 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const pond = new Pond(); const audio = new PondAudio();
   // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
   let koi: KoiState = { seconds: 0, unlocked: false };
+  let echo: EchoState = defaultEchoState();
+  let echoSaveChain: Promise<void> = Promise.resolve();
+  let focusSheetOpen = false;
   let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
   let codex: CodexState | null = null;
   let codexPendingSeconds = 0;
   let codexFlushBusy = false;
   let sessionSeconds = 0, gateDrop = 0, gateAnimClock = 0, ticks = 0, lastTick = performance.now();
   let topBarHidden = false, peekTimer = 0, bannerTimer = 0;
+  let goldenDrop = false, goldenSpawned = false;
   let habitat: HabitatState = createHabitatState(Date.now());
   const quoteDirector = new HardwareQuoteDirector(Date.now());
   let hardwareLine = '', lastStateKey = '', nextHeatSoundAt = 0;
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
   let raf = 0; let lastFrame = 0; let nightMix = 0;
+  const focusFmt = (seconds: number): string => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(Math.max(0, seconds % 60)).padStart(2, '0')}`;
+  const safeSaveEcho = (): void => {
+    const snapshot = echo;
+    echoSaveChain = echoSaveChain.catch(() => {}).then(() => bridge.saveEchoState(snapshot)).catch(e => bridge.reportUiIssue('settings', e));
+  };
+  const setFocusStatus = (message: string): void => { focusStatus.textContent = message; };
+  const renderFocus = (): void => {
+    const remaining = focusRemaining(echo);
+    const status = echo.focus.status;
+    focusTime.textContent = focusFmt(remaining);
+    focusTime.setAttribute('datetime', `PT${remaining}S`);
+    focusTitle.textContent = t('focus.title');
+    focusSub.textContent = t('focus.subtitle');
+    focusStatus.setAttribute('aria-live', 'polite');
+    focusPrimary.textContent = status === 'running' ? t('focus.pause') : status === 'paused' ? t('focus.resume') : t('focus.start');
+    focusCancel.hidden = status === 'idle';
+    focusGlowLabel.textContent = `${t('focus.tideGlow')} ${echo.tideGlow}% · ${echo.goldScale ? t('focus.goldScale') : ''}`.replace(' · ', echo.goldScale ? ' · ' : '');
+    focusGlowBar.setAttribute('aria-valuenow', String(echo.tideGlow));
+    focusGlowFill.style.width = `${echo.tideGlow}%`;
+    focusClose.setAttribute('aria-label', t('focus.close'));
+    focusDurations.setAttribute('aria-label', t('focus.duration'));
+    for (const item of focusDurationInputs) {
+      item.input.disabled = status !== 'idle';
+      item.input.checked = echo.focus.durationMinutes === item.minutes;
+      item.label.textContent = `${item.minutes} min`;
+    }
+    clockFace.dataset['focus'] = status;
+    clockFace.classList.toggle('on', status === 'running');
+    clockFace.dataset['tip'] = status === 'idle' ? `${t('focus.title')} · ${echo.focus.durationMinutes} min` : `${t('focus.title')} · ${focusFmt(remaining)}`;
+    clockFace.setAttribute('aria-label', `${t('focus.title')} · ${focusFmt(remaining)}`);
+    shell.dataset['focus'] = focusSheetOpen ? 'on' : 'off';
+  };
+  const openFocus = (): void => { focusSheetOpen = true; renderFocus(); window.setTimeout(() => focusPrimary.focus({ preventScroll: true }), 0); };
+  const closeFocus = (): void => { focusSheetOpen = false; renderFocus(); clockFace.focus({ preventScroll: true }); };
+  const applyFocus = (next: EchoState): void => { echo = next; renderFocus(); shell.dataset['tideGlow'] = String(echo.tideGlow); shell.dataset['goldScale'] = String(echo.goldScale); };
+  const updateFocusAction = (action: 'primary' | 'cancel'): void => {
+    const status = echo.focus.status;
+    if (action === 'primary') {
+      if (status === 'idle') { applyFocus(startFocus(echo, echo.focus.durationMinutes)); setFocusStatus(t('focus.started')); }
+      else if (status === 'running') { applyFocus(pauseFocus(echo)); setFocusStatus(t('focus.paused')); }
+      else { applyFocus(resumeFocus(echo)); setFocusStatus(t('focus.resumed')); }
+    } else if (status !== 'idle') {
+      applyFocus(cancelFocus(echo)); setFocusStatus(t('focus.cancelled'));
+    }
+    safeSaveEcho();
+  };
+  focusPrimary.addEventListener('click', () => updateFocusAction('primary'));
+  focusCancel.addEventListener('click', () => updateFocusAction('cancel'));
+  focusClose.addEventListener('click', closeFocus);
+  clockFace.addEventListener('click', () => { if (focusSheetOpen) closeFocus(); else openFocus(); });
+  for (const item of focusDurationInputs) item.input.addEventListener('change', () => {
+    if (!item.input.checked || echo.focus.status !== 'idle') return;
+    applyFocus({ ...echo, focus: { ...echo.focus, durationMinutes: item.minutes, remainingSeconds: item.minutes * 60 } });
+    safeSaveEcho();
+  });
+  void bridge.getEchoState().then(initial => { applyFocus(initial); renderFocus(); window.setTimeout(() => maybeDropGolden(), 0); }).catch(e => bridge.reportUiIssue('settings', e));
+  renderFocus();
+  onLocaleChange(() => renderFocus());
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const asleepHour = () => { const h = new Date().getHours(); return h >= 23 || h < 6; };
   const clock = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -348,7 +439,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
     // The Dragon Gate is the farthest layer: it descends only when the koi is
     // qualified and the dragon slot is free, then stays up through the landing.
-    const gate = pond.gateVisible();
+    const gate = pond.gateVisible() || (goldenDrop && !pond.ceremony());
     const gateGoal = gate ? 1 : 0;
     const gateDt = gateAnimClock > 0 ? Math.min(.1, Math.max(0, time - gateAnimClock)) : 0;
     gateAnimClock = time;
@@ -364,7 +455,11 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (shell.dataset['gate'] !== shown) shell.dataset['gate'] = shown;
     const promptShown = pond.gateReady() && !pond.ceremony() && gateDrop <= .001 ? 'on' : 'off';
     if (shell.dataset['gateReady'] !== promptShown) shell.dataset['gateReady'] = promptShown;
-    paintDragonGate(ctx, time, { drop: easedDrop, lit: gate ? 1 : 0 });
+    if (goldenDrop && !goldenSpawned && gateDrop > .55 && !pond.ceremony()) {
+      goldenSpawned = pond.feedGolden();
+      if (goldenSpawned) { echo = consumeGoldenFeed(echo); safeSaveEcho(); }
+    }
+    paintDragonGate(ctx, time, { drop: easedDrop, lit: gate ? 1 : 0, golden: goldenDrop });
     const visual = viewHabitat();
     // Draw order: static reef → water behind the residents → the dragon's far side → pillars →
     // residents tucked behind scenery → swaying plants & clam → conch → free swimmers, food,
@@ -455,6 +550,17 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   };
   petStats.addEventListener('click', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   const nextFrame = () => { if (mode === 'float') startDraw(); };
+  const maybeDropGolden = (): void => {
+    if (!echo.pendingGoldenFeed || mode !== 'float' || document.hidden || pond.ceremony() || goldenDrop || pond.pellets.some(p => p.kind === 'golden')) return;
+    if (reduced()) {
+      echo = consumeGoldenFeed(echo); safeSaveEcho();
+      goldenSpawned = pond.feedGolden(); goldenDrop = false;
+      notify(t('focus.completed')); void audio.tone('soft'); nextFrame();
+      return;
+    }
+    goldenDrop = true; goldenSpawned = false;
+    notify(t('focus.completed')); void audio.tone('soft'); nextFrame();
+  };
   const renderStats = (): void => {
     const run = `已运行 ${formatClock(sessionSeconds)}`;
     const days = `陪伴 ${companion.openDays} 天`;
@@ -481,6 +587,18 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   /** One second of open tank: the koi grows, the companion counters tick, and every 30 s both are written back. */
   const tickClock = (): void => {
     const now = performance.now(); const dt = Math.min(2, Math.max(0, (now - lastTick) / 1000)); lastTick = now;
+    if (echo.focus.status === 'running') {
+      const outcome = tickFocus(echo, Date.now(), localDay(new Date()));
+      if (outcome.completed) {
+        applyFocus(outcome.state);
+        safeSaveEcho();
+        if (mode === 'float' && !document.hidden) { notify(t('focus.completed')); maybeDropGolden(); }
+        else if (mode === 'shelved') announceDrawer(t('focus.completedLater'));
+      } else if (outcome.state.focus.remainingSeconds !== echo.focus.remainingSeconds) {
+        echo = outcome.state;
+        if (focusSheetOpen) renderFocus();
+      }
+    }
     if (mode !== 'float' || document.hidden) return;
     sessionSeconds += dt;
     codexPendingSeconds += dt;
@@ -525,6 +643,8 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (event.kind === 'koi-stage') notify(koiStageUpText(event.stage));
     else if (event.kind === 'koi-ready') notify(GATE_READY_NOTICE);
     else if (event.kind === 'leap-cancelled') notify('阿鲤被叫了回来，跃龙门改天再试。');
+    else if (event.kind === 'golden-eaten') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenEaten')); void audio.tone('food'); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
+    else if (event.kind === 'golden-expired') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenExpired')); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
     else void onAscended();
   };
   const drainPond = (): void => { for (const event of pond.drainEvents()) onPondEvent(event); };
@@ -717,12 +837,13 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const setShelf = (next: ShelvedFile[]) => { shelf = next; selected = new Set(shelf.filter(file => !file.needsPermission).map(file => file.id)); refreshShelf(); };
   const setMode = (next: Mode) => {
     if (mode === 'float' && next !== 'float') { pond.cancelLeap(); flushProgress(); }
+    if (next === 'shelved' && focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
     if (mode === 'float') { window.clearTimeout(drawerNoticeTimer); drawerStatus.classList.remove('show'); }
     syncScale(true);
     void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
     if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); motionTick = 0; lastFrame = 0; }
-    else nextFrame();
+    else { nextFrame(); maybeDropGolden(); }
     if (mode === 'shelved') { void bridge.readShelf().then(setShelf).catch(e => notify(String(e))); void loadClipboard(); }
     if (mode === 'float') void bridge.clipboardKind().then(kind => { if (kind === 'files') refreshDrawer(); }).catch(() => {});
   };
@@ -857,7 +978,15 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     drainPond();
     void audio.tone('ripple'); nextFrame();
   });
-  const keyHandle = (event: KeyboardEvent) => { if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return; if (event.key.toLowerCase() === 'f') feed(); else if (event.key.toLowerCase() === 'm') amp(); else if (event.key === 'Escape') setMode('float'); };
+  const keyHandle = (event: KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat || event.isComposing) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+    const key = event.key.toLowerCase();
+    if (key === 'f') feed();
+    else if (key === 'm') amp();
+    else if (key === 't') { event.preventDefault(); if (focusSheetOpen) closeFocus(); else openFocus(); }
+    else if (key === 'escape') { if (focusSheetOpen) closeFocus(); else setMode('float'); }
+  };
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
   window.addEventListener('pointermove', pointerIdle, { passive: true });
@@ -898,7 +1027,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } nextFrame(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } else { maybeDropGolden(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
   window.addEventListener('beforeunload', () => { flushProgress(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
@@ -944,7 +1073,9 @@ const tankCSS = `
 .brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
 .brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
 .clock-plate { position: relative; grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; }
-.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; padding: 0; background: transparent; color: inherit; pointer-events: auto; cursor: pointer; }
+.clock-face:hover .clock-time, .clock-face:focus-visible .clock-time { color: var(--gold-200, #ffe6ab); }
+.clock-face[data-focus='running']::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -4px; height: 2px; background: var(--gold-300); box-shadow: 0 0 0 1px #7d5a2755; }
 .clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
 .clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
 .gate-prompt { display: none; position: absolute; left: 50%; top: calc(100% + 6px); translate: -50% 0; z-index: 4; min-height: 28px; padding: 5px 10px; align-items: center; justify-content: center; gap: 7px; color: var(--gold-200, #ffe6ab); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84) !important; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); white-space: nowrap; pointer-events: auto; cursor: pointer; transition: background .1s, color .1s, translate .1s; }
@@ -1031,6 +1162,29 @@ const tankCSS = `
 /* ---- Tide shelf drawer: counter-scaled so 320×280 still gets 1:1 readable UI ---- */
 .shelf-drawer { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px; flex-direction: column; overflow: hidden; }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
+.focus-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 6; padding: 16px; flex-direction: column; align-items: center; justify-content: center; gap: 11px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--gold-300, #f2ca84); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
+.tide-root[data-focus='on'] .focus-sheet { display: flex; }
+.focus-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%; }
+.focus-title { display: block; font: 600 18px/1.2 "Noto Serif SC Variable", serif; letter-spacing: 2px; color: var(--gold-200); }
+.focus-sub { margin: 5px 0 0; max-width: 205px; font: 10px/1.55 "Noto Serif SC Variable", serif; color: var(--mist-300); }
+.focus-close { width: 26px; height: 26px; flex-shrink: 0; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; font: 16px/1 var(--font-pixel); }
+.focus-durations { display: inline-flex; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: 2px 2px 0 var(--sea-950); }
+.focus-duration { position: relative; cursor: pointer; }
+.focus-duration input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.focus-duration span { display: block; min-width: 56px; padding: 7px 9px; text-align: center; font: 10px/1 "Noto Serif SC Variable", serif; color: var(--mist-300); pointer-events: none; }
+.focus-duration + .focus-duration span { border-left: 1px solid #245561; }
+.focus-duration input:checked + span { color: var(--sea-900); background: var(--gold-300); font-weight: 700; }
+.focus-duration input:focus-visible + span { outline: 2px solid var(--gold-200); outline-offset: -3px; }
+.focus-duration input:disabled + span { opacity: .45; }
+.focus-time { font: 400 36px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -1px; color: var(--cream-100); text-shadow: 2px 2px 0 #04161b; font-variant-numeric: tabular-nums; }
+.focus-actions { display: flex; gap: 8px; align-items: center; }
+.focus-primary, .focus-cancel { min-height: 32px; padding: 7px 12px; border: 2px solid var(--gold-200); border-radius: 0; background: var(--gold-300); color: var(--sea-900); box-shadow: 2px 2px 0 var(--gold-700); font: 700 11px/1 "Noto Serif SC Variable", serif; }
+.focus-cancel { background: var(--sea-850); color: var(--mist-300); border-color: var(--sea-600); box-shadow: 2px 2px 0 var(--sea-950); }
+.focus-glow { width: 100%; max-width: 240px; }
+.focus-glow-label { display: block; margin-bottom: 5px; font: 10px/1.3 "Noto Serif SC Variable", serif; color: var(--mint-300); text-align: center; }
+.focus-glow-bar { height: 6px; border: 1px solid #4b919a; background: var(--sea-950); overflow: hidden; }
+.focus-glow-bar i { display: block; height: 100%; width: 0; background: var(--gold-300); transition: width .25s steps(4); }
+.focus-status { min-height: 16px; margin: 0; font: 9.5px/1.45 "Noto Serif SC Variable", serif; color: var(--mist-300); text-align: center; }
 .drawer-head { display: flex; align-items: center; gap: 9px; min-height: 32px; margin-bottom: 6px; padding-right: 42px; flex-shrink: 0; }
 .drawer-symbol { display: grid; place-items: center; align-content: center; width: 30px; height: 32px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 2px 2px 0 var(--sea-950, #04161b); font: 600 16px/1.05 "Noto Serif SC Variable", serif; }
 .drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }

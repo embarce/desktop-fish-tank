@@ -296,6 +296,34 @@ fn system_locale() -> Vec<String> {
     sys_locale::get_locale().into_iter().collect()
 }
 
+const ECHO_STATE_KEY: &str = "echo_state";
+
+#[tauri::command]
+fn echo_state(state: State<'_, AppState>) -> Result<EchoState, String> {
+    let raw = state.db.with(|conn| db::meta_get(conn, ECHO_STATE_KEY))?;
+    let mut echo: EchoState = raw.as_deref().and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
+    if ![15, 25, 50].contains(&echo.focus.duration_minutes) { echo.focus.duration_minutes = 25; }
+    echo.focus.remaining_seconds = echo.focus.remaining_seconds.min(echo.focus.duration_minutes as u64 * 60);
+    echo.tide_glow = echo.tide_glow.min(100);
+    echo.gold_scale = echo.tide_glow >= 100;
+    echo.daily_feed_count = echo.daily_feed_count.min(99);
+    echo.daily_feed_day.truncate(echo.daily_feed_day.len().min(10));
+    Ok(echo)
+}
+
+#[tauri::command]
+fn echo_save(state: State<'_, AppState>, echo: EchoState) -> Result<(), String> {
+    let mut echo = echo;
+    if ![15, 25, 50].contains(&echo.focus.duration_minutes) { echo.focus.duration_minutes = 25; }
+    echo.focus.remaining_seconds = echo.focus.remaining_seconds.min(echo.focus.duration_minutes as u64 * 60);
+    echo.tide_glow = echo.tide_glow.min(100);
+    echo.gold_scale = echo.tide_glow >= 100;
+    echo.daily_feed_count = echo.daily_feed_count.min(99);
+    echo.daily_feed_day.truncate(echo.daily_feed_day.len().min(10));
+    let json = serde_json::to_string(&echo).map_err(|_| "无法保存专注状态".to_string())?;
+    state.db.with(|conn| db::meta_set(conn, ECHO_STATE_KEY, &json))
+}
+
 /// Browsers don't know when they've received a copy, so the tank nudges the
 /// native host after the user copies text. `has_file_url` is cheap and read-only.
 #[tauri::command]
@@ -641,7 +669,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
