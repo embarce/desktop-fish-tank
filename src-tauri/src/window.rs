@@ -291,6 +291,11 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             api.prevent_close();
             let _ = window.hide();
         }
+        // The species window is kept alive so reopening is instant and never loses a draft.
+        ("species", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            let _ = window.hide();
+        }
         // Closing the conch ends this conversation: release the in-flight request,
         // clear the session token and hide the same webview for the next click.
         ("conch", WindowEvent::CloseRequested { api, .. }) => {

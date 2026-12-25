@@ -130,7 +130,7 @@ export interface CreatureClimate {
  * replacing one another; reduced motion caps the result at 0.30. This function
  * never touches evolution timers, food amounts, shelter capacity or names.
  */
-export function creatureClimate(state: HabitatState, reducedMotion: boolean, kind?: ResidentSpecies): CreatureClimate {
+export function creatureClimate(state: HabitatState, reducedMotion: boolean, kind?: ResidentSpecies | string): CreatureClimate {
   const flowStage = state.flow.stage, pressureStage = state.pressure.stage, heatStage = state.heat.stage, tideStage = state.tide.stage;
   const flowPace = flowStage === 'surge' ? 1.55 : flowStage === 'busy' ? 1.18 : 1;
   const pressurePace = pressureStage === 'critical' ? .90 : pressureStage === 'tight' ? .96 : 1;

@@ -66,6 +66,12 @@ impl Database {
             tx.pragma_update(None, "user_version", 2).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
         }
+        if version < 3 {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute_batch(SCHEMA_V3).map_err(|e| format!("无法建立物种志数据表：{e}"))?;
+            tx.pragma_update(None, "user_version", 3).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 }
@@ -114,6 +120,17 @@ CREATE TABLE IF NOT EXISTS koi (
 );
 ";
 
+/// One optimistic-concurrency document owns creatures, achievements and custom species.
+/// Assets are bounded PNG data URLs inside the validated document, so a save is atomic.
+const SCHEMA_V3: &str = "
+CREATE TABLE IF NOT EXISTS species_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  json TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+";
+
 // --- meta -------------------------------------------------------------------
 
 pub fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -149,6 +166,25 @@ pub fn koi_clear(conn: &Connection) -> rusqlite::Result<()> {
 
 pub fn dragon_unlocked(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(meta_get(conn, DRAGON_UNLOCKED_KEY)?.as_deref() == Some("1"))
+}
+
+// --- species codex ----------------------------------------------------------
+
+pub fn codex_load(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT json FROM species_state WHERE id = 1", [], |row| row.get(0)).optional()
+}
+
+/// Compare-and-swap by revision. `None` means another window wrote first and the caller must reload.
+pub fn codex_save(conn: &Connection, json: &str, expected_revision: u64, now: &str) -> rusqlite::Result<Option<u64>> {
+    let current: Option<i64> = conn.query_row("SELECT revision FROM species_state WHERE id = 1", [], |row| row.get(0)).optional()?;
+    if current.unwrap_or(0).max(0) as u64 != expected_revision { return Ok(None); }
+    let next = expected_revision.saturating_add(1);
+    conn.execute(
+        "INSERT INTO species_state(id, json, revision, updated_at) VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET json = excluded.json, revision = excluded.revision, updated_at = excluded.updated_at",
+        params![json, next.min(i64::MAX as u64) as i64, now],
+    )?;
+    Ok(Some(next))
 }
 
 /// A numeric `meta` value; anything unreadable counts as zero.
@@ -403,7 +439,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let conn = db.lock();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert_eq!(koi_seconds(&conn).unwrap(), 0);
         assert!(!dragon_unlocked(&conn).unwrap());
         koi_set(&conn, 1380, "2026-12-23T10:00:00Z").unwrap();
@@ -432,5 +468,17 @@ mod tests {
         // An unreadable or missing counter counts as zero, never as a panic.
         meta_set(&conn, "today_seconds", "oops").unwrap();
         assert_eq!(meta_u64(&conn, "today_seconds").unwrap(), 0);
+    }
+
+    #[test]
+    fn species_state_uses_optimistic_revision_and_rejects_stale_writes() {
+        let db = Database::open_in_memory().unwrap();
+        let conn = db.lock();
+        assert!(codex_load(&conn).unwrap().is_none());
+        assert_eq!(codex_save(&conn, "{\"revision\":1}", 0, "2026-12-25T00:00:00Z").unwrap(), Some(1));
+        assert_eq!(codex_load(&conn).unwrap().as_deref(), Some("{\"revision\":1}"));
+        // A second window still on revision 0 cannot overwrite the first window's state.
+        assert_eq!(codex_save(&conn, "{\"revision\":2}", 0, "2026-12-25T00:00:01Z").unwrap(), None);
+        assert_eq!(codex_save(&conn, "{\"revision\":2}", 1, "2026-12-25T00:00:02Z").unwrap(), Some(2));
     }
 }

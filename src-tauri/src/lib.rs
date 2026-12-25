@@ -23,6 +23,7 @@ use tauri_plugin_store::StoreExt;
 const MAX_SHELF: usize = 24;
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const HISTORY_DEFAULT: u32 = 120;
+const MAX_CODEX_BYTES: usize = 5_000_000;
 
 pub struct AppState {
     snapshot: Mutex<Snapshot>, environment: Mutex<Environment>,
@@ -483,6 +484,42 @@ fn companion_progress(state: State<'_, AppState>, progress: CompanionProgress) -
     })
 }
 
+// --- species codex ----------------------------------------------------------
+
+#[tauri::command]
+fn codex_state(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.db.with(|conn| db::codex_load(conn))
+}
+
+/// Save one validated codex document with compare-and-swap on its revision.
+#[tauri::command]
+fn codex_save(app: AppHandle, state: State<'_, AppState>, json: String, expected_revision: u64) -> Result<u64, String> {
+    if json.len() > MAX_CODEX_BYTES { return Err("物种志数据超过本机上限，未写入".into()); }
+    let parsed: serde_json::Value = serde_json::from_str(&json).map_err(|_| "物种志数据格式无效，未写入")?;
+    if parsed.get("schemaVersion").and_then(|value| value.as_u64()) != Some(1) { return Err("物种志版本不受支持，未写入".into()); }
+    let revision = state.db.with(|conn| db::codex_save(conn, &json, expected_revision, &now()))?
+        .ok_or_else(|| "物种志已在另一个窗口更新，请重新载入后再试".to_string())?;
+    let _ = app.emit("codex-changed", revision);
+    Ok(revision)
+}
+
+#[tauri::command]
+fn open_species_window(app: AppHandle) -> Result<(), String> {
+    if let Some(conch) = app.get_webview_window("conch") { let _ = conch.hide(); }
+    let species = app.get_webview_window("species").ok_or("找不到物种志窗口")?;
+    if species.is_minimized().unwrap_or(false) { let _ = species.unminimize(); }
+    species.show().map_err(|_| "无法打开物种志窗口")?;
+    species.set_focus().map_err(|_| "无法聚焦物种志窗口")?;
+    let _ = app.emit("species-focus", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn species_generate_image(app: AppHandle, prompt: String, model: String) -> Result<Vec<String>, ConchFailure> {
+    tauri::async_runtime::spawn_blocking(move || conch::generate_image(&app, prompt, model))
+        .await.map_err(|_| ConchFailure { code: "busy".into(), message: "图像请求线程中断，请再试一次。".into(), retry_after: None })?
+}
+
 #[tauri::command]
 fn pick_art(state: State<'_, AppState>) -> ArtManifest { state.art_manifest.lock().unwrap().clone() }
 
@@ -574,7 +611,7 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, open_species_window, species_generate_image, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;

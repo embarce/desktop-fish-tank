@@ -123,6 +123,8 @@ const LEAP = (() => {
 
 export interface Fish {
   id: number; kind: CreatureKind; x: number; y: number;
+  /** Runtime sprite and labels supplied by the species layer; absent for legacy residents. */
+  spriteId?: string | null; displayName?: string; displayLatin?: string; displayBlurb?: string;
   /** Heading in radians; +x is right, +y is down. */
   angle: number; speed: number; size: number;
   /** Tail beat phase (cycles) and how strongly the tail is beating right now. */
@@ -199,6 +201,20 @@ export interface DragonBody {
   px: number; py: number;
   /** Cached pose shared by the back and front paint passes. */
   pose: DragonPose | null; poseFrame: number;
+}
+
+export interface ResidentAppearance {
+  spriteId: string;
+  name: string;
+  latin?: string;
+  blurb?: string;
+  scale?: number;
+}
+
+export interface ExtraResident extends ResidentAppearance {
+  id: string;
+  kind: CreatureKind;
+  size: number;
 }
 
 /** Why a resident occupies a scenery spot. */
@@ -343,6 +359,8 @@ export class Pond {
   /** Once unlocked, a settings action may arm one replay without waiting for the hour again. */
   private replayReady = false;
   private selection: ResidentSelection = clampResidentSelection(undefined);
+  private appearances: Record<string, ResidentAppearance> = {};
+  private extras: ExtraResident[] = [];
 
   constructor(selection: ResidentSelection = clampResidentSelection(undefined), unlocked = false) {
     this.selection = clampResidentSelection(selection);
@@ -367,6 +385,20 @@ export class Pond {
     this.sparks = []; this.sparkClock = 0;
     this.fireworks = []; this.bursts = [];
     this.nextVisitAt = Math.max(this.nextVisitAt, this.lifeTime + 25);
+  }
+
+  /** Update the visual form of built-in species without changing the roster or its rules. */
+  setAppearances(next: Record<string, ResidentAppearance>): void {
+    const before = JSON.stringify(this.appearances), after = JSON.stringify(next);
+    this.appearances = JSON.parse(after) as Record<string, ResidentAppearance>;
+    if (before !== after) { this.cancelLeap(); this.fish = this.buildSchool(); }
+  }
+
+  /** Add custom species to the scene as residents alongside the legacy selection. */
+  setExtraResidents(next: ExtraResident[]): void {
+    const before = JSON.stringify(this.extras), after = JSON.stringify(next);
+    this.extras = JSON.parse(after) as ExtraResident[];
+    if (before !== after) { this.cancelLeap(); this.fish = this.buildSchool(); }
   }
 
   /** The koi's progress and the guardian dragon's lock, as last told to the pond. */
@@ -444,12 +476,30 @@ export class Pond {
     const slots = rosterSlots(roster);
     let slot = 0;
     // The guardian dragon 阿曜 gets its wide central territory whenever the selection includes it.
-    return roster.map((kind, index) => {
+    const residents = roster.map((kind, index) => {
       if (kind === 'dragon') return this.makeCreature('dragon', index, DRAGON_SLOT);
       const fish = this.makeCreature(kind, index, slots[slot++]!);
       if (kind === 'koi') { const stage = koiStage(this.koiSeconds); fish.koi = { seconds: this.koiSeconds, stage }; fish.size = creatureDesign('koi', stage).size; }
       return fish;
     });
+    for (const fish of residents) this.applyAppearance(fish, this.appearances[fish.kind]);
+    this.extras.forEach((extra, index) => {
+      const lane: Slot = { home: [76 + (index * 74) % 174, 145 + (index % 2) * 34], orbit: [52, 34], sleep: [86 + index * 48, 198] };
+      const fish = this.makeCreature(extra.kind, residents.length + index, lane);
+      fish.size = Math.max(.45, Math.min(2.2, extra.size));
+      fish.spriteId = extra.spriteId; fish.displayName = extra.name; fish.displayLatin = extra.latin ?? 'Species propria'; fish.displayBlurb = extra.blurb ?? '由你在这片水域里创造的居民。';
+      residents.push(fish);
+    });
+    return residents;
+  }
+
+  private applyAppearance(fish: Fish, appearance?: ResidentAppearance): void {
+    if (!appearance) return;
+    fish.spriteId = appearance.spriteId;
+    fish.displayName = appearance.name;
+    if (appearance.latin) fish.displayLatin = appearance.latin;
+    if (appearance.blurb) fish.displayBlurb = appearance.blurb;
+    if (appearance.scale) fish.size = Math.max(.45, Math.min(2.2, creatureDesign(fish.kind, fish.koi?.stage).size * appearance.scale));
   }
 
   private makeCreature(kind: CreatureKind, index: number, slot: Slot): Fish {
@@ -765,11 +815,12 @@ export class Pond {
       const occupant = this.spotOccupant(spot.id);
       if (!occupant) return { name: spot.label, latin: spot.latin, blurb: spot.blurb };
       const design = creatureDesign(occupant.kind);
+      const occupantName = occupant.displayName ?? design.name;
       const sleeping = occupant.hide?.mode === 'sleep';
       return {
-        name: `${spot.label} · ${design.name}${sleeping ? '（睡着）' : ''}`,
+        name: `${spot.label} · ${occupantName}${sleeping ? '（睡着）' : ''}`,
         latin: spot.latin,
-        blurb: `${design.name}${sleeping ? '正睡在' : '正待在'}${spot.label}里。${spot.blurb}`,
+        blurb: `${occupantName}${sleeping ? '正睡在' : '正待在'}${spot.label}里。${occupant.displayBlurb ?? spot.blurb}`,
       };
     }
     const pillar = pillarAt(x, y);
@@ -779,7 +830,8 @@ export class Pond {
     let best = this.fish[0]!; let distance = Infinity;
     for (const fish of this.fish) { const d = Math.hypot(fish.x - x, fish.y - y); if (d < distance) { distance = d; best = fish; } }
     const design = creatureDesign(best.kind, best.koi?.stage);
-    return best.koi ? { ...design, koi: best.koi } : design;
+    const found = { ...design, name: best.displayName ?? design.name, latin: best.displayLatin ?? design.latin, blurb: best.displayBlurb ?? design.blurb };
+    return best.koi ? { ...found, koi: best.koi } : found;
   }
 
   /** Tap the water (ripple, bubbles, startle; nearby fish may dart into a free shelter), a scenery spot, a pillar or the gate. */
@@ -804,7 +856,7 @@ export class Pond {
           const shelter = this.freeShelter(fish, HIDE_SEEK);
           if (shelter) {
             this.assignSpot(fish, shelter, 'hide', HIDE_TIME_MIN + (fish.id % 4) * .4, HIDE_GRACE);
-            if (!hid) hid = { name: creatureDesign(fish.kind).name, spot: shelter.id };
+            if (!hid) hid = { name: fish.displayName ?? creatureDesign(fish.kind).name, spot: shelter.id };
             continue;
           }
         }
@@ -843,7 +895,7 @@ export class Pond {
     if (spot.id === 'kelp') this.rustle = 1;
     const claim = this.claimantOf(spot.id);
     if (claim && claim.hide) {
-      const name = creatureDesign(claim.kind).name;
+      const name = claim.displayName ?? creatureDesign(claim.kind).name;
       const hide = claim.hide;
       if (hide.phase === 'out') return { kind: 'spot', spot: spot.id, action: 'leaving', occupant: name };
       if (hide.phase === 'to') return { kind: 'spot', spot: spot.id, action: 'wait', occupant: name };
@@ -859,7 +911,7 @@ export class Pond {
         const d = Math.hypot(fish.x - spot.entry[0], fish.y - spot.entry[1]);
         if (d < bestD) { bestD = d; nearest = fish; }
       }
-      return { kind: 'spot', spot: spot.id, action: 'none', blocked: nearest ? creatureDesign(nearest.kind).name : undefined };
+      return { kind: 'spot', spot: spot.id, action: 'none', blocked: nearest ? (nearest.displayName ?? creatureDesign(nearest.kind).name) : undefined };
     }
     candidates.sort((a, b) => {
       const da = Math.hypot(a.x - spot.entry[0], a.y - spot.entry[1]) + (a.target ? 40 : 0);
@@ -868,7 +920,7 @@ export class Pond {
     });
     const fish = candidates[0]!;
     this.assignSpot(fish, spot, 'visit', VISIT_TIME_MIN + (fish.id % 3) * .8, HIDE_GRACE + .3);
-    return { kind: 'spot', spot: spot.id, action: 'called', occupant: creatureDesign(fish.kind).name };
+    return { kind: 'spot', spot: spot.id, action: 'called', occupant: fish.displayName ?? creatureDesign(fish.kind).name };
   }
 
   /** Tap a pillar: the guardian dragon comes over and wraps itself around that column. */
@@ -1588,7 +1640,7 @@ export class Pond {
   /** Draw one resident sprite centred on its logical position (shared by normal and tucked layers). */
   private paintOne(ctx: CanvasRenderingContext2D, fish: Fish, ox = 0, oy = 0): void {
     const frame = creatureFrame(fish.kind, fish.beat, fish.intensity, fish.turnHold);
-    drawFish(ctx, fish.kind, Math.round(fish.x + ox), Math.round(fish.y + oy), fish.dir === 1, frame, fish.koi?.stage);
+    drawFish(ctx, fish.kind, Math.round(fish.x + ox), Math.round(fish.y + oy), fish.dir === 1, frame, fish.koi?.stage, fish.spriteId);
   }
 
   /** One step of a resident that is leaping the gate (the koi) or diving back in along the same arch (the new dragon). */
