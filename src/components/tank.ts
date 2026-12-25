@@ -174,7 +174,27 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     el('div', { class: 'focus-glow' }, [el('div', { class: 'focus-glow-copy' }, [focusGlowLabel]), focusGlowBar]),
     focusStatus,
   ]);
-  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-focus': 'off' }, [scene, drawer, focusSheet]));
+  const paletteTitle = el('strong', { class: 'palette-title' }, [t('palette.title')]);
+  const paletteClose = el('button', { type: 'button', class: 'palette-close', 'aria-label': t('common.close') }, ['×']);
+  const paletteInput = el('input', { class: 'palette-search', type: 'search', autocomplete: 'off', spellcheck: false, placeholder: t('palette.search'), 'aria-label': t('palette.search') });
+  const paletteTabs = el('div', { class: 'palette-tabs', role: 'tablist', 'aria-label': t('palette.title') });
+  const paletteList = el('div', { class: 'palette-list', role: 'listbox', 'aria-label': t('palette.title') });
+  const paletteStatus = el('p', { class: 'palette-status', role: 'status', 'aria-live': 'polite' });
+  const paletteTabButtons: { tab: 'clipboard' | 'files' | 'actions'; button: HTMLButtonElement }[] = [];
+  for (const tab of ['clipboard', 'files', 'actions'] as const) {
+    const button = el('button', { type: 'button', class: 'palette-tab', role: 'tab', 'data-tab': tab });
+    button.addEventListener('click', () => openPalette(tab));
+    paletteTabButtons.push({ tab, button });
+    paletteTabs.append(button);
+  }
+  const paletteSheet = el('section', { class: 'palette-sheet', 'aria-label': t('palette.title'), role: 'dialog' }, [
+    el('div', { class: 'palette-head' }, [paletteTitle, paletteClose]),
+    paletteTabs,
+    paletteInput,
+    paletteList,
+    paletteStatus,
+  ]);
+  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-focus': 'off', 'data-palette': 'off' }, [scene, drawer, focusSheet, paletteSheet]));
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
 
@@ -306,6 +326,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     notify('右上角工具栏已隐藏；点右上角眼睛，或把鼠标移到附近即可再显示。');
   });
   let selected = new Set<number>();
+  let paletteOpen = false;
+  let paletteTab: 'clipboard' | 'files' | 'actions' = 'clipboard';
+  let paletteSelection = 0;
+  let paletteClipboard: ClipboardEntry[] = [];
   const pond = new Pond(); const audio = new PondAudio();
   audio.set({ enabled: false, mix: settings.soundMix });
   // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
@@ -843,6 +867,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const setMode = (next: Mode) => {
     if (mode === 'float' && next !== 'float') { pond.cancelLeap(); flushProgress(); }
     if (next === 'shelved' && focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
+    if (next === 'shelved' && paletteOpen) closePalette(false);
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
     if (mode === 'float') { window.clearTimeout(drawerNoticeTimer); drawerStatus.classList.remove('show'); }
     syncScale(true);
@@ -887,6 +912,97 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   feedButton.addEventListener('click', feed); ampButton.addEventListener('click', amp); scoopButton.addEventListener('click', () => setMode(mode === 'float' ? 'shelved' : 'float'));
   speciesButton.addEventListener('click', () => void bridge.openSpeciesWindow().catch(e => notify(String(e))));
   back.addEventListener('click', () => setMode('float')); gearButton.addEventListener('click', () => void bridge.windowAction('openSettings').catch(e => notify(String(e)))); closeButton.addEventListener('click', () => void bridge.windowAction('close').catch(e => notify(String(e))));
+
+  const paletteActionDefs = [
+    { id: 'showTank', labelKey: 'palette.action.showTank' as const, hintKey: 'palette.action.showTankHint' as const, run: () => { setMode('float'); feed(); } },
+    { id: 'openShelf', labelKey: 'palette.action.openShelf' as const, hintKey: 'palette.action.openShelfHint' as const, run: () => setMode('shelved') },
+    { id: 'startFocus', labelKey: 'palette.action.startFocus' as const, hintKey: 'palette.action.startFocusHint' as const, run: () => { closePalette(false); openFocus(); } },
+    { id: 'askConch', labelKey: 'palette.action.askConch' as const, hintKey: 'palette.action.askConchHint' as const, run: () => { closePalette(false); void openConch(); } },
+    { id: 'openSettings', labelKey: 'palette.action.openSettings' as const, hintKey: 'palette.action.openSettingsHint' as const, run: () => { closePalette(false); void bridge.windowAction('openSettings').catch(e => notify(String(e))); } },
+  ];
+  const closePalette = (restoreFocus = true): void => {
+    if (!paletteOpen) return;
+    paletteOpen = false;
+    shell.dataset['palette'] = 'off';
+    if (restoreFocus) clockFace.focus({ preventScroll: true });
+  };
+  const setPaletteSelection = (next: number): void => {
+    const rows = [...paletteList.querySelectorAll<HTMLButtonElement>('.palette-row')];
+    if (!rows.length) { paletteSelection = 0; return; }
+    paletteSelection = Math.max(0, Math.min(rows.length - 1, next));
+    rows.forEach((row, index) => { row.setAttribute('aria-selected', String(index === paletteSelection)); if (index === paletteSelection) row.scrollIntoView({ block: 'nearest' }); });
+  };
+  const renderPalette = (): void => {
+    paletteTitle.textContent = t('palette.title');
+    paletteInput.placeholder = t('palette.search');
+    paletteInput.setAttribute('aria-label', t('palette.search'));
+    paletteClose.setAttribute('aria-label', t('common.close'));
+    for (const item of paletteTabButtons) {
+      item.button.textContent = t(item.tab === 'clipboard' ? 'palette.clipboard' : item.tab === 'files' ? 'palette.files' : 'palette.actions');
+      item.button.setAttribute('aria-selected', String(item.tab === paletteTab));
+      item.button.tabIndex = item.tab === paletteTab ? 0 : -1;
+    }
+    paletteList.replaceChildren();
+    const query = paletteInput.value.trim().toLowerCase();
+    const rows: { label: string; hint: string; run: () => void }[] = [];
+    if (paletteTab === 'clipboard') {
+      for (const entry of paletteClipboard) {
+        const text = entry.preview.replace(/\s+/g, ' ').trim();
+        if (query && !text.toLowerCase().includes(query)) continue;
+        rows.push({ label: text || '—', hint: `${formatBytes(entry.byteLen)} · ${clipTime(entry.createdAt)}`, run: () => { closePalette(); void bridge.copyClipboardEntry(entry.id).then(() => notify(t('palette.copied'))).catch(e => notify(String(e))); } });
+      }
+    } else if (paletteTab === 'files') {
+      for (const file of shelf) {
+        if (query && !file.name.toLowerCase().includes(query)) continue;
+        rows.push({ label: file.name, hint: `${file.needsPermission ? '已暂存副本' : '仅引用 · 等待存入'} · ${fixed(file.size ?? -1)}`, run: () => {
+          closePalette();
+          if (file.needsPermission) void bridge.copyShelfFiles([file.id]).then(() => notify(`已复制文件「${file.name}」。`)).catch(e => notify(String(e)));
+          else { selected.add(file.id); setMode('shelved'); refreshShelf(); }
+        } });
+      }
+    } else {
+      for (const action of paletteActionDefs) {
+        const label = t(action.labelKey), hint = t(action.hintKey);
+        if (query && !`${label} ${hint}`.toLowerCase().includes(query)) continue;
+        rows.push({ label, hint, run: () => { closePalette(false); action.run(); } });
+      }
+    }
+    if (!rows.length) paletteList.append(el('p', { class: 'palette-empty' }, [t(paletteTab === 'clipboard' ? 'palette.emptyClipboard' : paletteTab === 'files' ? 'palette.emptyFiles' : 'palette.emptyActions')]));
+    else rows.forEach((row, index) => {
+      const button = el('button', { type: 'button', class: 'palette-row', role: 'option', 'aria-selected': String(index === paletteSelection), 'data-index': index }, [el('strong', {}, [row.label]), el('small', {}, [row.hint])]);
+      button.addEventListener('mouseenter', () => setPaletteSelection(index));
+      button.addEventListener('click', row.run);
+      paletteList.append(button);
+    });
+    setPaletteSelection(Math.min(paletteSelection, Math.max(0, rows.length - 1)));
+    paletteStatus.textContent = paletteTab === 'clipboard' && clipStateCache?.paused ? '记录已暂停；仍可查看已有历史。' : '';
+  };
+  async function openPalette(tab: 'clipboard' | 'files' | 'actions' = 'actions'): Promise<void> {
+    if (focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
+    paletteOpen = true; paletteTab = tab; paletteSelection = 0; paletteInput.value = '';
+    shell.dataset['palette'] = 'on';
+    renderPalette();
+    window.setTimeout(() => paletteInput.focus({ preventScroll: true }), 0);
+    if (tab === 'clipboard') {
+      try { paletteClipboard = await bridge.getClipboardHistory(100); renderPalette(); }
+      catch { paletteClipboard = []; renderPalette(); }
+    }
+  }
+  paletteClose.addEventListener('click', () => closePalette());
+  paletteInput.addEventListener('input', () => { paletteSelection = 0; renderPalette(); });
+  paletteInput.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); setPaletteSelection(paletteSelection + 1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); setPaletteSelection(paletteSelection - 1); }
+    else if (event.key === 'Tab') {
+      event.preventDefault();
+      const order: ('clipboard' | 'files' | 'actions')[] = ['clipboard', 'files', 'actions'];
+      paletteTab = order[(order.indexOf(paletteTab) + (event.shiftKey ? order.length - 1 : 1)) % order.length]!;
+      paletteSelection = 0; renderPalette(); paletteInput.focus();
+    } else if (event.key === 'Enter') { event.preventDefault(); paletteList.querySelector<HTMLButtonElement>(`.palette-row[data-index="${paletteSelection}"]`)?.click(); }
+    else if (event.key === 'Escape') { event.preventDefault(); closePalette(); }
+  });
+  onLocaleChange(() => { if (paletteOpen) renderPalette(); });
   let layer: LayerState = { effective: 'unknown', requested: true, detail: 'app' };
   let layerOperation = 0;
   const showLayer = (next: LayerState) => {
@@ -985,14 +1101,20 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     void audio.tone('ripple'); nextFrame();
   });
   const keyHandle = (event: KeyboardEvent) => {
-    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat || event.isComposing) return;
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+    if (event.repeat || event.isComposing) return;
     const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && key === 'k') { event.preventDefault(); void openPalette('actions'); return; }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
     if (key === 'f') feed();
     else if (key === 'm' && event.shiftKey) { event.preventDefault(); void bridge.windowAction('openSettings').catch(e => notify(String(e))); }
     else if (key === 'm') amp();
     else if (key === 't') { event.preventDefault(); if (focusSheetOpen) closeFocus(); else openFocus(); }
-    else if (key === 'escape') { if (focusSheetOpen) closeFocus(); else setMode('float'); }
+    else if (key === 'c') { event.preventDefault(); void openPalette('clipboard'); }
+    else if (key === 'g') { event.preventDefault(); void openConch(); }
+    else if (key === 's') { event.preventDefault(); setMode(mode === 'float' ? 'shelved' : 'float'); }
+    else if (key === '?' || (key === '/' && event.shiftKey)) { event.preventDefault(); void openPalette('actions'); }
+    else if (key === 'escape') { if (paletteOpen) closePalette(); else if (focusSheetOpen) closeFocus(); else setMode('float'); }
   };
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
@@ -1215,6 +1337,24 @@ const tankCSS = `
 .focus-glow-bar { height: 6px; border: 1px solid #4b919a; background: var(--sea-950); overflow: hidden; }
 .focus-glow-bar i { display: block; height: 100%; width: 0; background: var(--gold-300); transition: width .25s steps(4); }
 .focus-status { min-height: 16px; margin: 0; font: 9.5px/1.45 "Noto Serif SC Variable", serif; color: var(--mist-300); text-align: center; }
+.palette-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 8; padding: 14px; flex-direction: column; gap: 8px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--mint-300, #93e6cd); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
+.tide-root[data-palette='on'] .palette-sheet { display: flex; }
+.palette-head { display: flex; align-items: center; justify-content: space-between; }
+.palette-title { font: 600 18px/1.2 "Noto Serif SC Variable", serif; letter-spacing: 2px; color: var(--gold-200); }
+.palette-close { width: 26px; height: 26px; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; font: 16px/1 var(--font-pixel); }
+.palette-tabs { display: flex; border: 2px solid var(--sea-600); background: var(--sea-950); }
+.palette-tab { flex: 1; min-height: 28px; border: 0; background: transparent; color: var(--mist-300); font: 600 10px/1 "Noto Serif SC Variable", serif; }
+.palette-tab + .palette-tab { border-left: 1px solid #245561; }
+.palette-tab[aria-selected='true'] { color: var(--sea-900); background: var(--gold-300); }
+.palette-search { width: 100%; min-height: 34px; padding: 7px 10px; border: 2px solid var(--sea-600); background: var(--sea-950); color: var(--cream-100); border-radius: 0; font: 11px/1.3 "Noto Serif SC Variable", serif; outline: none; }
+.palette-search:focus { border-color: var(--gold-300); }
+.palette-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+.palette-row { width: 100%; min-height: 44px; padding: 7px 9px; border: 2px solid var(--sea-700); background: var(--sea-850); color: var(--cream-100); border-radius: 0; text-align: left; }
+.palette-row[aria-selected='true'], .palette-row:hover { border-color: var(--gold-300); background: var(--sea-800); }
+.palette-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px/1.35 "Noto Serif SC Variable", serif; }
+.palette-row small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 9px/1.25 "Noto Serif SC Variable", serif; color: var(--mist-300); }
+.palette-empty { margin: auto; padding: 20px 10px; text-align: center; font: 10px/1.6 "Noto Serif SC Variable", serif; color: var(--mist-400); }
+.palette-status { min-height: 14px; margin: 0; text-align: center; font: 9px/1.3 "Noto Serif SC Variable", serif; color: var(--gold-300); }
 .drawer-head { display: flex; align-items: center; gap: 9px; min-height: 32px; margin-bottom: 6px; padding-right: 42px; flex-shrink: 0; }
 .drawer-symbol { display: grid; place-items: center; align-content: center; width: 30px; height: 32px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 2px 2px 0 var(--sea-950, #04161b); font: 600 16px/1.05 "Noto Serif SC Variable", serif; }
 .drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
