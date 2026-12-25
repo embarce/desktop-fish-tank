@@ -23,7 +23,7 @@
         "alwaysOnTop": true,
         "decorations": false,
         "skipTaskbar": true,
-        "dragDropEnabled": false,
+        "dragDropEnabled": true,
         "backgroundColor": "#00000000",
         "visible": false
       },

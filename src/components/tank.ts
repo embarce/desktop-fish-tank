@@ -97,6 +97,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const bannerLine = el('span', { class: 'banner-line' });
   const bannerSub = el('small', { class: 'banner-sub' }, ['守护龙「阿曜」已解锁']);
   const banner = el('section', { class: 'gate-banner', role: 'status', 'aria-live': 'polite' }, [bannerTitle, bannerLine, bannerSub]);
+  const dropVeil = el('section', { class: 'drop-veil', hidden: true, role: 'status', 'aria-live': 'polite' }, [
+    el('span', { class: 'drop-bottle', 'aria-hidden': 'true' }, ['▣']),
+    el('strong', {}, [t('drop.prompt')]),
+  ]);
   // Transparent keyboard/screen-reader entry over the conch's generous hit square.
   const conchButton = el('button', { type: 'button', class: 'conch-hit', 'aria-label': CONCH.tip, 'data-tip': CONCH.tip, title: CONCH.tip });
   const positionConchButton = (): void => {
@@ -116,7 +120,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     return Math.abs(x - centerX) <= CONCH.hit.r && Math.abs(y - centerY) <= CONCH.hit.r;
   };
   positionConchButton();
-  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner);
+  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner, dropVeil);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -997,6 +1001,21 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const clockTick = window.setInterval(tickClock, 1000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; applyHabitat(true); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
+  unlisten.push(await bridge.onPorterDrag((active, count) => {
+    shell.dataset['drop'] = active ? 'on' : 'off';
+    dropVeil.hidden = !active;
+    dropVeil.querySelector('strong')!.textContent = count > 1 ? `${t('drop.prompt')} (${count})` : t('drop.prompt');
+  }), await bridge.onPorterDrop(notice => {
+    shell.dataset['drop'] = 'off';
+    dropVeil.hidden = true;
+    if (notice.accepted) {
+      setMode('shelved');
+      notify(t('drop.accepted', { count: notice.count }));
+      if (notice.skipped) window.setTimeout(() => announceDrawer(t('drop.skipped', { count: notice.skipped })), 300);
+    } else {
+      notify(t('drop.failed'));
+    }
+  }));
   // A copy lands in the drawer live; the tank stays in whatever view it was in.
   unlisten.push(await bridge.onClipboardHistory(rows => {
     const previous = clipStateCache?.count ?? 0;
@@ -1138,6 +1157,12 @@ const tankCSS = `
 .top-controls button:focus-visible, .topbar-reveal:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200, #ffe6ab); outline-offset: calc(-4px / var(--tank-scale)); }
 .gate-banner { position: absolute; left: 50%; top: 124px; translate: -50% 0; z-index: 8; display: none; flex-direction: column; align-items: center; gap: 4px; padding: 8px 16px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); text-align: center; cursor: pointer; }
 .gate-banner.show { display: flex; }
+.drop-veil { position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 18; width: min(62%, 330px); padding: 15px 18px; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--cream-100, #f7efd9); background: rgba(4, 22, 27, .96); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 5px 5px 0 rgba(2, 13, 17, .72); text-align: left; pointer-events: none; }
+.drop-veil[hidden] { display: none; }
+.drop-veil strong { font: 600 11px/1.5 "Noto Serif SC Variable", serif; letter-spacing: .4px; }
+.drop-bottle { display: grid; place-items: center; width: 28px; height: 36px; flex-shrink: 0; color: var(--gold-200); background: #93e6cd1f; border: 2px solid var(--mint-300); font: 16px/1 var(--font-pixel); }
+.tide-root[data-drop='on'] .drop-veil { animation: dropFloat .7s steps(3) infinite alternate; }
+@keyframes dropFloat { from { translate: -50% calc(-50% - 3px); } to { translate: -50% calc(-50% + 3px); } }
 .banner-title { font: 600 20px/1.2 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: 4px; color: var(--gold-200, #ffe6ab); }
 .banner-line { font: 12px/1.4 "Noto Serif SC Variable", "Songti SC", serif; }
 .banner-sub { font: 10px/1.4 "Noto Serif SC Variable", "Songti SC", serif; color: #b9d8cf; }

@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::DragDropEvent;
 use tauri_plugin_store::StoreExt;
 
 const MAX_SHELF: usize = 24;
@@ -334,10 +335,9 @@ fn shelf(state: State<'_, AppState>) -> Vec<ShelvedFile> { state.worker.inner.lo
 
 /// Add file references to the shelf. Shared by the explicit "pick from clipboard"
 /// command and the background watcher so both populate the same ledger/DB rows.
-fn take_shelf_entries(app: &AppHandle, state: &AppState, origin: ShelfOrigin) -> Result<(Vec<ShelvedFile>, u32), String> {
-    let entries = if origin == ShelfOrigin::Bulk { native::pasted(origin)? } else { Vec::new() };
+fn ingest_shelf_entries(app: &AppHandle, state: &AppState, entries: Vec<native::RawFile>, _origin: ShelfOrigin) -> Result<(Vec<ShelvedFile>, u32), String> {
     let mut ledger = state.worker.inner.lock().unwrap_or_else(|p| p.into_inner());
-    let mut skipped = if origin == ShelfOrigin::Bulk { 0 } else { 1 };
+    let mut skipped = 0;
     let timestamp = now();
     let mut added = 0u32;
     for entry in entries {
@@ -364,6 +364,11 @@ fn take_shelf_entries(app: &AppHandle, state: &AppState, origin: ShelfOrigin) ->
     let shelf = ledger.public();
     if added > 0 { let _ = app.emit("porter-shelf", &shelf); }
     Ok((shelf, skipped))
+}
+
+fn take_shelf_entries(app: &AppHandle, state: &AppState, origin: ShelfOrigin) -> Result<(Vec<ShelvedFile>, u32), String> {
+    let entries = if origin == ShelfOrigin::Bulk { native::pasted(origin)? } else { return Ok((Vec::new(), 1)) };
+    ingest_shelf_entries(app, state, entries, origin)
 }
 
 #[tauri::command]
@@ -669,6 +674,30 @@ pub fn run() {
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .on_webview_event(|webview, event| {
+            if webview.label() != "tank" { return; }
+            let handle = webview.app_handle();
+            match event {
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
+                    let _ = handle.emit("porter-drag", serde_json::json!({ "active": true, "count": paths.len() }));
+                }
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Leave) => { let _ = handle.emit("porter-drag", serde_json::json!({ "active": false, "count": 0 })); }
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                    if let Some(state) = handle.try_state::<AppState>() {
+                        let entries: Vec<native::RawFile> = paths.iter().cloned().map(|path| native::RawFile { path, origin: ShelfOrigin::Bulk }).collect();
+                        match ingest_shelf_entries(handle, &state, entries, ShelfOrigin::Bulk) {
+                            Ok((shelf, skipped)) => {
+                                let added = shelf.len();
+                                let _ = handle.emit("porter-drop", serde_json::json!({ "accepted": true, "count": added, "skipped": skipped }));
+                            }
+                            Err(_) => { let _ = handle.emit("porter-drop", serde_json::json!({ "accepted": false, "count": 0, "skipped": paths.len() })); }
+                        }
+                    }
+                    let _ = handle.emit("porter-drag", serde_json::json!({ "active": false, "count": 0 }));
+                }
+                _ => {}
+            }
+        })
         .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");

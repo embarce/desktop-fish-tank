@@ -298,6 +298,19 @@ export async function onTankLayer(callback: (state: LayerState) => void): Promis
 export async function onShelf(callback: (s: ShelvedFile[]) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<ShelvedFile[]>('porter-shelf', event => callback(event.payload)) : async () => {};
 }
+export interface PorterDropNotice { accepted: boolean; count: number; skipped: number; }
+export async function onPorterDrag(callback: (active: boolean, count: number) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<{ active: boolean; count: number }>('porter-drag', event => callback(event.payload.active, event.payload.count));
+  const handler = (event: Event) => { const detail = (event as CustomEvent<{ active?: boolean; count?: number }>).detail; callback(detail?.active === true, Number(detail?.count) || 0); };
+  window.addEventListener('lantern-porter-drag', handler);
+  return () => window.removeEventListener('lantern-porter-drag', handler);
+}
+export async function onPorterDrop(callback: (notice: PorterDropNotice) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<PorterDropNotice>('porter-drop', event => callback(event.payload));
+  const handler = (event: Event) => { const detail = (event as CustomEvent<PorterDropNotice>).detail; callback({ accepted: detail?.accepted === true, count: Number(detail?.count) || 0, skipped: Number(detail?.skipped) || 0 }); };
+  window.addEventListener('lantern-porter-drop', handler);
+  return () => window.removeEventListener('lantern-porter-drop', handler);
+}
 export async function onProgress(callback: (p: TransferProgress) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<TransferProgress>('porter-progress', event => callback(event.payload)) : async () => {};
 }

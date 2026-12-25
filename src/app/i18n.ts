@@ -44,6 +44,10 @@ const zh = {
   'focus.goldenEaten': '黄金鱼粮被吃掉了，潮光向前长了一格。',
   'focus.goldenExpired': '黄金鱼粮化进了水里，潮光仍然记下了这一段。',
   'focus.dailyVisualOnly': '今天的潮光已经记满；这一颗只留下金色水光。',
+  'drop.prompt': '松手，让文件漂流瓶落进潮汐匣。',
+  'drop.accepted': '接住了 {count} 项，已放进潮汐匣。',
+  'drop.skipped': '有 {count} 项没有接住；文件夹、隐藏项和快捷方式不会加入。',
+  'drop.failed': '这次没有接住文件，请换普通本地文件再试。',
 } as const;
 
 const en: Record<keyof typeof zh, string> = {
@@ -85,6 +89,10 @@ const en: Record<keyof typeof zh, string> = {
   'focus.goldenEaten': 'The Golden Morsel was eaten. Tide Glow moved forward.',
   'focus.goldenExpired': 'The Golden Morsel melted into the water. Your Tide Glow still remembers the session.',
   'focus.dailyVisualOnly': 'Today’s Tide Glow is already full; this morsel leaves only a golden shimmer.',
+  'drop.prompt': 'Release to let the file bottles drift into Tide Shelf.',
+  'drop.accepted': 'Caught {count} items and added them to Tide Shelf.',
+  'drop.skipped': '{count} items were skipped; folders, hidden items and shortcuts are not accepted.',
+  'drop.failed': 'Nothing was caught. Try ordinary local files.',
 };
 
 export type MessageKey = keyof typeof zh;
