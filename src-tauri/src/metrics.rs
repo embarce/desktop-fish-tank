@@ -256,22 +256,37 @@ fn probe_battery() -> (Option<f32>, Option<bool>) {
     (percent, connected)
 }
 
+/// Parse `pmset -g batt` output. The real percentage token carries a trailing semicolon
+/// (`69%; charging; ...`), and the status word must be compared whole so `discharging`
+/// never matches `charging`. Returns `(percent, on_ac)`; `(None, None)` when no battery.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_pmset_batt(text: &str) -> (Option<f32>, Option<bool>) {
+    let mut percent: Option<f32> = None;
+    let mut status_text = String::new();
+    for line in text.lines() {
+        let mut segments = line.split(';');
+        let Some(head) = segments.next() else { continue };
+        let Some(token) = head.split_whitespace().find(|token| token.trim_end_matches(';').ends_with('%')) else { continue };
+        let cleaned = token.trim_end_matches(';');
+        let digits: String = cleaned.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        if let Ok(value) = digits.parse::<f32>() {
+            percent = Some(value.clamp(0.0, 100.0));
+            status_text = segments.next().unwrap_or("").trim().to_lowercase();
+        }
+    }
+    let Some(percent) = percent else { return (None, None) };
+    // On battery pmset draws from 'Battery Power' and reports `discharging`; while plugged in it
+    // either draws from 'AC Power' or reports `charging` / `charged` / `finishing charge`.
+    let on_ac = text.contains("AC Power")
+        || status_text == "charging" || status_text == "charged" || status_text.starts_with("finishing");
+    (Some(percent), Some(on_ac))
+}
+
 #[cfg(target_os = "macos")]
 fn probe_battery() -> (Option<f32>, Option<bool>) {
     let Ok(output) = std::process::Command::new("pmset").args(["-g", "batt"]).output() else { return (None, None) };
     if !output.status.success() { return (None, None); }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut percent: Option<f32> = None;
-    let mut status_text = String::new();
-    for line in text.lines() {
-        if let Some(token) = line.split_whitespace().find(|token| token.ends_with('%')) {
-            let digits: String = token.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-            if let Ok(value) = digits.parse::<f32>() { percent = Some(value.clamp(0.0, 100.0)); status_text = line.to_lowercase(); }
-        }
-    }
-    let Some(percent) = percent else { return (None, None) };
-    let on_ac = text.contains("AC Power") || status_text.contains("charging") || status_text.contains("charged");
-    (Some(percent), Some(on_ac))
+    parse_pmset_batt(&String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(target_os = "windows")]
@@ -329,5 +344,16 @@ mod tests {
         assert_eq!(s.thermal_state, Some(ThermalState::Serious));
         assert_eq!(s.battery_percent, Some(18.0));
         assert!(!s.errors.contains(&"temperature".to_string()));
+    }
+    #[test]
+    fn parses_real_pmset_battery_output() {
+        let charging = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=36175971)\t69%; charging; (no estimate) present: true\n";
+        assert_eq!(parse_pmset_batt(charging), (Some(69.0), Some(true)));
+        let discharging = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=36175971)\t42%; discharging; 4:12 remaining present: true\n";
+        assert_eq!(parse_pmset_batt(discharging), (Some(42.0), Some(false)));
+        let charged = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=36175971)\t100%; charged; 0:00 remaining present: true\n";
+        assert_eq!(parse_pmset_batt(charged), (Some(100.0), Some(true)));
+        let desktop = "Now drawing from 'AC Power'\n";
+        assert_eq!(parse_pmset_batt(desktop), (None, None));
     }
 }

@@ -324,8 +324,15 @@ export function evolveHabitat(input: HabitatInput): HabitatTransition {
   }
   if (heatTarget) {
     const current = previous.heat.stage;
+    const wasHot = current === 'hot' || current === 'boiling';
+    // Warming back up from `warm` starts a new hot/boiling episode; forget any leftover window
+    // from the previous episode so its next cooldown is a full 45 seconds again.
+    if (current === 'warm' && HEAT_SEVERITY[heatTarget] > HEAT_SEVERITY.warm) {
+      memory.heatCoolingFrom = null;
+      memory.heatCooldownUntil = 0;
+    }
     // The cooldown starts once, when a hot/boiling episode first sees lower readings.
-    if ((current === 'hot' || current === 'boiling') && HEAT_SEVERITY[heatTarget] < HEAT_SEVERITY[current]) {
+    if (wasHot && HEAT_SEVERITY[heatTarget] < HEAT_SEVERITY[current]) {
       if (memory.heatCoolingFrom === null) {
         memory.heatCoolingFrom = current;
         memory.heatCooldownUntil = now + HEAT_COOLDOWN_MS;
@@ -335,7 +342,7 @@ export function evolveHabitat(input: HabitatInput): HabitatTransition {
     stage.heat = advanceStage('heat', current, heatTarget, HEAT_SEVERITY, HEAT_ENTER_CONFIRM, HEAT_EXIT_CONFIRM, memory, canSettle);
     if (stage.heat === 'normal' || stage.heat === 'unknown') {
       memory.heatCoolingFrom = null; memory.heatCooldownUntil = 0;
-    } else if ((current === 'hot' || current === 'boiling') && HEAT_SEVERITY[heatTarget] >= HEAT_SEVERITY[current]) {
+    } else if (wasHot && HEAT_SEVERITY[heatTarget] >= HEAT_SEVERITY[current]) {
       // Readings recovered before the stage changed: cancel the cooling window.
       memory.heatCoolingFrom = null;
       memory.heatCooldownUntil = 0;
@@ -421,9 +428,13 @@ const fmtPercent = (value: number): string => `${Math.round(value)}%`;
 
 /** Priority order when several dimensions want the top plate. */
 function statusPriority(metric: HabitatMetric, state: HabitatState): number {
+  // Charging is a calm, welcome state and is the norm on any plugged-in laptop, so it must never
+  // outrank an actual warning such as "水色偏浑" or "潮水很急". It only takes the plate when
+  // nothing else is asking for attention.
+  if (metric === 'tide' && state.tide.stage === 'charging') return 10;
   const base: Record<HabitatMetric, number> = { heat: 50, tide: 40, storage: 36, pressure: 30, flow: 20 };
   const severity = metric === 'heat' ? HEAT_SEVERITY[state.heat.stage]
-    : metric === 'tide' ? (state.tide.stage === 'critical' ? 3 : state.tide.stage === 'low' ? 2 : state.tide.stage === 'charging' ? 1 : 0)
+    : metric === 'tide' ? (state.tide.stage === 'critical' ? 3 : state.tide.stage === 'low' ? 2 : 0)
     : metric === 'storage' ? STORAGE_SEVERITY[state.storage.stage]
     : metric === 'pressure' ? PRESSURE_SEVERITY[state.pressure.stage]
     : FLOW_SEVERITY[state.flow.stage];

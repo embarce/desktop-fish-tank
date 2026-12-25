@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { blankSnapshot, fixed, nextMode, reading, tide, viewScale } from '../src/app/domain/tide';
 import { creatureFrame, PELLET_LAND_Y, Pond, SWIM } from '../src/app/domain/pond';
 import { clampResidentSelection, DEFAULT_FISH_ROSTER, DEFAULT_RESIDENT_SELECTION, DEFAULT_RESIDENT_ROSTER, MAX_MIXED_SPECIES, residentRoster, residentSelectionFromTheme, RESIDENT_SPECIES, SPECIES_GROUPS, type ResidentSelection } from '../src/app/domain/model';
-import { creatureDesign, creaturePix } from '../src/app/theme/art';
+import { clamPixForOpen, creatureDesign, creaturePix } from '../src/app/theme/art';
 import { clearDockPosition, layerControl } from '../src/app/domain/ponder';
 import { PILLARS, SPOTS, SPOT_BY_ID } from '../src/app/domain/scenery';
 import { BLESSINGS, koiCountdownText, koiQualified, koiStage, koiYoungText, pickBlessing } from '../src/app/domain/ascension';
@@ -814,6 +814,25 @@ describe('habitat mapping: five dimensions, hysteresis and unknown readings', ()
     expect(state.heat.stage).toBe('normal');
   });
 
+  it('starts a fresh 45-second cooldown after cooling only to warm and heating back up', () => {
+    let state = createHabitatState(0);
+    let t = 0;
+    const step = (temp: number) => { const next = evolveHabitat({ snapshot: { ...base(), deviceTempC: temp }, previous: state, now: t, reducedMotion: false }); state = next.state; return next; };
+    for (let i = 0; i < 2; i++, t += 5_000) step(95);       // boiling at 5 s
+    expect(state.heat.stage).toBe('boiling');
+    for (let i = 0; i < 4; i++, t += 5_000) step(72);       // cools to warm, never settled to normal
+    expect(state.heat.stage).toBe('warm');
+    for (let i = 0; i < 2; i++, t += 5_000) step(95);       // a new hot episode
+    expect(state.heat.stage).toBe('boiling');
+    const cooledAt = t;
+    let normalAt = 0;
+    for (let i = 0; i < 24 && !normalAt; i++, t += 5_000) {
+      if (step(60).changes.some(c => c.metric === 'heat' && c.to === 'normal')) normalAt = t;
+    }
+    expect(normalAt).toBeGreaterThanOrEqual(cooledAt + 45_000);
+    expect(state.heat.stage).toBe('normal');
+  });
+
   it('keeps battery, disk and unknown values honest: low tide needs a battery, low storage only changes the reef', () => {
     // Desktop / no battery: unknown, never low.
     let tr = run([{ at: 0, snap: { batteryPercent: null, charging: null } }, { at: 30_000, snap: { batteryPercent: null, charging: null } }]);
@@ -870,6 +889,29 @@ describe('habitat mapping: five dimensions, hysteresis and unknown readings', ()
     const unknown = habitatStatus(createHabitatState(0), { ...base(), batteryPercent: null, charging: null });
     expect(unknown.lines.join('\n')).toContain('未读到温度，不触发沸腾');
     expect(unknown.lines.join('\n')).toContain('电量未知');
+  });
+
+  it('keeps charging below real warnings on the state plate', () => {
+    const charging = createHabitatState(0);
+    charging.tide = { stage: 'charging', level: 0 };
+    charging.pressure = { stage: 'critical', level: .9 };
+    charging.flow = { stage: 'surge', level: 1 };
+    const pluggedIn = { ...base(), memoryPercent: 93, cpuPercent: 92, charging: true };
+    const stressed = habitatStatus(charging, pluggedIn);
+    expect(stressed.primary).toBe('pressure');
+    expect(stressed.label).toBe('水色偏浑');
+    expect(stressed.lines.join('\n')).toContain('正在回潮 · 已接电');
+    // With every other dimension calm, charging still gets its own gentle label.
+    const calm = habitatStatus({ ...charging, pressure: { stage: 'normal', level: 0 }, flow: { stage: 'calm', level: 0 } }, pluggedIn);
+    expect(calm.primary).toBe('tide');
+    expect(calm.label).toBe('正在回潮');
+  });
+
+  it('draws closed, half-open and open clam as three distinct sprites', () => {
+    const pixels = (open: number) => Array.from(clamPixForOpen(open).data);
+    expect(pixels(0.5)).not.toEqual(pixels(0));
+    expect(pixels(0.5)).not.toEqual(pixels(1));
+    expect(pixels(1)).not.toEqual(pixels(0));
   });
 
   it('combines flow, pressure, heat and tide multiplicatively for pace, depth and shelter weight', () => {

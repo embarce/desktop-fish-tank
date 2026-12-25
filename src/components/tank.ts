@@ -261,7 +261,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
   let sessionSeconds = 0, gateDrop = 0, gateAnimClock = 0, ticks = 0, lastTick = performance.now();
   let topBarHidden = false, peekTimer = 0, bannerTimer = 0;
-  let habitat: HabitatState = createHabitatState(performance.now());
+  let habitat: HabitatState = createHabitatState(Date.now());
   const quoteDirector = new HardwareQuoteDirector(Date.now());
   let hardwareLine = '', lastStateKey = '', nextHeatSoundAt = 0;
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');

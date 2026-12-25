@@ -1557,6 +1557,8 @@ function buildReefPix(): Pix {
 }
 export function reefPix(): Pix { return buildReefPix(); }
 export function clamPix(frame: number, storage: StorageStage = 'healthy'): Pix { return buildClam(frame & 1, storage); }
+/** Clam pose for an explicit openness: 0 closed, 0.5 half, 1 open. Exposed for sprite tests. */
+export function clamPixForOpen(open: number, storage: StorageStage = 'healthy'): Pix { return buildClam(open, storage); }
 
 /* ------------------------------------------------------------------ *
  * Clam (animated) & seahorse sprites
@@ -1580,8 +1582,10 @@ function buildClam(open: number, storage: StorageStage = 'healthy'): Pix {
   // dark mouth interior so the pearl pops
   ellipse(p, cx, baseY - 5, 18, 5, '#8a5fa6');
   ellipse(p, cx, baseY - 4, 15, 4, '#684687');
-  // upper lid (flares a little wider when "open"; 0.5 reads as half-closed)
-  const lidY = Math.round(baseY - 9 - open);
+  // Upper lid: closed / half / open lift it by 0 / 1 / 2 px. Rounding the raw 0.5 offset used to
+  // collapse "half-closed" onto the closed sprite, so the three states are mapped explicitly.
+  const lift = open >= 0.75 ? 2 : open >= 0.25 ? 1 : 0;
+  const lidY = baseY - 9 - lift;
   ellipse(p, cx, lidY, 23, 8.4, '#d8b0e0');
   ellipse(p, cx, lidY - 1, 21.5, 6.6, '#f0d8f1');
   ellipse(p, cx, lidY - 2, 16, 4.4, '#faf0fa');

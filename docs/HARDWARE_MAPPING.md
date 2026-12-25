@@ -560,8 +560,8 @@ export function pickHardwareQuote(change: HabitatTransition, ctx: QuoteContext):
 
 ### 验证结果
 
-- `npm test`：64 项领域单测通过，覆盖五维阈值/滞回/确认/冷却/陈旧超时、未知值、组合系数、`H01–H24` 选句与冷却、气泡预算 64/24 与用户泡保留、龙鲤计时不受高温影响。
-- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：34 项原生单测通过（含新增环境字段未知/恢复用例）；`npm run test:rust` 通过。
+- `npm test`：67 项领域单测通过，覆盖五维阈值/滞回/确认/冷却/陈旧超时（含 `hot → warm → hot` 重入后重新计 45 秒冷却）、未知值、组合系数、状态牌优先级（`charging` 不压过真实告警）、`H01–H24` 选句与冷却、气泡预算 64/24 与用户泡保留、贝壳三档开合精灵互不相同、龙鲤计时不受高温影响。
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`：35 项原生单测通过（含新增环境字段未知/恢复用例与 `pmset -g batt` 真实输出解析用例：充电 / 放电 / 已充满 / 无电池）；`npm run test:rust` 通过。
 - `npx playwright test tests/browser/tank.spec.ts -g "hardware mapping|settings show temperature"`：3 项新增浏览器回归通过（预览沸腾/透明角/状态详情、未知中性、设置页读数与映射开关）。
 - 视觉检查：`640×560` 标准模式与 `320×280` 桌宠模式下的 `normal / warm / hot / boiling` 截图保存在 `.qa/hardware/`（未入库）；沸腾时透明空白像素 alpha 实测为 0，暖色/雾带未铺满桌面；状态牌点击后隐藏顶部提示避免重叠。
 - 已知环境现象：原有 `tests/browser/conch.spec.ts` 的海螺命中区用例依赖白天无居民睡在石洞；本机 23:xx 运行时会因夜间作息把居民放进石洞而失败，与本功能无关。
