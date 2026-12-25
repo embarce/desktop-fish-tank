@@ -369,7 +369,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     focusCancel.hidden = status === 'idle';
     focusGlowLabel.textContent = `${t('focus.tideGlow')} ${echo.tideGlow}% · ${echo.goldScale ? t('focus.goldScale') : ''}`.replace(' · ', echo.goldScale ? ' · ' : '');
     focusGlowBar.setAttribute('aria-valuenow', String(echo.tideGlow));
-    focusGlowFill.style.width = `${echo.tideGlow}%`;
+    focusGlowFill.style.transform = `scaleX(${Math.max(0, Math.min(1, echo.tideGlow / 100))})`;
     focusClose.setAttribute('aria-label', t('focus.close'));
     focusDurations.setAttribute('aria-label', t('focus.duration'));
     for (const item of focusDurationInputs) {
@@ -1353,7 +1353,7 @@ const tankCSS = `
 .focus-glow { width: 100%; max-width: 240px; }
 .focus-glow-label { display: block; margin-bottom: 5px; font: 10px/1.3 "Noto Serif SC Variable", serif; color: var(--mint-300); text-align: center; }
 .focus-glow-bar { height: 6px; border: 1px solid #4b919a; background: var(--sea-950); overflow: hidden; }
-.focus-glow-bar i { display: block; height: 100%; width: 0; background: var(--gold-300); transition: width .25s steps(4); }
+.focus-glow-bar i { display: block; height: 100%; width: 100%; background: var(--gold-300); transform: scaleX(0); transform-origin: left center; transition: transform .25s steps(4); }
 .focus-status { min-height: 16px; margin: 0; font: 9.5px/1.45 "Noto Serif SC Variable", serif; color: var(--mist-300); text-align: center; }
 .palette-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 8; padding: 14px; flex-direction: column; gap: 8px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--mint-300, #93e6cd); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
 .tide-root[data-palette='on'] .palette-sheet { display: flex; }
