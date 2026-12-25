@@ -601,7 +601,7 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
 const css = `
 html[data-view='species'], html[data-view='species'] body { background: var(--sea-900); color: var(--cream-100); }
 html[data-view='species'] body { font-family: var(--font-ui); }
-.sp-root { height: 100%; display: grid; grid-template-rows: 64px minmax(0,1fr); background: linear-gradient(90deg,#ffffff05 1px,transparent 1px),linear-gradient(#ffffff05 1px,transparent 1px),var(--sea-900); background-size:16px 16px; }
+.sp-root { height: 100%; display: grid; grid-template-rows: 64px minmax(0,1fr); background: var(--sea-900); }
 .sp-header { display:flex; align-items:center; gap:12px; padding:9px 14px; border-bottom:2px solid #4b919a; background:var(--sea-950); box-shadow:0 3px 0 #020d11aa; z-index:2; }
 .sp-mark { width:40px; height:40px; display:block; } .sp-mark svg { display:block; width:40px; height:40px; }
 .sp-title { min-width:0; } .sp-title h1 { margin:0; font-size:20px; letter-spacing:3px; } .sp-kicker { display:block; font:10px/1.2 var(--font-pixel); color:var(--mint-300); letter-spacing:1px; }
