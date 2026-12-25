@@ -8,7 +8,11 @@ pub struct Snapshot {
     pub revision: u64,
     pub sampled_at: String,
     pub cpu_percent: Option<f32>,
+    pub gpu_percent: Option<f32>,
     pub memory_percent: Option<f32>,
+    /// Downstream / upstream throughput in bytes per second, from interface counters.
+    pub network_down_bps: Option<f64>,
+    pub network_up_bps: Option<f64>,
     /// Available capacity, not total disk usage. The UI explains this to the user.
     pub disk_free_percent: Option<f32>,
     pub battery_percent: Option<f32>,

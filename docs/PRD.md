@@ -19,6 +19,7 @@
 | v0.3.5 | 2026-12-24 | 悬停说明与菜单高亮修复 | tag `v0.3.5` | 功能栏每个按钮 hover 显示简要说明（自动钳制在窗口内）；右键菜单高亮改由实时指针坐标驱动，修复 `:hover` 样式卡在单项、移到其他项不更新的问题 |
 | v0.3.6 | 2026-12-24 | 工具栏开关按钮位置尺寸统一 | tag `v0.3.6` | 展开/收起按钮移出工具栏独立定位，收起时只隐藏工具栏本体，按钮的位置与大小在三种尺寸模式下保持完全一致 |
 | v0.3.7 | 2026-12-24 | 按下即拖，取消长按等待 | tag `v0.3.7` | 原生在真实 `LeftMouseDown` 同步启动 `performWindowDragWithEvent:`，前端按指针悬停实时同步可拖区域，移除 260ms 长按与 420ms 兜底定时器；按钮/菜单/抽屉点击不受影响 |
+| v0.4.0 | 2026-12-25 | 右侧系统指标 + 上方行为提示 | tag `v0.4.0` | 鱼缸右侧新增固定 150px 实时面板（CPU / GPU / 网络上下行 / 内存），鱼缸上方新增固定 44px 行为提示带；两者均在鱼缸本体之外，不遮挡画布；macOS GPU 占用经 IOReport 免 root 采集，网络速率按网卡累计字节差分 |
 
 ---
 
@@ -200,7 +201,7 @@
 
 ---
 
-## 11. v0.3.7 · 按下即拖，取消长按等待（当前版本）
+## 11. v0.3.7 · 按下即拖，取消长按等待
 
 ### 11.1 需求与实现
 
@@ -219,7 +220,27 @@
 
 ---
 
-## 12. 后续版本模板（复制后填写）
+## 12. v0.4.0 · 右侧系统指标 + 上方行为提示（当前版本）
+
+### 12.1 需求与实现
+
+| # | 需求 | 实现方案 | 主要改动文件 |
+| --- | --- | --- | --- |
+| 1 | 在鱼缸右侧显示 CPU 占用、GPU 占用、网络上下行、内存占用，不遮住鱼缸 | 桌宠窗口在鱼缸本体（640×560 逻辑点）右侧扩展固定 150px 的 `.metrics-panel`，画布仍保持原尺寸与位置，面板与画布零重叠。CPU/内存沿用 `sysinfo`；GPU 在 macOS 通过 `dlopen` 动态加载 `/usr/lib/libIOReport.dylib`，订阅 `GPU Stats` 通道，对 `GPUPH` 的 P-state 驻留时间作差分计算 active 占比（免 root、无需 powermetrics）；网络速率开启 `sysinfo` 的 `network` feature，对非 loopback 网卡累计收发字节作时间差分。`Snapshot` 新增 `gpuPercent` / `networkDownBps` / `networkUpBps`，浏览器预览使用动态模拟值 | `src-tauri/src/metrics.rs`、`src-tauri/src/contract.rs`、`src-tauri/src/lib.rs`、`src-tauri/Cargo.toml`、`src/app/domain/model.ts`、`src/app/domain/tide.ts`、`src/app/domain/bridge.ts`、`src/components/tank.ts` |
+| 2 | 鱼类行为提示弹窗显示在鱼缸上方，不遮住鱼缸 | 窗口顶部扩展固定 44px 的提示带 `.tank-tip`（由 `.aquarium` 内移到 `.tide-root` 平级），`notify()` 的所有鱼类行为/操作提示统一落在带内，画布从 `top: 44px` 开始，因此任何提示都不会盖住鱼 | `src/components/tank.ts` |
+| 3 | 0.5× 桌宠与 1× 完整模式都要清晰 | 右侧面板与上方提示带改为**固定物理尺寸**：CSS 中按 `calc(150px / var(--tank-scale))`、`calc(44px / var(--tank-scale))` 抵消整体缩放，原生窗口尺寸为 `640 * scale + 150` × `560 * scale + 44`（0.5×：470×324；1×：790×604），字号与进度条在两档下物理尺寸一致。工具栏、抽屉、右键菜单及即时拖动同步适配；右侧面板空白区也可按下即拖 | `src-tauri/src/window.rs`、`src-tauri/tauri.conf.json`、`src/components/tank.ts` |
+| 4 | 版本同步与回归 | 四处版本号升至 `v0.4.0` 并打 tag；新增回归用例断言右侧面板与上方提示带不与画布相交、四项指标渲染正常、提示出现时位于鱼缸上方 | `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src/components/settings.ts`、`tests/browser/tank.spec.ts`、`docs/PRD.md` |
+
+### 12.2 验收标准
+
+- 右侧面板始终位于鱼缸画布右侧，显示 CPU、GPU、网络 ↓/↑、内存四项，0.5× 与 1× 模式下均不折行、不裁切。
+- 鱼类行为提示（点鱼、点天气标签、撒食等）显示在鱼缸上方的提示带内，不遮挡任何鱼或礁石。
+- 原生 GPU 占用与网络速率在 macOS 免 root 可读；采样失败时显示 `—` 而非伪造 0。
+- `npm run check`、`cargo check`、`cargo test --lib`、`npx playwright test` 全通过。
+
+---
+
+## 13. 后续版本模板（复制后填写）
 
 ```markdown
 ## vX.Y.Z · 一句话主题（YYYY-MM-DD）
@@ -238,11 +259,11 @@
 
 ---
 
-## 12. 版本管理操作手册
+## 14. 版本管理操作手册
 
 所有命令在 `desktop-fish-tank` 目录下执行。
 
-### 12.1 查看版本与历史
+### 14.1 查看版本与历史
 
 ```sh
 git tag -l -n1          # 列出所有版本标签及说明
@@ -250,9 +271,9 @@ git branch -a           # 列出所有分支
 git log --oneline -10   # 查看提交历史
 ```
 
-### 12.2 回到某个版本（回退）
+### 14.2 回到某个版本（回退）
 
-一键回退：双击工作区根目录的 **`回退版本.command`**，从列表选择 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1` / `v0.3.2` / `v0.3.3` / `v0.3.4` / `v0.3.5` / `v0.3.6` / `v0.3.7`；或双击 `回退到v0.1.0.command` 直达基线版。脚本会基于所选 tag 新建 `rollback-<版本>` 分支，不会覆盖 `master` 和现有标签。
+一键回退：双击工作区根目录的 **`回退版本.command`**，从列表选择 `v0.1.0` / `v0.2.0` / `v0.3.0` / `v0.3.1` / `v0.3.2` / `v0.3.3` / `v0.3.4` / `v0.3.5` / `v0.3.6` / `v0.3.7` / `v0.4.0`；或双击 `回退到v0.1.0.command` 直达基线版。脚本会基于所选 tag 新建 `rollback-<版本>` 分支，不会覆盖 `master` 和现有标签。
 
 手动回退到任意版本（以 v0.2.0 为例）：
 
@@ -262,15 +283,15 @@ git checkout v0.2.0
 
 > 这是「分离 HEAD」状态，只用于查看或临时运行；若要继续改代码，建议用下面的切分支方式，避免丢失提交。
 
-### 12.3 将某个版本拿出一个分支（推荐）
+### 14.3 将某个版本拿出一个分支（推荐）
 
 ```sh
 git checkout -b feature/from-v0.2.0 v0.2.0
 ```
 
-这样会在 `v0.2.0` 的基础上新建 `feature/from-v0.2.0` 分支，不影响 `master` 和 `v0.3.7`。以后想基于任意版本做实验，把 `v0.2.0` 换成对应 tag 即可（如 `v0.1.0`、`v0.3.7`）。
+这样会在 `v0.2.0` 的基础上新建 `feature/from-v0.2.0` 分支，不影响 `master` 和 `v0.4.0`。以后想基于任意版本做实验，把 `v0.2.0` 换成对应 tag 即可（如 `v0.1.0`、`v0.4.0`）。
 
-### 12.4 发布新版本
+### 14.4 发布新版本
 
 ```sh
 # 1. 同步升级 package.json / src-tauri/Cargo.toml / src-tauri/tauri.conf.json / settings.ts 页脚

@@ -25,7 +25,8 @@ export function fixed(size: number): string {
 }
 export function faceFor(stress: Stress): 'calm' | 'busy' | 'surge' { return stress; }
 export function blankSnapshot(): Snapshot {
-  return { revision: 0, sampledAt: '', cpuPercent: null, memoryPercent: null, diskFreePercent: null,
+  return { revision: 0, sampledAt: '', cpuPercent: null, gpuPercent: null,
+    networkDownBps: null, networkUpBps: null, memoryPercent: null, diskFreePercent: null,
     batteryPercent: null, charging: null, focusMinutes: 0, platform: { os: 'web', capabilities: [] }, errors: [] };
 }
 export function nextMode(mode: Mode): Mode { return mode === 'float' ? 'shelved' : 'float'; }

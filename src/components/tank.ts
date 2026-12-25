@@ -48,8 +48,30 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   // identical whether the toolbar is expanded or collapsed.
   rail.append(railActions);
   const tip = el('div', { class: 'tank-tip', role: 'status' });
+  const metricCard = (key: string, label: string) => {
+    const val = el('span', { class: 'metric-val' }, ['—']);
+    const fill = el('span', { class: 'metric-fill' });
+    return { key, val, fill, node: el('div', { class: 'metric-card', 'data-metric': key }, [
+      el('div', { class: 'metric-head' }, [el('span', { class: 'metric-label' }, [label]), val]),
+      el('div', { class: 'metric-bar' }, [fill]),
+    ]) };
+  };
+  const cpuCard = metricCard('cpu', 'CPU');
+  const gpuCard = metricCard('gpu', 'GPU');
+  const memoryCard = metricCard('memory', '内存');
+  const netDown = el('span', { class: 'net-val' }, ['↓ —']);
+  const netUp = el('span', { class: 'net-val' }, ['↑ —']);
+  const metricsPanel = el('aside', { class: 'metrics-panel', 'aria-label': '系统实时占用' }, [
+    el('div', { class: 'metrics-title' }, [el('span', {}, ['SYSTEM']), el('span', { class: 'metrics-sub' }, ['实时占用'])]),
+    cpuCard.node, gpuCard.node,
+    el('div', { class: 'metric-card metric-net', 'data-metric': 'network' }, [
+      el('div', { class: 'metric-head' }, [el('span', { class: 'metric-label' }, ['网络'])]),
+      el('div', { class: 'net-row' }, [netDown, netUp]),
+    ]),
+    memoryCard.node,
+  ]);
   const contextMenu = el('div', { class: 'tank-menu', role: 'menu', 'aria-label': '鱼缸功能菜单', 'aria-hidden': 'true' });
-  scene.append(canvas, top, caption, weatherTag, rail, railToggle, tip);
+  scene.append(canvas, top, caption, weatherTag, rail, railToggle);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -72,7 +94,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const back = el('button', { type: 'button', class: 'drawer-back' }); back.innerHTML = ICON('back'); back.setAttribute('aria-label', '合上匣子 · 回到鱼缸'); back.title = '合上匣子（Esc）';
   shelfActions.append(pasteButton, stageButton);
   drawer.append(el('div', { class: 'drawer-head' }, [el('span', { class: 'drawer-symbol' }, ['潮', el('small', {}, ['COLLECT'])]), el('div', { class: 'drawer-heading' }, [el('div', { class: 'drawer-title-line' }, [shelfTitle, count]), el('span', { class: 'drawer-english' }, [el('b', {}, ['PORTER']), ' / 拾起的片刻'])])]), shelfNote, clipboardSection, rows, el('div', { class: 'drawer-foot' }, [shelfActions, allCopy]), back);
-  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-view': variant }, [scene, drawer]), contextMenu);
+  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-view': variant }, [scene, drawer, tip, metricsPanel]), contextMenu);
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
 
@@ -152,12 +174,30 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     const notice = tide(snapshot).notice.slice(0, 4);
     return settings.showClock ? `${notice} · ${clock()}` : notice;
   };
+  const pctText = (value: number | null): string => value !== null && Number.isFinite(value)
+    ? `${Math.round(Math.min(100, Math.max(0, value)))}%` : '—';
+  const rateText = (value: number | null): string => {
+    if (value === null || !Number.isFinite(value) || value < 0) return '—';
+    if (value < 1024) return `${Math.round(value)} B/s`;
+    if (value < 1048576) return `${(value / 1024).toFixed(0)} KB/s`;
+    return `${(value / 1048576).toFixed(1)} MB/s`;
+  };
+  const syncMetrics = (s: Snapshot): void => {
+    for (const [card, value] of [[cpuCard, s.cpuPercent], [gpuCard, s.gpuPercent], [memoryCard, s.memoryPercent]] as const) {
+      card.val.textContent = pctText(value);
+      card.node.dataset['level'] = value === null ? 'none' : value >= 85 ? 'high' : value >= 65 ? 'mid' : 'low';
+      card.fill.style.width = value === null ? '0%' : `${Math.min(100, Math.max(0, value)).toFixed(1)}%`;
+    }
+    netDown.textContent = `↓ ${rateText(s.networkDownBps)}`;
+    netUp.textContent = `↑ ${rateText(s.networkUpBps)}`;
+  };
   const updateHeader = (): void => {
     const t = tide(snapshot);
     stateLine.textContent = settings.showClock ? `潮汐平稳 · ${clock()}` : '潮汐平稳';
     description.textContent = [t.notice, selectedFish, hintSmall !== null ? `${hintSmall}s 没有挪动鼠标了。` : ''].filter(Boolean).join(' ');
     document.body.dataset['stress'] = t.stress;
     applyClockVisibility();
+    syncMetrics(snapshot);
     syncClock(new Date());
   };
   const draw = (time: number) => {
@@ -297,7 +337,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     const node = target as Element | null;
     return !!node && mode === 'float' && !isClient
       && !node.closest('button, .shelf-drawer, .tank-menu, .weather-tag, .state-plate, .tank-tip, .aquarium-caption')
-      && !!node.closest('.aquarium, .tank-top, .tank-rail');
+      && !!node.closest('.aquarium, .tank-top, .tank-rail, .metrics-panel');
   };
   const cancelPress = (): void => { syncDragArm(false); };
   const setMode = (next: Mode) => {
@@ -564,9 +604,11 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
 }
 
 const tankCSS = `
-.tide-root { position: relative; width: 640px; height: 560px; overflow: hidden; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
+/* The tank scales with the tank-scale variable; the 150px metrics panel and 44px tip
+   band stay at a fixed physical size in both presets by dividing out the scale. */
+.tide-root { position: relative; width: calc(640px + 150px / var(--tank-scale)); height: calc(560px + 44px / var(--tank-scale)); overflow: hidden; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
 .tide-root button { appearance: none; border: 0; color: inherit; }
-.aquarium { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+.aquarium { position: absolute; left: 0; top: calc(44px / var(--tank-scale)); width: 640px; height: 560px; z-index: 0; pointer-events: none; }
 .aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
 .tank-top { position: absolute; inset: 0; pointer-events: none; }
 .hud-bar { position: absolute; top: 14px; left: 14px; right: 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; pointer-events: none; }
@@ -617,8 +659,25 @@ const tankCSS = `
 /* Pointer-driven toolbar descriptions: positioned by JS and clamped inside the window. */
 .rail-tip { position: fixed; z-index: 40; display: none; max-width: min(280px, calc(100vw - 12px)); padding: 5px 9px; background: rgba(6, 25, 31, .97); border: 1px solid #4b919aba; border-radius: 0; box-shadow: 2px 2px 0 rgba(2, 13, 17, .6); color: var(--gold-200, #ffe6ab); font: 11px/1.45 "Noto Serif SC Variable", "Songti SC", serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .rail-tip.show { display: block; }
-.tank-tip { position: absolute; left: 50%; top: 112px; translate: -50% 0; font-size: 11px; line-height: 1.55; max-width: 330px; padding: 6px 12px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); }
+/* Behavior notices live in their own band above the tank, never over the fish. */
+.tank-tip { position: absolute; left: 0; top: 0; width: 640px; height: calc(44px / var(--tank-scale)); display: flex; align-items: center; justify-content: center; padding: 3px 12px; font-size: 11px; line-height: 1.4; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .92); border: 2px solid var(--gold-300, #f2ca84); border-bottom: 0; border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; overflow: hidden; box-shadow: 3px 0 0 rgba(2, 13, 17, .5); }
 .tank-tip.show { opacity: 1; }
+
+/* ---- Right-hand live system metrics: CPU / GPU / network / memory ---- */
+.metrics-panel { position: absolute; left: 640px; top: calc(44px / var(--tank-scale)); width: calc(150px / var(--tank-scale)); height: 560px; z-index: 3; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px; background: rgba(6, 25, 31, .84); border: 2px solid #4b919aba; border-left: 0; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); color: var(--cream-100, #f7efd9); pointer-events: auto; }
+.metrics-title { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; padding-bottom: 7px; border-bottom: 1px solid #4b919a66; font: 400 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.2px; color: var(--mint-300, #93e6cd); }
+.metrics-sub { font: 10px/1 "Noto Serif SC Variable", serif; letter-spacing: .5px; color: #a9c8be; }
+.metric-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: rgba(4, 22, 27, .72); border: 1px solid #4b919a55; }
+.metric-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
+.metric-label { font: 11px/1.2 "Noto Serif SC Variable", serif; letter-spacing: .6px; color: #cfe4dc; }
+.metric-val { font: 400 14px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.3px; color: var(--gold-200, #ffe6ab); }
+.metric-bar { width: 100%; height: 6px; background: #0a2128; border: 1px solid #3d7f88aa; overflow: hidden; }
+.metric-fill { display: block; height: 100%; width: 0; background: #7fe0c0; transition: width .25s linear; }
+.metric-card[data-level='mid'] .metric-fill { background: #f2ca84; }
+.metric-card[data-level='high'] .metric-fill { background: #f07a86; }
+.metric-net { gap: 7px; }
+.net-row { display: flex; flex-direction: column; gap: 4px; }
+.net-val { font: 400 10px/1.3 "Silkscreen", "Bricolage Grotesque Variable", monospace; color: #d9eee6; white-space: nowrap; }
 
 /* ---- Right-click menu: all tank actions in one pixel-styled list ---- */
 .tank-menu { position: fixed; z-index: 30; display: none; min-width: 186px; max-width: 236px; max-height: min(70vh, 320px); overflow-y: auto; padding: 4px; background: rgba(6, 25, 31, .98); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .72); pointer-events: auto; scrollbar-width: thin; scrollbar-color: #3f8a93 transparent; }
@@ -631,7 +690,7 @@ const tankCSS = `
 .menu-hint { font: 9px/1 "Silkscreen", monospace; color: var(--mist-400, #7fa39a); border: 1px solid #4b919a66; padding: 2px 4px; }
 
 /* ---- Tide shelf drawer (v0.2.0: full-size layout with readable typography) ---- */
-.shelf-drawer { display: none; position: absolute; inset: 14px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 16px 20px; flex-direction: column; overflow: hidden; }
+.shelf-drawer { display: none; position: absolute; left: 14px; top: calc(58px / var(--tank-scale)); width: 612px; height: 532px; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 16px 20px; flex-direction: column; overflow: hidden; }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
 .drawer-head { display: flex; align-items: center; gap: 12px; padding-right: 54px; flex-shrink: 0; }
 .drawer-symbol { display: grid; place-items: center; align-content: center; width: 44px; height: 46px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 3px 3px 0 var(--sea-950, #04161b); font: 600 22px/1.1 "Noto Serif SC Variable", serif; }
@@ -716,11 +775,20 @@ const tankCSS = `
 .tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { height: calc(14px / var(--tank-scale)); width: 0; margin: 0 calc(3px / var(--tank-scale)); border-left-width: calc(2px / var(--tank-scale)); border-top-width: 0; }
-.tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .tank-tip { max-width: 640px; font-size: calc(11px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(10px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metrics-title { font-size: calc(9px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metrics-sub,
+.tide-root[data-size='pet'] .metric-label { font-size: calc(10px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metric-val { font-size: calc(14px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .net-val { font-size: calc(10px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metric-bar { height: calc(6px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metric-card { gap: calc(6px / var(--tank-scale)); padding: calc(8px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metrics-panel { gap: calc(10px / var(--tank-scale)); padding: calc(12px / var(--tank-scale)) calc(10px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-toggle:focus-visible { outline-width: calc(2px / var(--tank-scale)); outline-offset: calc(3px / var(--tank-scale)); }
 /* ---- Standalone client window: opaque deep-sea backdrop, integer pixel zoom, bottom toolbar ---- */
 .tide-root[data-view='client'] { width: 100vw; height: 100vh; background: var(--sea-900, #0a2128); transform: none; --client-zoom: 2; }
-.tide-root[data-view='client'] .aquarium { display: grid; place-items: center; pointer-events: none; }
+.tide-root[data-view='client'] .aquarium { inset: 0; width: auto; height: auto; display: grid; place-items: center; pointer-events: none; }
+.tide-root[data-view='client'] .metrics-panel { display: none; }
 .tide-root[data-view='client'] .aquarium canvas { position: static; width: calc(320px * var(--client-zoom)); height: calc(280px * var(--client-zoom)); pointer-events: auto; }
 .tide-root[data-view='client'] .plate,
 .tide-root[data-view='client'] .client-btn,
@@ -735,7 +803,7 @@ const tankCSS = `
 .tide-root[data-view='client'] .ivory-btn { width: 38px; height: 38px; padding: 9px; }
 .tide-root[data-view='client'] .ivory-btn .icon { width: 20px; height: 20px; display: block; }
 .tide-root[data-view='client'] .rail-gap { height: 20px; margin: 0 5px; }
-.tide-root[data-view='client'] .tank-tip { top: 62px; font-size: 13px; }
+.tide-root[data-view='client'] .tank-tip { left: 50%; top: 62px; width: auto; height: auto; translate: -50% 0; font-size: 13px; max-width: 330px; padding: 6px 12px; border-width: 2px; border-bottom: 2px solid var(--gold-300, #f2ca84); }
 .tide-root[data-view='client'] .shelf-drawer { inset: 18px; }
 
 @media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle { transition: none; } }

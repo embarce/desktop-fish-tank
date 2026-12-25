@@ -21,9 +21,14 @@ pub static DRAG_ARMED: AtomicBool = AtomicBool::new(true);
 /// The drawer uses the full 640×560 layout so its text stays legible.
 pub const SHELF_SCALE: f64 = MAX_TANK_SCALE;
 
-/// Unscaled tank size in logical points (a 2× backing for the 320×280 pixel grid).
-/// Must stay equal to `tauri.conf.json` (`windows[0].width/height`) and to
-/// `.tide-root` in `src/components/tank.ts`.
+/// The aquarium keeps its 640×560 logical layout (a 2× backing for the
+/// 320×280 pixel grid) and scales with the tank preset. The right-hand metrics
+/// panel and the tip band above the tank stay at a fixed readable physical size
+/// in both presets, so the window is `TANK_WIDTH * scale + PANEL_WIDTH` by
+/// `TANK_HEIGHT * scale + TIP_HEIGHT`. Must stay in sync with
+/// `tauri.conf.json` (`windows[0].width/height`) and `.tide-root` in `tank.ts`.
+const PANEL_WIDTH: f64 = 150.0;
+const TIP_HEIGHT: f64 = 44.0;
 const TANK_WIDTH: f64 = 640.0;
 const TANK_HEIGHT: f64 = 560.0;
 /// Gap kept between the tank and the right/bottom edge of the work area.
@@ -125,8 +130,8 @@ pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<()
     let work_y = work.position.y as f64 / factor;
     let work_width = work.size.width as f64 / factor;
     let work_height = work.size.height as f64 / factor;
-    let width = TANK_WIDTH * scale;
-    let height = TANK_HEIGHT * scale;
+    let width = TANK_WIDTH * scale + PANEL_WIDTH;
+    let height = TANK_HEIGHT * scale + TIP_HEIGHT;
     let current = tank.inner_size()?.to_logical::<f64>(factor);
     let same_size = (current.width - width).abs() < 1.0 && (current.height - height).abs() < 1.0;
     if same_size && !initial_park { return Ok(()); }
@@ -163,7 +168,7 @@ pub fn present_shelf(tank: &WebviewWindow, open: bool) -> Result<(), Box<dyn std
         // Do not reposition the aquarium when restoring from the tray. The saved
         // preset is the user's size, not the drawer's temporary full size.
         let scale = stored_scale(&tank.app_handle());
-        tank.set_size(tauri::LogicalSize::new(TANK_WIDTH * scale, TANK_HEIGHT * scale))?;
+        tank.set_size(tauri::LogicalSize::new(TANK_WIDTH * scale + PANEL_WIDTH, TANK_HEIGHT * scale + TIP_HEIGHT))?;
         return Ok(());
     }
     resize(tank, SHELF_SCALE, false)?;

@@ -471,7 +471,7 @@ pub fn run() {
             let _ = ArtSlot::parse(serde_json::to_value(&manifest)?)?;
             let sampler_stop = Arc::new(AtomicBool::new(false));
             app.manage(AppState {
-                snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "memory".into(), "disk".into(), "battery".into()] }),
+                snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, gpu_percent: None, network_down_bps: None, network_up_bps: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "gpu".into(), "memory".into(), "disk".into(), "battery".into()] }),
                 environment: Mutex::new(Environment { weather: None, hint: None, updated_at: now() }),
                 worker: Arc::new(porter::Worker { inner: Mutex::new(ledger) }), porter_dir: Arc::new(cache_dir), art_manifest: Mutex::new(manifest),
                 layer_op: Mutex::new(()), _settings: build_store(app.handle())?,

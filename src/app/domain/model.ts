@@ -4,7 +4,9 @@ export interface MetricReading { value: number | null; known: boolean; }
 export interface Platform { os: string; capabilities: string[]; }
 export interface Snapshot {
   revision: number; sampledAt: string;
-  cpuPercent: number | null; memoryPercent: number | null; diskFreePercent: number | null;
+  cpuPercent: number | null; gpuPercent: number | null;
+  networkDownBps: number | null; networkUpBps: number | null;
+  memoryPercent: number | null; diskFreePercent: number | null;
   batteryPercent: number | null; charging: boolean | null; focusMinutes: number;
   platform: Platform; errors: string[];
 }

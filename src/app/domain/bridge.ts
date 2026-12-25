@@ -9,7 +9,8 @@ import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFr
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
-export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, memoryPercent: 46,
+export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, gpuPercent: 17,
+  networkDownBps: 184320, networkUpBps: 24576, memoryPercent: 46,
   diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5, railCollapsed: false,
@@ -51,7 +52,9 @@ export function reportUiIssue(stage: 'boot' | 'sample' | 'settings' | 'resource'
 function previewTide(): Snapshot {
   const minute = new Date().getHours() * 60 + new Date().getMinutes();
   const cycle = Math.sin(minute * .021) * .5 + .5;
-  return { ...MOCK_SNAPSHOT, revision: Date.now(), cpuPercent: Math.round(13 + cycle * 21), memoryPercent: Math.round(39 + cycle * 11), diskFreePercent: 38,
+  return { ...MOCK_SNAPSHOT, revision: Date.now(), cpuPercent: Math.round(13 + cycle * 21), gpuPercent: Math.round(8 + cycle * 29),
+    networkDownBps: Math.round(12000 + cycle * 260000), networkUpBps: Math.round(2000 + cycle * 42000),
+    memoryPercent: Math.round(39 + cycle * 11), diskFreePercent: 38,
     batteryPercent: Math.max(24, 83 - Math.round(minute * .024)), sampledAt: new Date().toISOString() };
 }
 export async function getSnapshot(): Promise<Snapshot> {

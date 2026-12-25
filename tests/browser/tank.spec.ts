@@ -40,6 +40,7 @@ test('keyboard feeding, sound, and all control buttons have accessible names', a
   await page.screenshot({ path: '.qa/tank.png' }); // Generated QA only, ignored in git.
 });
 test('the care rail folds away into a small bottom button and restores', async ({ page }) => {
+  await page.setViewportSize({ width: 790, height: 604 });
   await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
   await page.reload();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
@@ -69,8 +70,8 @@ test('the care rail folds away into a small bottom button and restores', async (
 
 test('the compact top HUD stays inside safe bounds at both native scales', async ({ browser }) => {
   for (const setup of [
-    { width: 320, height: 280, scale: 0.5, margin: 8, size: 'pet' },
-    { width: 640, height: 560, scale: 1, margin: 14, size: 'full' },
+    { width: 470, height: 324, scale: 0.5, margin: 6, size: 'pet' },
+    { width: 790, height: 604, scale: 1, margin: 14, size: 'full' },
   ]) {
     const context = await browser.newContext({ viewport: { width: setup.width, height: setup.height }, deviceScaleFactor: 1 });
     const page = await context.newPage();
@@ -100,6 +101,32 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
     expect(await toggle.evaluate(node => getComputedStyle(node).outlineStyle)).toBe('solid');
     await context.close();
   }
+});
+
+test('live system metrics sit beside the tank and behavior notices sit above it', async ({ page }) => {
+  await page.setViewportSize({ width: 790, height: 604 });
+  await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
+  await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-size', 'full');
+  const panel = page.locator('.metrics-panel');
+  await expect(panel).toBeVisible();
+  for (const label of ['CPU', 'GPU', '网络', '内存']) await expect(panel).toContainText(label);
+  for (const key of ['cpu', 'gpu', 'memory']) {
+    await expect(page.locator(`.metric-card[data-metric="${key}"] .metric-val`)).toHaveText(/^\d+%$/);
+  }
+  await expect(page.locator('.metric-net .net-val').nth(0)).toHaveText(/^↓ .+\/s$/);
+  await expect(page.locator('.metric-net .net-val').nth(1)).toHaveText(/^↑ .+\/s$/);
+  const boxes = await page.evaluate(() => {
+    const box = (s: string) => document.querySelector(s)!.getBoundingClientRect().toJSON();
+    return { canvas: box('.aquarium canvas'), tip: box('.tank-tip'), panel: box('.metrics-panel') };
+  });
+  expect(boxes.panel.x).toBeGreaterThanOrEqual(boxes.canvas.right - .01);
+  expect(boxes.tip.y + boxes.tip.height).toBeLessThanOrEqual(boxes.canvas.y + .01);
+  expect(boxes.tip.right).toBeLessThanOrEqual(boxes.canvas.right + .01);
+  await page.locator('.weather-tag').click();
+  await expect(page.locator('.tank-tip')).toHaveClass(/show/);
+  const shown = await page.locator('.tank-tip').boundingBox();
+  expect(shown!.y + shown!.height).toBeLessThanOrEqual(boxes.canvas.y + .01);
 });
 
 test('right-click menu exposes every tank action', async ({ page }) => {
