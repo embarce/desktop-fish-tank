@@ -22,6 +22,20 @@ export class PondAudio {
       tone.connect(gain).connect(ctx.destination); tone.start(now); tone.stop(now + .12);
     } catch { this.enabled = false; }
   }
+  /** Very soft bubble-pop for hot water; never an alarm or beep. Only audible when water sound is on. */
+  bubblePop(strength = .4): void {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    try {
+      const ctx = this.ctx, now = ctx.currentTime;
+      const tone = ctx.createOscillator(); const gain = ctx.createGain();
+      tone.type = 'sine'; tone.frequency.setValueAtTime(180 + Math.random() * 90, now);
+      tone.frequency.exponentialRampToValueAtTime(320 + Math.random() * 130, now + .055);
+      gain.gain.setValueAtTime(.0001, now);
+      gain.gain.exponentialRampToValueAtTime(.012 * Math.max(.1, strength), now + .008);
+      gain.gain.exponentialRampToValueAtTime(.0001, now + .085);
+      tone.connect(gain).connect(ctx.destination); tone.start(now); tone.stop(now + .1);
+    } catch { /* audio is optional; never interrupt the tank */ }
+  }
   private bubbles(): void {
     if (!this.ctx || !this.ambient || !this.enabled) return;
     const length = this.ctx.sampleRate * 2; const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate); const data = buffer.getChannelData(0);

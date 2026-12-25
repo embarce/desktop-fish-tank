@@ -1,6 +1,17 @@
 # 发布流程与无签名打包说明
 
-`0.2.0` 起，发版走 **GitHub Actions 自动构建**：把版本号升好、合并代码后推送 `v*` tag（如 `v0.2.0`），`.github/workflows/release.yml` 会在 macOS / Windows runner 上分别构建，并把 DMG、NSIS 安装包与自动生成的 `SHA256SUMS.txt` 汇总进一个**草稿 Release**（附自动 release notes）。到 Releases 页面确认草稿、补充说明后发布即可。两个平台的包**均不携带代码签名证书**，用户首次打开需按 [INSTALL.md](INSTALL.md) 放行。
+`0.2.0` 起，发版走 **GitHub Actions 自动构建**：把版本号升好、合并代码后推送 `v*` tag（如 `v0.2.1`），`.github/workflows/release.yml` 会在 macOS / Windows runner 上分别构建，并把 DMG、NSIS 安装包与自动生成的 `SHA256SUMS.txt` 汇总进一个**草稿 Release**（附自动 release notes）。到 Releases 页面确认草稿、补充说明后发布即可。两个平台的包**均不携带代码签名证书**，用户首次打开需按 [INSTALL.md](INSTALL.md) 放行。
+
+也可以不手动推 tag：在 GitHub Actions 打开 **Release (unsigned)** → **Run workflow**，选择分支并填写 `tag`（默认 `v0.2.1`）；`draft` 默认保持勾选（创建草稿），取消勾选则构建完成后直接发布。工作流会先校验 `tag` 与 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 的版本一致，不一致会直接失败，避免产物版本与 Release 标题错位。
+
+## 0.2.1 变更
+
+- 新增硬件读数到水下世界的五维映射（见 [../HARDWARE_MAPPING.md](../HARDWARE_MAPPING.md)）：CPU 水流、内存水压/水色、设备温度或系统热状态的暖水与沸腾、电量潮位/回潮、磁盘可用量礁床微光。
+- 新增 `HabitatState` 领域层、滞回与连续确认、字段陈旧回退 `unknown`、`H01–H24` 硬件语录；原生快照补齐可空 `deviceTempC`、`thermalState`、`fanRpmPercent`，macOS 使用系统热状态与电池，Linux/Windows 使用公开平台接口。
+- 鱼缸新增气泡导演与预算（常规硬上限 64、减少动态 24）、水面破泡、蒸汽、暖色 `source-atop` 叠层、流线、雾带、沙地微光与珍珠贝开合；生物获得组合 pace/depth 与避热行为，不改变龙鲤成长、解锁、喂养或栖位容量。
+- 设置页新增设备温度、系统热状态、电量来源展示与“随系统状态变化”开关；状态牌可点击/悬停查看真实读数与来源；浏览器预览支持 `?temp=&thermal=&battery=&charging=&disk=` 等参数并明确标注预览值。
+
+> `v0.2.1` 仍未做 Apple 公证与 Windows Authenticode 签名；请在 Release 说明中保留未签名提示并链接 [INSTALL.md](INSTALL.md)。
 
 ## 0.2.0 变更
 

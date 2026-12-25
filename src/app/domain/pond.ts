@@ -1,7 +1,8 @@
-import { drawBubble, drawFish, drawPellet, drawRipple, creatureDesign, fireworkColor, paintDragon, DRAGON_BODY_RADIUS, type CreatureKind, type DragonNode, type DragonPose, type Stage, LOGICAL_W, LOGICAL_H } from '../theme/art';
+import { drawBubble, drawFish, drawPellet, drawRipple, creatureDesign, fireworkColor, paintDragon, DRAGON_BODY_RADIUS, type CreatureKind, type DragonNode, type DragonPose, type Stage, type SurfacePop, LOGICAL_W, LOGICAL_H } from '../theme/art';
 import { clampResidentSelection, DEFAULT_FISH_ROSTER, residentRoster, residentSelectionKey, type ResidentSelection, type ResidentSpecies } from './model';
 import { CAVE_CLIP, GATE, gateAt, PILLARS, pillarAt, SPOT_BY_ID, SPOTS, spotAt, type PillarDef, type SpotDef, type SpotId } from './scenery';
 import { koiQualified, koiStage, type KoiStage } from './ascension';
+import { creatureClimate, HEAT_VENTS, HEAT_VENT_INDEXES, WATER_SURFACE_Y, type HabitatState } from './habitat';
 
 /** All positions are logical pixels on the 320×280 pixel grid. */
 export const SWIM = { xMin: 14, xMax: 306, yMin: 61, yMax: 231 } as const;
@@ -27,6 +28,11 @@ const HIDE_GRACE = 0.9;           // seconds before falling food can lure a hidi
 const VISIT_TIME_MIN = 4.2;       // seconds spent resting on an invited visit
 const SPOT_REACH = 4.5;           // doorway arrival radius
 const ANCHOR_REACH = 3.2;         // resting anchor arrival radius
+
+/** Slow, larger pressure bubbles emerge from cave flanks and reef seams. */
+const PRESSURE_SEAMS: readonly (readonly [number, number])[] = [
+  [150, 234], [178, 234], [126, 238], [202, 236], [104, 240], [228, 232],
+];
 
 const HOMES: readonly (readonly [number, number])[] = [
   [104, 132], [138, 108], [116, 166],
@@ -230,7 +236,18 @@ export interface Pellet {
   vy: number; phase: number; drift: number;
 }
 export interface Ripple { x: number; y: number; age: number; size: number; }
-export interface Bubble { x: number; y: number; vy: number; wobble: number; size: number; age: number; life: number; }
+export type BubbleSource = 'breath' | 'current' | 'pressure' | 'heat' | 'user';
+export interface Bubble {
+  x: number; y: number; vx: number; vy: number;
+  wobble: number; size: 1 | 2 | 3; age: number; life: number;
+  source: BubbleSource;
+  emitterId?: string;
+  /** Burst line: 30 for ordinary bubbles, WATER_SURFACE_Y for heat bubbles. */
+  popY?: number;
+  /** Upward acceleration for boiling bubbles (0 for everything else). */
+  acceleration?: number;
+  tint?: 'pale' | 'gold' | 'coral' | 'mint';
+}
 /** Golden aura flecks trailing behind the guardian dragon. */
 export interface Spark { x: number; y: number; age: number; life: number; drift: number; }
 
@@ -290,6 +307,8 @@ export function creatureFrame(kind: CreatureKind, beat: number, intensity: numbe
 
 export class Pond {
   fish: Fish[] = []; pellets: Pellet[] = []; ripples: Ripple[] = []; bubbles: Bubble[] = []; sparks: Spark[] = [];
+  /** Short-lived surface rings/droplets where heat bubbles reach the water line. */
+  pops: SurfacePop[] = [];
   /** Pixel firework particles from an ascension. */
   fireworks: Firework[] = [];
   sway = 0; next = 1; taps = 0;
@@ -298,6 +317,17 @@ export class Pond {
   private bubbleClock = 0;
   private sparkClock = 0;
   private spotBubbleClock = 0;
+  private currentBubbleClock = 0;
+  private pressureBubbleClock = 0;
+  private clamBubbleClock = 0;
+  private readonly heatVentClock = HEAT_VENTS.map(() => 0);
+  private heatVentNext = HEAT_VENTS.map(() => .4);
+  private lastHeatStage: string = 'normal';
+  /** Environment bubbles allowed this frame (global pool). */
+  private stepSpawned = 0;
+  private lastReduced = false;
+  private habitat: HabitatState | null = null;
+  private shelterWeight = 1;
   /** Steps simulated so far: dragon poses are cached per frame and shared by both paint passes. */
   private frame = 0;
   /** Seconds of simulated pond life; gates the first unprompted scenery visit. */
@@ -400,7 +430,9 @@ export class Pond {
 
   reset(): void {
     this.fish = this.buildSchool();
-    this.pellets = []; this.ripples = []; this.bubbles = []; this.sparks = []; this.taps = 0; this.bubbleClock = 0; this.sparkClock = 0;
+    this.pellets = []; this.ripples = []; this.bubbles = []; this.sparks = []; this.pops = []; this.taps = 0; this.bubbleClock = 0; this.sparkClock = 0;
+    this.currentBubbleClock = 0; this.pressureBubbleClock = 0; this.clamBubbleClock = 0; this.heatVentClock.fill(0); this.heatVentNext = HEAT_VENTS.map(() => .4); this.lastHeatStage = 'normal'; this.stepSpawned = 0; this.lastReduced = false;
+    this.habitat = null; this.shelterWeight = 1;
     this.spotBubbleClock = 0; this.lifeTime = 0; this.nextVisitAt = AMBIENT_FIRST_VISIT;
     this.rustle = 0; this.resting = false;
     this.fireworks = []; this.bursts = []; this.events = [];
@@ -653,7 +685,7 @@ export class Pond {
   private swallow(fish: Fish, food: Pellet): void {
     this.pellets = this.pellets.filter(p => p !== food);
     this.ripples.push({ x: food.x, y: food.y, age: 0, size: 6 });
-    this.addBubble(food.x + 2, food.y - 5);
+    this.addBubble(food.x + 2, food.y - 5, Math.random() < .3 ? 2 : 1, 'breath');
     fish.hunger = Math.max(0, fish.hunger - BITE_HUNGER);
     fish.target = 0;
     fish.speed *= .55;
@@ -852,9 +884,65 @@ export class Pond {
     return { kind: 'pillar', pillar: pillar.id, action: 'summoned' };
   }
 
-  private addBubble(x: number, y: number, size = Math.random() < .3 ? 2 : 1): void {
-    if (this.bubbles.length > 36) return;
-    this.bubbles.push({ x, y, vy: 13 + Math.random() * 10, wobble: Math.random() * TAU, size, age: 0, life: 1.6 + Math.random() * 1.2 });
+  /** Count bubbles from one source, used by the per-source budgets. */
+  private bubbleCount(source: BubbleSource): number {
+    let count = 0;
+    for (const bubble of this.bubbles) if (bubble.source === source) count++;
+    return count;
+  }
+  private bubbleEmitterCount(source: BubbleSource, emitterId: string): number {
+    let count = 0;
+    for (const bubble of this.bubbles) if (bubble.source === source && bubble.emitterId === emitterId) count++;
+    return count;
+  }
+
+  /** Evict the oldest environment bubble; user bubbles are never evicted. */
+  private evictOldestEnv(): boolean {
+    let index = -1, oldest = -1;
+    for (let i = 0; i < this.bubbles.length; i++) {
+      const bubble = this.bubbles[i]!;
+      if (bubble.source !== 'user' && bubble.age > oldest) { oldest = bubble.age; index = i; }
+    }
+    if (index < 0) return false;
+    this.bubbles.splice(index, 1);
+    return true;
+  }
+
+  /**
+   * BubbleDirector gate. Environment bubbles respect the softer target (56,
+   * reduced 24) and the per-frame spawn budget; user bubbles can temporarily
+   * push the pool past the target up to the hard cap (64, reduced 24).
+   */
+  private spawnBubble(bubble: Omit<Bubble, 'age'>): boolean {
+    const reduced = this.lastReduced;
+    const hardCap = reduced ? 24 : 64;
+    const envTarget = reduced ? 24 : 56;
+    const user = bubble.source === 'user';
+    if (!user && this.stepSpawned >= 4) return false;
+    if (this.bubbles.length >= hardCap) {
+      if (!this.evictOldestEnv()) return false;
+    } else if (!user && this.bubbles.length >= envTarget) {
+      if (!this.evictOldestEnv()) return false;
+    }
+    this.bubbles.push({ ...bubble, age: 0 });
+    if (!user) this.stepSpawned++;
+    return true;
+  }
+
+  private addBubble(x: number, y: number, size: number = Math.random() < .3 ? 2 : 1, source: BubbleSource = 'user', extra: Partial<Bubble> = {}): void {
+    const rounded = size >= 3 ? 3 : size >= 2 ? 2 : 1;
+    this.spawnBubble({
+      x, y, vx: 0, vy: 13 + Math.random() * 10, wobble: Math.random() * TAU,
+      size: rounded, life: source === 'heat' ? 2.8 : 1.6 + Math.random() * 1.2,
+      source, tint: source === 'user' || source === 'breath' ? 'pale' : undefined,
+      ...extra,
+    });
+  }
+
+  /** A ring + a few splash pixels on the water line; drawn by paintWaterFront. */
+  private popBubble(x: number, size: number): void {
+    if (this.pops.length > 40) this.pops.shift();
+    this.pops.push({ x, y: WATER_SURFACE_Y, age: 0, life: .3 + Math.random() * .2, size, seed: Math.floor(Math.random() * 997) });
   }
 
   /** Settle the nearest eligible residents into free scenery spots for the night. */
@@ -876,25 +964,41 @@ export class Pond {
     if (this.lifeTime < this.nextVisitAt) return;
     const spot = SPOTS.find(s => !this.claimantOf(s.id));
     if (spot) {
+      const heat = this.habitat?.heat.stage ?? 'normal';
+      const pressure = this.habitat?.pressure.stage ?? 'normal';
+      const octoBias = 1 + (heat === 'hot' ? .6 : heat === 'boiling' ? 1.2 : 0) + (pressure === 'tight' ? .6 : pressure === 'critical' ? 1.5 : 0);
       let best: Fish | null = null, bestD = Infinity;
       for (const fish of this.fish) {
         if (fish.hide || fish.leap || fish.startle > 0 || fish.target !== 0 || fish.size > spot.maxSize) continue;
-        const d = Math.hypot(fish.x - spot.entry[0], fish.y - spot.entry[1]);
+        const distance = Math.hypot(fish.x - spot.entry[0], fish.y - spot.entry[1]);
+        // Under pressure/heat an octopus is more willing to seek shelter; distance still matters.
+        const d = fish.kind.startsWith('octo-') ? distance / octoBias : distance;
         if (d < bestD) { bestD = d; best = fish; }
       }
       if (best) this.assignSpot(best, spot, 'visit', VISIT_TIME_MIN + (best.id % 3) * .8, HIDE_GRACE + .3);
     }
     const spread = (Math.floor(this.nextVisitAt * 7 + 3) % 17);
-    this.nextVisitAt = this.lifeTime + AMBIENT_GAP_MIN + spread;
+    // shelterWeight only shortens the gap between voluntary visits; user invitations are untouched.
+    this.nextVisitAt = this.lifeTime + Math.max(8, (AMBIENT_GAP_MIN + spread) / this.shelterWeight);
   }
 
-  step(dt: number, tempo: 'calm' | 'busy' | 'surge', asleep: boolean, reducedMotion: boolean): void {
+  step(dt: number, tempo: 'calm' | 'busy' | 'surge', asleep: boolean, reducedMotion: boolean, habitat?: HabitatState): void {
     const safeDt = clamp(dt, 0, .09);
+    this.stepSpawned = 0;
+    this.lastReduced = reducedMotion;
+    const h = habitat ?? legacyHabitat(tempo);
+    this.habitat = h;
+    const flowStage = h.flow.stage;
+    const pressureStage = h.pressure.stage;
+    const heatStage = h.heat.stage;
+    const tideStage = h.tide.stage;
+    const storageStage = h.storage.stage;
+    const flowTurn = flowStage === 'surge' ? 1.28 : flowStage === 'busy' ? 1.12 : 1;
+    this.shelterWeight = creatureClimate(h, reducedMotion).shelterWeight;
     this.frame++;
     this.sway += safeDt;
     this.lifeTime += safeDt;
     this.rustle = Math.max(0, this.rustle - safeDt * .85);
-    const pace = reducedMotion ? .3 : tempo === 'surge' ? 1.55 : tempo === 'busy' ? 1.18 : 1;
     const sleeping = asleep && !reducedMotion;
     this.resting = sleeping;
     if (sleeping) this.assignSleepers();
@@ -905,7 +1009,11 @@ export class Pond {
 
     for (const fish of this.fish) {
       const design = creatureDesign(fish.kind);
-      fish.stage = asleep ? 'asleep' : tempo;
+      const isTurtle = fish.kind === 'turtle-green' || fish.kind === 'turtle-amber';
+      const climate = creatureClimate(h, reducedMotion, fish.kind);
+      const pace = climate.pace;
+      const depthBias = climate.depthBias;
+      fish.stage = asleep ? 'asleep' : (flowStage === 'unknown' ? 'calm' : flowStage);
       fish.startle = Math.max(0, fish.startle - safeDt);
       fish.turnHold = Math.max(0, fish.turnHold - safeDt);
       fish.hunger = Math.min(1, fish.hunger + safeDt * HUNGER_REGEN * (asleep ? .25 : 1));
@@ -966,7 +1074,9 @@ export class Pond {
           // Bedtime: go to the foot of the nearest pillar and wind upward to sleep around it.
           this.startCoil(fish, this.sleepPillar(fish), true);
         } else if (!chasing && fish.startle <= 0 && !fish.hide) {
-          body.coilIn -= safeDt;
+          // Flow shortens the wait between wraps (busy 15%, surge 25%); heat prefers the cool jade pillars.
+          const coilSpeed = (flowStage === 'surge' ? 1.25 : flowStage === 'busy' ? 1.15 : 1) * (heatStage === 'hot' || heatStage === 'boiling' ? 1.2 : 1);
+          body.coilIn -= safeDt * coilSpeed;
           if (body.coilIn <= 0) this.startCoil(fish, body.wraps % PILLARS.length);
         }
         // Wrapped around a column the body holds still, breathing; coiled on it, it sways lazily.
@@ -987,7 +1097,7 @@ export class Pond {
       // folds into a tight C the way a small fish's can.
       // A long body turns wide and late, so its spine never folds into a tight C. It only hurries
       // its turn when there is food in the water to get to.
-      let turnRate = (fish.kind === 'dragon' && this.pellets.length === 0 ? 1.55 : 2.1 + design.speed * .32) * (tempo === 'surge' ? 1.28 : tempo === 'busy' ? 1.12 : 1);
+      let turnRate = (fish.kind === 'dragon' && this.pellets.length === 0 ? 1.55 : 2.1 + design.speed * .32) * flowTurn;
       let targetSpeed = cruise;
       let burstPulse = 0;
       let effortExtra = 0;
@@ -1090,6 +1200,12 @@ export class Pond {
           fish.goalTime -= safeDt;
           if (fish.goalTime <= 0 || Math.hypot(fish.gx - fish.x, fish.gy - fish.y) < 20) this.pickGoal(fish);
           tx = fish.gx; ty = fish.gy;
+          if (depthBias > 0) ty = clamp(ty + depthBias, SWIM.yMin + 6, SWIM.yMax - 2);
+          // Turtles drift toward the jade pillars' shade when the water is warm.
+          if (isTurtle && (heatStage === 'hot' || heatStage === 'boiling')) {
+            const shadeX = Math.abs(PILLARS[0]!.x - tx) <= Math.abs(PILLARS[1]!.x - tx) ? PILLARS[0]!.x : PILLARS[1]!.x;
+            tx += (shadeX - tx) * .35;
+          }
         }
         let vx0 = tx - fish.x, vy0 = ty - fish.y; let d = Math.hypot(vx0, vy0);
         if (d < .001) { vx0 = Math.cos(fish.angle); vy0 = Math.sin(fish.angle); d = 1; }
@@ -1141,7 +1257,7 @@ export class Pond {
       if (!fish.hide && !body?.coil) {
         const wall = chasing ? .34 : 1;
         const leftWall = 52 + (fish.size - 1) * 16, rightWall = SWIM.xMax - 38 - (fish.size - 1) * 18;
-        const topWall = SWIM.yMin + 30 + (fish.size - 1) * 6, bottomWall = SWIM.yMax - 16 - (fish.size - 1) * 6;
+        const topWall = SWIM.yMin + 30 + (fish.size - 1) * 6 + depthBias * .8, bottomWall = SWIM.yMax - 16 - (fish.size - 1) * 6;
         if (fish.x < leftWall) dx += ((leftWall - fish.x) / 38) * 1.9 * wall;
         if (fish.x > rightWall) dx -= ((fish.x - rightWall) / 38) * 1.9 * wall;
         if (fish.y < topWall) dy += ((topWall - fish.y) / 30) * 1.9;
@@ -1266,7 +1382,9 @@ export class Pond {
       if (p.rest) { p.restAge += safeDt; continue; }
       p.vy = Math.min(PELLET_FALL_MAX, p.vy + safeDt * PELLET_FALL_ACCEL);
       p.y += p.vy * safeDt;
-      p.x = clamp(p.x + (Math.sin(p.age * 2.3 + p.phase) * 7 + p.drift) * safeDt, 20, 300);
+      // Food sinks under real physics; the CPU current only nudges it a couple of pixels.
+      const currentPush = flowStage === 'surge' ? 1.8 : flowStage === 'busy' ? .9 : 0;
+      p.x = clamp(p.x + (Math.sin(p.age * 2.3 + p.phase) * 7 + p.drift + currentPush) * safeDt, 20, 300);
       if (p.y >= PELLET_LAND_Y) {
         p.y = PELLET_LAND_Y; p.rest = true; p.restAge = 0; p.vy = 0;
         this.ripples.push({ x: p.x, y: p.y + 1, age: 0, size: 5 });
@@ -1278,7 +1396,10 @@ export class Pond {
     // dragon aura: golden flecks drift up off the guardian's whole body (never while reduced motion)
     this.sparkClock += safeDt;
     const dragon = this.fish.find(f => f.dragon);
-    const sparkEvery = sleeping || reducedMotion ? 1.1 : tempo === 'surge' ? .26 : .44;
+    const flowAura = flowStage === 'busy' || flowStage === 'surge' ? 1.35 : 1;
+    const heatAura = heatStage === 'boiling' ? .5 : heatStage === 'hot' ? .7 : 1;
+    const baseSpark = sleeping || reducedMotion ? 1.1 : flowStage === 'surge' ? .26 : .44;
+    const sparkEvery = baseSpark / (flowAura * heatAura);
     if (dragon && !reducedMotion && this.sparkClock >= sparkEvery) {
       this.sparkClock = 0;
       const nodes = this.dragonPose(dragon).nodes;
@@ -1295,27 +1416,171 @@ export class Pond {
 
     this.stepFireworks(safeDt);
 
-    for (const b of this.bubbles) { b.age += safeDt; b.y -= b.vy * safeDt; b.x += Math.sin(b.age * 3 + b.wobble) * safeDt * 5; }
-    this.bubbles = this.bubbles.filter(b => b.age < b.life && b.y > 30);
-
-    // ambient bubbles: calmer when resting, livelier when the machine is busy
-    this.bubbleClock += safeDt;
-    const interval = sleeping || reducedMotion ? 2.6 : tempo === 'surge' ? .38 : tempo === 'busy' ? .7 : 1.35;
-    if (this.bubbleClock >= interval) {
-      this.bubbleClock = 0;
-      const free = this.fish.filter(fish => !fish.hide);
-      const fish = free.length ? free[Math.floor(Math.random() * free.length)]! : null;
-      if (fish) this.addBubble(fish.x + Math.cos(fish.angle) * 9, fish.y + Math.sin(fish.angle) * 6 - 2, Math.random() < .22 ? 2 : 1);
-      if (tempo === 'surge' && Math.random() < .5) this.addBubble(140 + Math.random() * 50, 228, 1);
+    /* ---- BubbleDirector: update every bubble in place, popping heat bubbles at y≈62. ---- */
+    const bubbleMove = reducedMotion ? .45 : 1;
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      const b = this.bubbles[i]!;
+      b.age += safeDt;
+      if (b.source === 'heat') {
+        b.vy = Math.min(112, b.vy + (b.acceleration ?? 0) * safeDt);
+        b.y -= b.vy * safeDt * bubbleMove;
+        b.x += (b.vx + Math.sin(b.age * 4.1 + b.wobble) * (b.size >= 2 ? 2.2 : 1.2)) * safeDt * bubbleMove;
+        if (b.y <= (b.popY ?? WATER_SURFACE_Y)) {
+          this.popBubble(b.x, b.size);
+          this.bubbles.splice(i, 1);
+          continue;
+        }
+      } else if (b.source === 'current') {
+        b.x += b.vx * safeDt * bubbleMove;
+        b.y += Math.sin(b.age * 3 + b.wobble) * safeDt * 2.4;
+        if (b.x < 6 || b.x > LOGICAL_W - 6) { this.bubbles.splice(i, 1); continue; }
+      } else if (b.source === 'pressure') {
+        b.y -= b.vy * safeDt * bubbleMove;
+        b.x += (Math.sin(b.age * 1.25 + b.wobble) * 1.8 + b.vx) * safeDt * bubbleMove;
+      } else {
+        b.y -= b.vy * safeDt * bubbleMove;
+        b.x += (Math.sin(b.age * 3 + b.wobble) * 5 + b.vx) * safeDt * bubbleMove;
+      }
+      if (b.age >= b.life || b.y <= (b.popY ?? 30)) { this.bubbles.splice(i, 1); continue; }
+      if (b.x < 4) b.x = 4; else if (b.x > LOGICAL_W - 4) b.x = LOGICAL_W - 4;
     }
-    // occupied spots exhale a small bubble now and then, so hiding places feel inhabited
+    for (let i = this.pops.length - 1; i >= 0; i--) {
+      const pop = this.pops[i]!;
+      pop.age += safeDt;
+      if (pop.age >= pop.life) this.pops.splice(i, 1);
+    }
+
+    /* ---- breath: CPU flow sets the interval; low tide and pressure/heat adjust it. ---- */
+    const tideBreath = tideStage === 'critical' ? 1.6 : tideStage === 'low' ? 1.25 : 1;
+    const breathInterval = (sleeping || reducedMotion ? 2.6 : flowStage === 'surge' ? .38 : flowStage === 'busy' ? .70 : 1.35) * tideBreath;
+    this.bubbleClock += safeDt;
+    if (this.bubbleClock >= breathInterval) {
+      this.bubbleClock = 0;
+      if (this.bubbleCount('breath') < 8) {
+        const free = this.fish.filter(fish => !fish.hide);
+        const fish = free.length ? free[Math.floor(Math.random() * free.length)]! : null;
+        if (fish) {
+          this.spawnBubble({
+            x: fish.x + Math.cos(fish.angle) * 9, y: fish.y + Math.sin(fish.angle) * 6 - 2,
+            vx: 0, vy: 13 + Math.random() * 10, wobble: Math.random() * TAU,
+            size: Math.random() < .22 ? 2 : 1, life: 1.6 + Math.random() * 1.2,
+            source: 'breath', emitterId: `fish-${fish.id}`, tint: 'pale',
+          });
+        }
+      }
+    }
+    // Occupied spots still breathe; pressure slows and enlarges the bubbles, heat speeds them slightly.
     this.spotBubbleClock += safeDt;
-    if (this.spotBubbleClock >= (sleeping || reducedMotion ? 2.8 : 1.6)) {
+    const spotInterval = (sleeping || reducedMotion ? 2.8 : 1.6)
+      * (pressureStage === 'tight' || pressureStage === 'critical' ? 1.2 : 1)
+      * (heatStage === 'hot' || heatStage === 'boiling' ? .8 : 1);
+    if (this.spotBubbleClock >= spotInterval) {
       this.spotBubbleClock = 0;
       const occupied = SPOTS.filter(s => this.spotOccupant(s.id)?.hide?.phase === 'inside');
-      if (occupied.length) {
+      if (occupied.length && this.bubbleCount('breath') < 8) {
         const s = occupied[Math.floor(Math.random() * occupied.length)]!;
-        this.addBubble(s.entry[0] + (Math.random() - .5) * 6, s.entry[1] - 4, Math.random() < .25 ? 2 : 1);
+        const pressBig = pressureStage === 'critical';
+        const size = pressBig && Math.random() < .45 ? 3 : (pressureStage !== 'normal' || Math.random() < .25) ? 2 : 1;
+        this.spawnBubble({
+          x: s.entry[0] + (Math.random() - .5) * 6, y: s.entry[1] - 4,
+          vx: 0, vy: (pressureStage === 'normal' ? 13 + Math.random() * 10 : 9 + Math.random() * 6),
+          wobble: Math.random() * TAU, size, life: 2.0 + Math.random() * 1.2,
+          source: 'breath', emitterId: `spot-${s.id}`, tint: 'pale',
+        });
+      }
+    }
+    // Pearl-bay vents: present around the clam until reef storage gets low; they are not affected by fish hunger.
+    this.clamBubbleClock += safeDt;
+    if (storageStage !== 'low' && storageStage !== 'critical' && this.bubbleEmitterCount('breath', 'clam-bay') === 0) {
+      const clamInterval = storageStage === 'tight' ? 2.6 : 1.5;
+      if (this.clamBubbleClock >= clamInterval) {
+        this.clamBubbleClock = 0;
+        if (this.bubbleCount('breath') < 8) {
+          this.spawnBubble({
+            x: 247 + (Math.random() - .5) * 10, y: 236,
+            vx: 0, vy: 11 + Math.random() * 7, wobble: Math.random() * TAU,
+            size: 1, life: 1.8 + Math.random() * .6, source: 'breath', emitterId: 'clam-bay', tint: 'mint',
+          });
+        }
+      }
+    }
+
+    /* ---- heat vents: 1 warm / 3 hot / 5 boiling fixed emitters, grouped and accelerating to the surface. ---- */
+    const nextHeatInterval = (): number => heatStage === 'boiling' ? .18 + Math.random() * .16
+      : heatStage === 'hot' ? .55 + Math.random() * .4 : 3.6 + Math.random() * 1.0;
+    if (this.lastHeatStage !== heatStage) {
+      this.lastHeatStage = heatStage;
+      this.heatVentClock.fill(0);
+      this.heatVentNext = HEAT_VENTS.map(() => nextHeatInterval());
+    }
+    if (heatStage === 'warm' || heatStage === 'hot' || heatStage === 'boiling') {
+      let heatTarget = heatStage === 'boiling' ? 34 : heatStage === 'hot' ? 14 : 2;
+      if (reducedMotion) heatTarget = heatStage === 'boiling' ? Math.min(heatTarget, 20) : heatStage === 'hot' ? Math.min(heatTarget, 10) : heatTarget;
+      for (const index of HEAT_VENT_INDEXES[heatStage]) {
+        const vent = HEAT_VENTS[index]!;
+        const clock = (this.heatVentClock[index] ?? 0) + safeDt;
+        this.heatVentClock[index] = clock;
+        if (clock < (this.heatVentNext[index] ?? .4)) continue;
+        this.heatVentClock[index] = 0;
+        this.heatVentNext[index] = nextHeatInterval();
+        if (this.bubbleCount('heat') >= heatTarget) continue;
+        const group = heatStage === 'boiling' ? 2 + (Math.random() < .45 ? 1 : 0)
+          : heatStage === 'hot' ? 1 + (Math.random() < .5 ? 1 : 0)
+          : 1 + (Math.random() < .35 ? 1 : 0);
+        for (let g = 0; g < group && this.bubbleCount('heat') < heatTarget; g++) {
+          const boiling = heatStage === 'boiling';
+          const hot = heatStage === 'hot';
+          const size = boiling ? (Math.random() < .34 ? 3 : Math.random() < .5 ? 2 : 1) : hot ? (Math.random() < .35 ? 2 : 1) : 1;
+          const life = boiling ? 2.7 + Math.random() * .3 : hot ? 3.5 + Math.random() * .4 : 2.9 + Math.random() * .5;
+          const vy = boiling ? 55 + Math.random() * 37 : hot ? 42 + Math.random() * 20 : 28 + Math.random() * 14;
+          this.spawnBubble({
+            x: vent.x + (Math.random() - .5) * 2 + (g - (group - 1) / 2) * .9,
+            y: vent.y - 1,
+            vx: boiling ? (Math.random() - .5) * 6 : hot ? (Math.random() - .5) * 4 : (Math.random() - .5) * 2,
+            vy, wobble: Math.random() * TAU, size,
+            life, source: 'heat', emitterId: `vent-${index}`, popY: WATER_SURFACE_Y,
+            acceleration: boiling ? 8 + Math.random() * 10 : 0,
+            tint: boiling ? (Math.random() < .55 ? 'coral' : 'gold') : 'gold',
+          });
+        }
+      }
+    }
+
+    /* ---- memory pressure bubbles: slow, larger, from cave/reff seams; below heat priority. ---- */
+    const pressureTarget = pressureStage === 'critical' ? 8 : pressureStage === 'tight' ? 4 : 0;
+    if (pressureTarget > 0) {
+      this.pressureBubbleClock += safeDt;
+      const pressureInterval = pressureStage === 'critical' ? .82 : 1.65;
+      if (this.pressureBubbleClock >= pressureInterval) {
+        this.pressureBubbleClock = 0;
+        if (this.bubbleCount('pressure') < pressureTarget) {
+          const seam = PRESSURE_SEAMS[Math.floor(Math.random() * PRESSURE_SEAMS.length)]!;
+          this.spawnBubble({
+            x: seam[0] + (Math.random() - .5) * 5, y: seam[1] + (Math.random() - .5) * 3,
+            vx: (Math.random() - .5) * 2, vy: 9 + Math.random() * 7, wobble: Math.random() * TAU,
+            size: pressureStage === 'critical' && Math.random() < .55 ? 3 : 2,
+            life: 6 + Math.random() * 3, source: 'pressure', tint: 'pale',
+          });
+        }
+      }
+    }
+
+    /* ---- CPU flow bubbles: tiny horizontal drifters near the current lanes. ---- */
+    if (flowStage === 'busy' || flowStage === 'surge') {
+      this.currentBubbleClock += safeDt;
+      const currentInterval = flowStage === 'surge' ? .20 : .42;
+      const currentTarget = flowStage === 'surge' ? 6 : 3;
+      if (this.currentBubbleClock >= currentInterval) {
+        this.currentBubbleClock = 0;
+        if (this.bubbleCount('current') < currentTarget) {
+          const lane = Math.floor(Math.random() * 12);
+          const y = 66 + ((lane * 29 + 7) % 124);
+          this.spawnBubble({
+            x: 10 + Math.random() * 230, y,
+            vx: flowStage === 'surge' ? 18 + Math.random() * 14 : 12 + Math.random() * 12,
+            vy: 0, wobble: Math.random() * TAU, size: 1, life: 1.2, source: 'current', tint: 'pale',
+          });
+        }
       }
     }
   }
@@ -1359,7 +1624,7 @@ export class Pond {
       const pt = LEAP.at(LEAP.apexS * u * u);
       fish.x = pt.x; fish.y = pt.y; face(pt.angle);
       fish.speed = (LEAP.apexS * 2 * u) / LEAP_TIME; fish.intensity = 1; fish.beat = (fish.beat + dt * 9) % 1;
-      if (Math.random() < dt * 26) this.addBubble(fish.x, fish.y + 5, 1);
+      if (Math.random() < dt * 26) this.addBubble(fish.x, fish.y + 5, 1, 'user');
       if (u >= 1) this.evolve(fish);
       return;
     }
@@ -1462,13 +1727,14 @@ export class Pond {
     for (const fish of ordered) this.paintOne(ctx, fish);
     const dragon = this.fish.find(f => f.dragon);
     if (dragon) paintDragon(ctx, this.dragonPose(dragon), 'front');
+    const warmAura = this.habitat?.heat.stage === 'hot' || this.habitat?.heat.stage === 'boiling';
     for (const s of this.sparks) {
       const k = 1 - s.age / s.life;
       const x = Math.round(s.x), y = Math.round(s.y);
-      ctx.fillStyle = `rgba(255,226,138,${Math.min(1, k * 1.4)})`;
+      ctx.fillStyle = warmAura ? `rgba(255,180,96,${Math.min(1, k * 1.4)})` : `rgba(255,226,138,${Math.min(1, k * 1.4)})`;
       ctx.fillRect(x, y, k > .55 ? 2 : 1, k > .55 ? 2 : 1);
       if (k > .6) {
-        ctx.fillStyle = `rgba(255,246,205,${(k - .6) * 1.4})`;
+        ctx.fillStyle = warmAura ? `rgba(255,214,150,${(k - .6) * 1.4})` : `rgba(255,246,205,${(k - .6) * 1.4})`;
         ctx.fillRect(x - 1, y + (k > .8 ? 0 : 1), 1, 1);
         ctx.fillRect(x + 2, y + (k > .8 ? 1 : 0), 1, 1);
       }
@@ -1485,10 +1751,24 @@ export class Pond {
     }
     for (const b of this.bubbles) {
       const fade = Math.min(1, (b.life - b.age) * 2.2);
-      drawBubble(ctx, b.x, b.y, b.size, .75 * fade);
+      const alpha = b.source === 'heat' ? .82 * fade : b.source === 'pressure' ? .62 * fade : b.source === 'current' ? .68 * fade : .75 * fade;
+      drawBubble(ctx, b.x, b.y, b.size, alpha, b.tint ?? 'pale');
     }
   }
 }
 
 /** Exposed for tests and layout checks. */
 export const POND_LOGICAL_WIDTH = LOGICAL_W;
+
+/** Compatibility adapter for callers/tests that still pass the legacy calm/busy/surge tempo. */
+function legacyHabitat(tempo: 'calm' | 'busy' | 'surge'): HabitatState {
+  const level = tempo === 'surge' ? 1 : tempo === 'busy' ? .6 : .2;
+  return {
+    flow: { stage: tempo, level },
+    pressure: { stage: 'normal', level: 0 },
+    heat: { stage: 'normal', level: 0, source: 'none' },
+    tide: { stage: 'normal', level: 0 },
+    storage: { stage: 'healthy', level: 0 },
+    observedAt: {},
+  };
+}

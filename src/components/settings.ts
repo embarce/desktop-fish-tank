@@ -1,4 +1,4 @@
-import { clampResidentSelection, MAX_MIXED_SPECIES, residentRoster, SPECIES_GROUPS, type ClipboardEntry, type ClipboardState, type ConchFailure, type ConchStatus, type KoiState, type MemoryRelief, type MetricPoint, type ResidentSelection, type ResidentSpecies, type Settings } from '../app/domain/model';
+import { clampResidentSelection, MAX_MIXED_SPECIES, residentRoster, SPECIES_GROUPS, type ClipboardEntry, type ClipboardState, type ConchFailure, type ConchStatus, type KoiState, type MemoryRelief, type MetricPoint, type ResidentSelection, type ResidentSpecies, type Settings, type Snapshot } from '../app/domain/model';
 import * as bridge from '../app/domain/bridge';
 import { describeResidentSelection, SPECIES_LABELS, creatureDesign, creaturePix } from '../app/theme/art';
 import { emblemSvg } from '../app/theme/logo';
@@ -6,6 +6,7 @@ import { el, ICON } from '../app/lib/dom';
 import { clipTime, describeRelief, formatBytes, percentText, sparklinePath } from '../app/domain/status';
 import { KOI_STAGE_LABELS, koiCountdownText, koiQualified, koiStage, type KoiStage } from '../app/domain/ascension';
 import { formatDuration, localDay, type CompanionState } from '../app/domain/companion';
+import { knownReadings, THERMAL_LABELS } from '../app/domain/habitat';
 
 const copy = {
   sound: ['细小的水声', '喂食时的一粒气泡，和一点轻轻的水流。', '仅在开启后播放，默认静音。'],
@@ -83,6 +84,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   interfaceCard.append(
     switchFor('收起右侧照料竖栏', 'railCollapsed', '鱼缸右侧的喂食与设置按钮先收起来。'),
     switchFor('隐藏右上角工具栏', 'topBarHidden', '右上角按钮和拖拽点先收起；点右上角眼睛或移到附近即可显示。'),
+    switchFor('随系统状态变化', 'hardwareMapping', '关闭后鱼缸恢复平静；真实读数仍然保留在下方系统状态里。'),
   );
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['界面']), el('span', { class: 'kicker-count' }, ['INTERFACE'])]), interfaceCard]));
   // ---- Companion: how long the tank has been open, and on how many days ----
@@ -397,6 +399,9 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const cpuRow = metricRow('处理器', '最近一次采样 · 占全部核心', 'cpu');
   const memRow = metricRow('内存', '已使用占比', 'memory');
   const diskRow = metricRow('磁盘可用', '可用容量占比，不是已用率', 'disk');
+  const tempRow = metricRow('设备温度', 'CPU/SoC 封装或核心 · 实测；未读到时不触发暖水与沸腾', 'temperature');
+  const thermalRow = metricRow('系统热状态', '操作系统公开的热压力等级；没有公开接口时保持未知', 'thermal');
+  const batteryRow = metricRow('电量', '电池余量与是否接电；台式机或未知时不触发低潮', 'battery');
   const svg = (tag: string, attrs: Record<string, string>) => { const node = document.createElementNS(SVG_NS, tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); return node; };
   const chart = svg('svg', { class: 'sparkline', viewBox: '0 0 300 56', preserveAspectRatio: 'none', role: 'img', 'aria-label': '系统状态历史曲线：等待采样' });
   const diskPath = svg('path', { class: 'spark-disk', d: '' });
@@ -408,17 +413,18 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     el('span', {}, [el('i', { class: 'key-memory' }), '内存']),
     el('span', {}, [el('i', { class: 'key-disk' }), '磁盘可用']),
   ]);
-  const metricsCard = el('div', { class: 'set-card metric-card' }, [cpuRow.node, memRow.node, diskRow.node, chart, legend]);
+  const metricsCard = el('div', { class: 'set-card metric-card' }, [cpuRow.node, memRow.node, diskRow.node, tempRow.node, thermalRow.node, batteryRow.node, chart, legend]);
   const tidyButton = el('button', { type: 'button', class: 'set-btn' }, ['整理内存']);
   const clearMetricsButton = el('button', { type: 'button', class: 'set-btn ghost' }, ['清除采样历史']);
   const reliefLine = el('p', { class: 'result-line', role: 'status' });
   const metricsLine = el('p', { class: 'result-line', role: 'status' });
+  const snapshotLine = el('p', { class: 'result-line snapshot-line', role: 'status' });
   content.append(el('section', { class: 'set-section system-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['系统状态']), el('span', { class: 'kicker-count' }, ['SYSTEM'])]),
     metricsCard,
     el('div', { class: 'set-actions' }, [tidyButton, clearMetricsButton]),
-    reliefLine, metricsLine,
-    el('p', { class: 'micro' }, ['每 5 秒采样一次并存入本机 SQLite（保留 24 小时）。读数未知时显示“—”，不会当成 0。整理内存不弹权限框：只释放本应用缓存并尝试系统 purge，结果按实测变化如实说明。']),
+    reliefLine, metricsLine, snapshotLine,
+    el('p', { class: 'micro' }, ['处理器（水流）与内存（水压/水色）每 5 秒采样并存入本机 SQLite（保留 24 小时）；温度/热状态每 10 秒、电量与接电每 30 秒。温度不写入历史曲线，电池、温度或磁盘未知时显示“未知”，不会当成 0 或正常。高温、低潮、低磁盘会改变鱼缸表现；电量、内存、温度不会改变龙鲤成长、居民种类、鱼食或栖位容量。整理内存不弹权限框：只释放本应用缓存并尝试系统 purge，结果按实测变化如实说明。']),
   ]));
 
   // ---- Clipboard history ----
@@ -447,7 +453,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     el('div', { class: 'set-card storage-card' }, [storageLine, el('p', { class: 'micro storage-note' }, ['设置仍在 aquarium.json；系统采样、剪切板历史与文件中转记录保存在本机 SQLite。潮汐匣重启后会恢复引用与已存入的副本；若系统清理了应用缓存，副本会退回“仅引用”，原件始终不动。'])]),
   ]));
 
-  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.0']), '/ 像素礁石'])]));
+  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.1']), '/ 像素礁石'])]));
   root.append(titlebar, content);
   // Reserve native titlebar drag space. Text selection remains available in the city field.
   titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.layers')) void bridge.windowAction('drag'); });
@@ -456,11 +462,25 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   // A koi ascending in the tank unlocks the guardian dragon here too.
   void bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; syncResidentPicker(); }).catch(() => {}); });
   let history: MetricPoint[] = [];
+  let latestSnapshot: Snapshot | null = null;
+  const renderSnapshot = (s: Snapshot): void => {
+    latestSnapshot = s;
+    const preview = s.platform.capabilities.includes('preview');
+    const temp = knownReadings.temp(s);
+    const thermal = knownReadings.thermal(s);
+    const battery = knownReadings.battery(s);
+    const charging = knownReadings.charging(s);
+    tempRow.value.textContent = temp === null ? '未读到' : `${Math.round(temp)}°C${preview ? ' · 预览' : ' · 实测'}`;
+    thermalRow.value.textContent = thermal === null ? '未知' : THERMAL_LABELS[thermal];
+    batteryRow.value.textContent = battery === null ? '未知' : `${percentText(battery)}${charging === true ? ' · 接电' : charging === false ? ' · 未接电' : ' · 接电未知'}${preview ? ' · 预览' : ''}`;
+    const parts = [preview ? '浏览器预览值：不读取真实硬件。' : '', charging === null && battery === null ? '未读到电池：不触发低潮或回潮。' : '', temp === null && thermal === null ? '未读到温度或系统热状态：不触发暖水与沸腾。' : ''].filter(Boolean);
+    snapshotLine.textContent = parts.join(' ');
+  };
   const renderMetrics = () => {
     const latest = history[history.length - 1];
     cpuRow.value.textContent = percentText(latest?.cpuPercent);
     memRow.value.textContent = percentText(latest?.memoryPercent);
-    diskRow.value.textContent = percentText(latest?.diskFreePercent);
+    diskRow.value.textContent = percentText((latestSnapshot ? knownReadings.disk(latestSnapshot) : null) ?? latest?.diskFreePercent);
     cpuPath.setAttribute('d', sparklinePath(history.map(point => point.cpuPercent)));
     memPath.setAttribute('d', sparklinePath(history.map(point => point.memoryPercent)));
     diskPath.setAttribute('d', sparklinePath(history.map(point => point.diskFreePercent)));
@@ -558,10 +578,13 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   void refreshClipboard();
   void refreshMetrics();
   void refreshStorage();
+  void bridge.getSnapshot().then(renderSnapshot).catch(() => {});
   const liveTimer = window.setInterval(() => { void refreshMetrics(); void refreshStorage(); void refreshClipboard(); }, 5000);
   let stopClipboard: (() => void | Promise<void>) | undefined;
+  let stopSnapshot: (() => void | Promise<void>) | undefined;
   void bridge.onClipboardHistory(() => { void refreshClipboard(); }).then(stop => { stopClipboard = stop; }).catch(() => {});
-  window.addEventListener('beforeunload', () => { window.clearInterval(liveTimer); void stopClipboard?.(); }, { once: true });
+  void bridge.onSnapshot(renderSnapshot).then(stop => { stopSnapshot = stop; }).catch(() => {});
+  window.addEventListener('beforeunload', () => { window.clearInterval(liveTimer); void stopClipboard?.(); void stopSnapshot?.(); }, { once: true });
 }
 
 const css = `
@@ -699,7 +722,7 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .metric-card { padding: 6px 16px 14px; }
 .metric-row { min-height: 50px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .metric-row + .metric-row { border-top: 1px solid #245561; }
-.metric-value { flex-shrink: 0; min-width: 70px; text-align: right; font: 400 14px/1 var(--font-pixel); color: var(--gold-200); font-variant-numeric: tabular-nums; }
+.metric-value { flex-shrink: 0; min-width: 88px; text-align: right; font: 500 12px/1.25 var(--font-ui); color: var(--gold-200); font-variant-numeric: tabular-nums; }
 .sparkline { display: block; width: 100%; height: 56px; margin: 6px 0 8px; background: var(--sea-950); border: 2px solid #1c4c56; border-radius: 0; box-shadow: inset 0 0 0 2px #04151a; }
 .spark-cpu { fill: none; stroke: var(--mint-300); stroke-width: 1.8; vector-effect: non-scaling-stroke; shape-rendering: crispEdges; stroke-linejoin: miter; stroke-linecap: square; }
 .spark-memory { fill: none; stroke: var(--gold-300); stroke-width: 1.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; shape-rendering: crispEdges; }

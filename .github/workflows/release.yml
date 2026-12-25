@@ -5,13 +5,59 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and draft (for example v0.2.1)'
+        required: true
+        default: 'v0.2.1'
+        type: string
+      draft:
+        description: 'Create the GitHub Release as a draft'
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      draft: ${{ steps.meta.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Normalize tag and verify package versions
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          INPUT_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || github.event_name != 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          case "$tag" in
+            v*) ;;
+            *) tag="v$tag" ;;
+          esac
+          version="${tag#v}"
+          pkg_version="$(node -p "require('./package.json').version")"
+          tauri_version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          if [ -z "$version" ] || [ "$version" != "$pkg_version" ] || [ "$version" != "$tauri_version" ] || [ "$version" != "$cargo_version" ]; then
+            echo "::error::Release tag $tag does not match package.json ($pkg_version), tauri.conf.json ($tauri_version), Cargo.toml ($cargo_version)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "draft=$INPUT_DRAFT" >> "$GITHUB_OUTPUT"
+          echo "Release $tag (draft=$INPUT_DRAFT)"
+
   build-macos:
     name: macOS (arm64)
+    needs: prepare
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +94,7 @@ jobs:
 
   build-windows:
     name: Windows (x64, NSIS)
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,8 +116,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-macos, build-windows]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -84,7 +130,10 @@ jobs:
           cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: 潮汐窗 ${{ needs.prepare.outputs.tag }}
+          draft: ${{ needs.prepare.outputs.draft == 'true' }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |

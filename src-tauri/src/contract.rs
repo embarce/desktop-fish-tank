@@ -13,10 +13,20 @@ pub struct Snapshot {
     pub disk_free_percent: Option<f32>,
     pub battery_percent: Option<f32>,
     pub charging: Option<bool>,
+    /// Highest trusted CPU/SoC package or core temperature in °C; never ambient or battery.
+    pub device_temp_c: Option<f32>,
+    /// Public OS thermal-pressure level; `None` when the platform has no public interface.
+    pub thermal_state: Option<ThermalState>,
+    /// Optional P1 fan speed relative to the device's trusted maximum.
+    pub fan_rpm_percent: Option<f32>,
     pub focus_minutes: u32,
     pub platform: Platform,
     pub errors: Vec<String>,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThermalState { Nominal, Fair, Serious, Critical }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -30,11 +40,11 @@ impl Platform {
         Self {
             os: std::env::consts::OS,
             capabilities: if cfg!(target_os = "macos") {
-                vec!["idle-sampling", "foreground-monitor", "native-perch", "tray"]
+                vec!["idle-sampling", "foreground-monitor", "native-perch", "tray", "thermal-state", "battery"]
             } else if cfg!(target_os = "windows") {
-                vec!["idle-sampling", "native-perch", "tray"]
+                vec!["idle-sampling", "native-perch", "tray", "battery"]
             } else {
-                vec!["tray"]
+                vec!["tray", "battery", "temperature"]
             },
         }
     }

@@ -7,13 +7,15 @@ import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMe
 import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
+import type { ThermalState } from './model';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
 export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, memoryPercent: 46,
-  diskFreePercent: 38, batteryPercent: 76, charging: false, sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: [] } };
+  diskFreePercent: 38, batteryPercent: 76, charging: false, deviceTempC: null, thermalState: null, fanRpmPercent: null,
+  sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
-  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, tankScale: 0.5, railCollapsed: false,
+  forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
   topBarHidden: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
@@ -27,7 +29,7 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, tankResidents: residents };
+  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, tankResidents: residents };
 }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
@@ -52,11 +54,39 @@ export function reportUiIssue(stage: 'boot' | 'sample' | 'settings' | 'resource'
   else console.error(message);
 }
 
+/** Browser preview only: `?cpu=&memory=&temp=&thermal=&battery=&charging=&disk=` simulate labelled readings. */
+function previewNumber(params: URLSearchParams, key: string): number | null | undefined {
+  if (!params.has(key)) return undefined;
+  const raw = params.get(key)?.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
 function previewTide(): Snapshot {
   const minute = new Date().getHours() * 60 + new Date().getMinutes();
   const cycle = Math.sin(minute * .021) * .5 + .5;
-  return { ...MOCK_SNAPSHOT, revision: Date.now(), cpuPercent: Math.round(13 + cycle * 21), memoryPercent: Math.round(39 + cycle * 11), diskFreePercent: 38,
-    batteryPercent: Math.max(24, 83 - Math.round(minute * .024)), sampledAt: new Date().toISOString() };
+  const params = new URLSearchParams(location.search);
+  const cpu = previewNumber(params, 'cpu');
+  const memory = previewNumber(params, 'memory');
+  const disk = previewNumber(params, 'disk');
+  const battery = previewNumber(params, 'battery');
+  const temp = previewNumber(params, 'temp');
+  const fan = previewNumber(params, 'fan');
+  const thermalRaw = params.get('thermal');
+  const thermal = thermalRaw === 'nominal' || thermalRaw === 'fair' || thermalRaw === 'serious' || thermalRaw === 'critical'
+    ? thermalRaw as ThermalState : null;
+  const chargingRaw = params.get('charging');
+  const charging = chargingRaw === null ? undefined : chargingRaw === '1' || chargingRaw === 'true' ? true : chargingRaw === '0' || chargingRaw === 'false' ? false : undefined;
+  const errors = params.has('tempFail') ? ['temperature'] : [];
+  return { ...MOCK_SNAPSHOT, revision: Date.now(), cpuPercent: cpu === undefined ? Math.round(13 + cycle * 21) : cpu,
+    memoryPercent: memory === undefined ? Math.round(39 + cycle * 11) : memory,
+    diskFreePercent: disk === undefined ? 38 : disk,
+    batteryPercent: battery === undefined ? Math.max(24, 83 - Math.round(minute * .024)) : battery,
+    charging: charging === undefined ? false : charging,
+    deviceTempC: temp === undefined ? null : temp,
+    thermalState: thermal,
+    fanRpmPercent: fan === undefined ? null : fan,
+    errors, sampledAt: new Date().toISOString() };
 }
 export async function getSnapshot(): Promise<Snapshot> {
   return isTauri() ? invoke<Snapshot>('snapshot') : previewTide();
@@ -69,13 +99,15 @@ let mockMetricsCleared = false;
 export function mockMetricHistory(count = 48): MetricPoint[] {
   if (mockMetricsCleared) return [];
   const now = Date.now();
+  const diskParam = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('disk') : null;
+  const previewDisk = diskParam !== null && diskParam.trim() !== '' && Number.isFinite(Number(diskParam)) ? Number(diskParam) : 38;
   return Array.from({ length: count }, (_, index) => {
     const phase = (index + (now / 5000)) * .21;
     return {
       sampledAt: new Date(now - (count - 1 - index) * 5000).toISOString(),
       cpuPercent: Math.round((24 + Math.sin(phase) * 14 + Math.sin(phase * 2.7) * 6) * 10) / 10,
       memoryPercent: Math.round((44 + Math.sin(phase * .6 + 1) * 7) * 10) / 10,
-      diskFreePercent: 38,
+      diskFreePercent: previewDisk,
     };
   });
 }
@@ -227,7 +259,10 @@ export async function onSettingsChanged(callback: (settings: Partial<Settings>) 
   return () => window.removeEventListener('storage', onStorage);
 }
 export async function onSnapshot(callback: (s: Snapshot) => void): Promise<UnlistenFn> {
-  return isTauri() ? listen<Snapshot>('snapshot', event => callback(event.payload)) : async () => {};
+  if (isTauri()) return listen<Snapshot>('snapshot', event => callback(event.payload));
+  // Labelled browser preview: emit a fresh simulated snapshot every 5 s so confirmation rules can be previewed.
+  const timer = window.setInterval(() => callback(previewTide()), 5000);
+  return () => window.clearInterval(timer);
 }
 /** Notify the native window when the compact shelf is shown or dismissed. */
 export async function presentShelf(open: boolean): Promise<void> {

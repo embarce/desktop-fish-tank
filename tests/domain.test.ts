@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { blankSnapshot, fixed, nextMode, reading, tide, viewScale } from '../src/app/domain/tide';
 import { creatureFrame, PELLET_LAND_Y, Pond, SWIM } from '../src/app/domain/pond';
 import { clampResidentSelection, DEFAULT_FISH_ROSTER, DEFAULT_RESIDENT_SELECTION, DEFAULT_RESIDENT_ROSTER, MAX_MIXED_SPECIES, residentRoster, residentSelectionFromTheme, RESIDENT_SPECIES, SPECIES_GROUPS, type ResidentSelection } from '../src/app/domain/model';
-import { creatureDesign, creaturePix } from '../src/app/theme/art';
+import { clamPixForOpen, creatureDesign, creaturePix } from '../src/app/theme/art';
 import { clearDockPosition, layerControl } from '../src/app/domain/ponder';
 import { PILLARS, SPOTS, SPOT_BY_ID } from '../src/app/domain/scenery';
 import { BLESSINGS, koiCountdownText, koiQualified, koiStage, koiYoungText, pickBlessing } from '../src/app/domain/ascension';
 import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion } from '../src/app/domain/companion';
+import { creatureClimate, createHabitatState, evolveHabitat, HardwareQuoteDirector, habitatStatus, pickHardwareQuote, type HabitatState, type HabitatTransition } from '../src/app/domain/habitat';
+import type { Snapshot } from '../src/app/domain/model';
 
 function sample(changes: Partial<ReturnType<typeof blankSnapshot>> = {}) { return { ...blankSnapshot(), cpuPercent: 20, memoryPercent: 40, ...changes }; }
 describe('tide mapping', () => {
@@ -701,5 +703,354 @@ describe('companion counters', () => {
     expect(formatDuration(3600 + 15 * 60)).toBe('1 小时 15 分');
     expect(formatDuration(3 * 86400 + 5 * 3600)).toBe('3 天 5 小时');
     expect(formatClock(3725)).toBe('1:02:05');
+  });
+});
+
+describe('habitat mapping: five dimensions, hysteresis and unknown readings', () => {
+  const base = (): Snapshot => ({ ...blankSnapshot(), cpuPercent: 20, memoryPercent: 40, diskFreePercent: 50, batteryPercent: 80, charging: false, sampledAt: '1970-01-01T00:00:00.000Z' });
+  function run(samples: Array<{ at: number; snap: Partial<Snapshot> }>, start = createHabitatState(0)): HabitatTransition {
+    let state = start;
+    let last: HabitatTransition = { state, changes: [] };
+    for (const sample of samples) {
+      last = evolveHabitat({ snapshot: { ...base(), ...sample.snap }, previous: state, now: sample.at, reducedMotion: false });
+      state = last.state;
+    }
+    return last;
+  }
+  it('confirms flow over two samples, keeps busy inside the exit band, and leaves only after three calm confirmations', () => {
+    let state = createHabitatState(0);
+    let tr = evolveHabitat({ snapshot: { ...base(), cpuPercent: 70 }, previous: state, now: 0, reducedMotion: false });
+    expect(tr.state.flow.stage).toBe('unknown');
+    tr = evolveHabitat({ snapshot: { ...base(), cpuPercent: 70 }, previous: tr.state, now: 5_000, reducedMotion: false });
+    expect(tr.state.flow.stage).toBe('busy');
+    state = tr.state;
+    // 62% is under the busy entry (65) but inside the exit band (>60): stays busy.
+    for (let i = 1; i <= 3; i++) state = evolveHabitat({ snapshot: { ...base(), cpuPercent: 62 }, previous: state, now: 5_000 + i * 5_000, reducedMotion: false }).state;
+    expect(state.flow.stage).toBe('busy');
+    // 55% needs three consecutive samples below 60 after the EMA settles.
+    let calmedAt = 0;
+    for (let i = 1; i <= 12; i++) {
+      const next = evolveHabitat({ snapshot: { ...base(), cpuPercent: 55 }, previous: state, now: 20_000 + i * 5_000, reducedMotion: false });
+      state = next.state;
+      if (next.changes.some(c => c.metric === 'flow' && c.to === 'calm')) { calmedAt = 20_000 + i * 5_000; break; }
+    }
+    expect(calmedAt).toBeGreaterThanOrEqual(45_000);
+    expect(state.flow.stage).toBe('calm');
+  });
+
+  it('an isolated CPU spike never becomes surge and surge exits below 80 after three confirmations', () => {
+    let tr = run([{ at: 0, snap: { cpuPercent: 95 } }]);
+    expect(tr.state.flow.stage).toBe('unknown');
+    tr = run([{ at: 5_000, snap: { cpuPercent: 20 } }], tr.state);
+    expect(tr.state.flow.stage).not.toBe('surge');
+    // Hold 92% long enough to confirm surge, then stay at 82% (above exit 80) and keep surge.
+    let state = createHabitatState(0);
+    for (let i = 0; i < 3; i++) state = evolveHabitat({ snapshot: { ...base(), cpuPercent: 92 }, previous: state, now: i * 5_000, reducedMotion: false }).state;
+    expect(state.flow.stage).toBe('surge');
+    for (let i = 1; i <= 3; i++) state = evolveHabitat({ snapshot: { ...base(), cpuPercent: 82 }, previous: state, now: 15_000 + i * 5_000, reducedMotion: false }).state;
+    expect(state.flow.stage).toBe('surge');
+    for (let i = 1; i <= 8; i++) state = evolveHabitat({ snapshot: { ...base(), cpuPercent: 70 }, previous: state, now: 30_000 + i * 5_000, reducedMotion: false }).state;
+    expect(state.flow.stage).toBe('busy');
+  });
+
+  it('maps memory to pressure and requires confirmation plus hysteresis at every boundary', () => {
+    let tr = run([{ at: 0, snap: { memoryPercent: 78 } }]);
+    tr = run([{ at: 5_000, snap: { memoryPercent: 78 } }], tr.state);
+    expect(tr.state.pressure.stage).toBe('tight');
+    for (let i = 1; i <= 3; i++) tr = run([{ at: 5_000 + i * 5_000, snap: { memoryPercent: 72 } }], tr.state);
+    expect(tr.state.pressure.stage).toBe('tight');
+    for (let i = 1; i <= 3; i++) tr = run([{ at: 20_000 + i * 5_000, snap: { memoryPercent: 68 } }], tr.state);
+    expect(tr.state.pressure.stage).toBe('normal');
+    for (let i = 0; i < 2; i++) tr = run([{ at: 40_000 + i * 5_000, snap: { memoryPercent: 92 } }], tr.state);
+    expect(tr.state.pressure.stage).toBe('critical');
+  });
+
+  it('only warms the water from real temperature or OS thermal state, never from CPU', () => {
+    // High CPU has no effect on heat.
+    let tr = run([{ at: 0, snap: { cpuPercent: 99 } }, { at: 5_000, snap: { cpuPercent: 99 } }]);
+    expect(tr.state.heat.stage).toBe('unknown');
+    // No reading stays unknown rather than "normal" or boiling.
+    tr = run([{ at: 10_000, snap: { deviceTempC: null, thermalState: null } }], tr.state);
+    expect(tr.state.heat.stage).toBe('unknown');
+    // 72°C needs two confirmations before warm.
+    let state = createHabitatState(0);
+    state = evolveHabitat({ snapshot: { ...base(), deviceTempC: 72 }, previous: state, now: 0, reducedMotion: false }).state;
+    expect(state.heat.stage).toBe('unknown');
+    state = evolveHabitat({ snapshot: { ...base(), deviceTempC: 72 }, previous: state, now: 5_000, reducedMotion: false }).state;
+    expect(state.heat).toMatchObject({ stage: 'warm', source: 'sensor' });
+    // System thermal state alone can make it hot.
+    state = createHabitatState(0);
+    state = evolveHabitat({ snapshot: { ...base(), thermalState: 'serious' }, previous: state, now: 0, reducedMotion: false }).state;
+    state = evolveHabitat({ snapshot: { ...base(), thermalState: 'serious' }, previous: state, now: 5_000, reducedMotion: false }).state;
+    expect(state.heat).toMatchObject({ stage: 'hot', source: 'thermal' });
+  });
+
+  it('takes the more severe of sensor and thermal state; a cooler thermal grade cannot cancel a 90°C reading', () => {
+    let state = createHabitatState(0);
+    for (let i = 0; i < 2; i++) state = evolveHabitat({ snapshot: { ...base(), deviceTempC: 91, thermalState: 'nominal' }, previous: state, now: i * 5_000, reducedMotion: false }).state;
+    expect(state.heat).toMatchObject({ stage: 'boiling', source: 'both' });
+    // Thermal drops to nominal (already), sensor falls to 88: still boiling inside the 87°C exit threshold.
+    for (let i = 1; i <= 3; i++) state = evolveHabitat({ snapshot: { ...base(), deviceTempC: 88, thermalState: 'nominal' }, previous: state, now: 5_000 + i * 5_000, reducedMotion: false }).state;
+    expect(state.heat.stage).toBe('boiling');
+    // Sensor falls below 87 while thermal remains serious: combined target is hot, needs four exits.
+    for (let i = 1; i <= 4; i++) state = evolveHabitat({ snapshot: { ...base(), deviceTempC: 84, thermalState: 'serious' }, previous: state, now: 25_000 + i * 5_000, reducedMotion: false }).state;
+    expect(state.heat.stage).toBe('hot');
+    // Sensor still 90 keeps boiling even when thermal state drops to nominal.
+    for (let i = 0; i < 2; i++) state = evolveHabitat({ snapshot: { ...base(), deviceTempC: 90, thermalState: 'nominal' }, previous: state, now: 50_000 + i * 5_000, reducedMotion: false }).state;
+    expect(state.heat.stage).toBe('boiling');
+  });
+
+  it('needs four exits and a 45-second cooldown before heat settles back to normal', () => {
+    let state = createHabitatState(0);
+    for (let i = 0; i < 2; i++) state = evolveHabitat({ snapshot: { ...base(), deviceTempC: 95 }, previous: state, now: i * 5_000, reducedMotion: false }).state;
+    expect(state.heat.stage).toBe('boiling');
+    let normalAt = 0;
+    for (let t = 15_000; t <= 90_000; t += 5_000) {
+      const next = evolveHabitat({ snapshot: { ...base(), deviceTempC: 60 }, previous: state, now: t, reducedMotion: false });
+      state = next.state;
+      if (next.changes.some(c => c.metric === 'heat' && c.to === 'normal')) { normalAt = t; break; }
+    }
+    expect(normalAt).toBeGreaterThanOrEqual(60_000);
+    expect(state.heat.stage).toBe('normal');
+  });
+
+  it('starts a fresh 45-second cooldown after cooling only to warm and heating back up', () => {
+    let state = createHabitatState(0);
+    let t = 0;
+    const step = (temp: number) => { const next = evolveHabitat({ snapshot: { ...base(), deviceTempC: temp }, previous: state, now: t, reducedMotion: false }); state = next.state; return next; };
+    for (let i = 0; i < 2; i++, t += 5_000) step(95);       // boiling at 5 s
+    expect(state.heat.stage).toBe('boiling');
+    for (let i = 0; i < 4; i++, t += 5_000) step(72);       // cools to warm, never settled to normal
+    expect(state.heat.stage).toBe('warm');
+    for (let i = 0; i < 2; i++, t += 5_000) step(95);       // a new hot episode
+    expect(state.heat.stage).toBe('boiling');
+    const cooledAt = t;
+    let normalAt = 0;
+    for (let i = 0; i < 24 && !normalAt; i++, t += 5_000) {
+      if (step(60).changes.some(c => c.metric === 'heat' && c.to === 'normal')) normalAt = t;
+    }
+    expect(normalAt).toBeGreaterThanOrEqual(cooledAt + 45_000);
+    expect(state.heat.stage).toBe('normal');
+  });
+
+  it('keeps battery, disk and unknown values honest: low tide needs a battery, low storage only changes the reef', () => {
+    // Desktop / no battery: unknown, never low.
+    let tr = run([{ at: 0, snap: { batteryPercent: null, charging: null } }, { at: 30_000, snap: { batteryPercent: null, charging: null } }]);
+    expect(tr.state.tide.stage).toBe('unknown');
+    // Battery 18% needs two samples to enter low; 22% (inside <=24 exit band) stays low; 25% recovers.
+    let state = createHabitatState(0);
+    for (let i = 0; i < 2; i++) state = evolveHabitat({ snapshot: { ...base(), batteryPercent: 18, charging: false }, previous: state, now: i * 30_000, reducedMotion: false }).state;
+    expect(state.tide.stage).toBe('low');
+    for (let i = 1; i <= 2; i++) state = evolveHabitat({ snapshot: { ...base(), batteryPercent: 22, charging: false }, previous: state, now: 60_000 + i * 30_000, reducedMotion: false }).state;
+    expect(state.tide.stage).toBe('low');
+    for (let i = 1; i <= 2; i++) state = evolveHabitat({ snapshot: { ...base(), batteryPercent: 25, charging: false }, previous: state, now: 120_000 + i * 30_000, reducedMotion: false }).state;
+    expect(state.tide.stage).toBe('normal');
+    // Plugging in enters charging immediately without waiting for two samples.
+    state = evolveHabitat({ snapshot: { ...base(), batteryPercent: 18, charging: false }, previous: createHabitatState(0), now: 0, reducedMotion: false }).state;
+    const plugged = evolveHabitat({ snapshot: { ...base(), batteryPercent: 18, charging: true }, previous: state, now: 30_000, reducedMotion: false });
+    expect(plugged.state.tide.stage).toBe('charging');
+    // Disk: 15% tight, 21% stays tight, 22% healthy; null disk stays unknown and never looks critical.
+    let diskState = createHabitatState(0);
+    for (let i = 0; i < 2; i++) diskState = evolveHabitat({ snapshot: { ...base(), diskFreePercent: 15 }, previous: diskState, now: i * 5_000, reducedMotion: false }).state;
+    expect(diskState.storage.stage).toBe('tight');
+    for (let i = 1; i <= 2; i++) diskState = evolveHabitat({ snapshot: { ...base(), diskFreePercent: 21 }, previous: diskState, now: 10_000 + i * 5_000, reducedMotion: false }).state;
+    expect(diskState.storage.stage).toBe('tight');
+    for (let i = 1; i <= 2; i++) diskState = evolveHabitat({ snapshot: { ...base(), diskFreePercent: 22 }, previous: diskState, now: 20_000 + i * 5_000, reducedMotion: false }).state;
+    expect(diskState.storage.stage).toBe('healthy');
+    const unknownDisk = evolveHabitat({ snapshot: { ...base(), diskFreePercent: null, errors: ['disk'] }, previous: createHabitatState(0), now: 0, reducedMotion: false });
+    expect(unknownDisk.state.storage.stage).toBe('unknown');
+  });
+
+  it('drops to unknown after a stale field and requires fresh confirmations when it returns', () => {
+    let state = createHabitatState(0);
+    for (let i = 0; i < 2; i++) state = evolveHabitat({ snapshot: { ...base(), cpuPercent: 70 }, previous: state, now: i * 5_000, reducedMotion: false }).state;
+    expect(state.flow.stage).toBe('busy');
+    // Single failed sample keeps the previous reading/stage.
+    state = evolveHabitat({ snapshot: { ...base(), cpuPercent: null, errors: ['cpu'] }, previous: state, now: 10_000, reducedMotion: false }).state;
+    expect(state.flow.stage).toBe('busy');
+    // More than 3 sampling periods without a fresh value → unknown.
+    state = evolveHabitat({ snapshot: { ...base(), cpuPercent: null, errors: ['cpu'] }, previous: state, now: 25_000, reducedMotion: false }).state;
+    expect(state.flow.stage).toBe('unknown');
+    const returned = evolveHabitat({ snapshot: { ...base(), cpuPercent: 70 }, previous: state, now: 30_000, reducedMotion: false });
+    expect(returned.state.flow.stage).toBe('unknown');
+    const confirmed = evolveHabitat({ snapshot: { ...base(), cpuPercent: 70 }, previous: returned.state, now: 35_000, reducedMotion: false });
+    expect(confirmed.state.flow.stage).toBe('busy');
+    expect(confirmed.changes.some(c => c.to === 'calm')).toBe(false);
+  });
+
+  it('describes the primary state with exact sources and never invents degrees', () => {
+    const state = createHabitatState(0);
+    const noSensor = evolveHabitat({ snapshot: { ...base(), thermalState: 'serious', deviceTempC: null }, previous: state, now: 0, reducedMotion: false });
+    const status = habitatStatus({ ...noSensor.state, heat: { stage: 'hot', level: .7, source: 'thermal' }, flow: { stage: 'surge', level: .9 } }, { ...base(), thermalState: 'serious', deviceTempC: null });
+    expect(status.label).toBe('水面微沸');
+    expect(status.lines.join('\n')).toContain('系统热状态 serious');
+    expect(status.lines.join('\n')).not.toContain('°C');
+    expect(status.lines.join('\n')).toContain('CPU 20%');
+    const unknown = habitatStatus(createHabitatState(0), { ...base(), batteryPercent: null, charging: null });
+    expect(unknown.lines.join('\n')).toContain('未读到温度，不触发沸腾');
+    expect(unknown.lines.join('\n')).toContain('电量未知');
+  });
+
+  it('keeps charging below real warnings on the state plate', () => {
+    const charging = createHabitatState(0);
+    charging.tide = { stage: 'charging', level: 0 };
+    charging.pressure = { stage: 'critical', level: .9 };
+    charging.flow = { stage: 'surge', level: 1 };
+    const pluggedIn = { ...base(), memoryPercent: 93, cpuPercent: 92, charging: true };
+    const stressed = habitatStatus(charging, pluggedIn);
+    expect(stressed.primary).toBe('pressure');
+    expect(stressed.label).toBe('水色偏浑');
+    expect(stressed.lines.join('\n')).toContain('正在回潮 · 已接电');
+    // With every other dimension calm, charging still gets its own gentle label.
+    const calm = habitatStatus({ ...charging, pressure: { stage: 'normal', level: 0 }, flow: { stage: 'calm', level: 0 } }, pluggedIn);
+    expect(calm.primary).toBe('tide');
+    expect(calm.label).toBe('正在回潮');
+  });
+
+  it('draws closed, half-open and open clam as three distinct sprites', () => {
+    const pixels = (open: number) => Array.from(clamPixForOpen(open).data);
+    expect(pixels(0.5)).not.toEqual(pixels(0));
+    expect(pixels(0.5)).not.toEqual(pixels(1));
+    expect(pixels(1)).not.toEqual(pixels(0));
+  });
+
+  it('combines flow, pressure, heat and tide multiplicatively for pace, depth and shelter weight', () => {
+    const state = createHabitatState(0);
+    state.flow = { stage: 'surge', level: 1 };
+    state.heat = { stage: 'boiling', level: 1, source: 'sensor' };
+    expect(creatureClimate(state, false).pace).toBeCloseTo(1.55 * .72, 5);
+    expect(creatureClimate(state, false).depthBias).toBe(10);
+    // Reduced motion multiplies by 0.30 and still respects the 0.30 floor.
+    expect(creatureClimate(state, true).pace).toBeCloseTo(1.55 * .72 * .30, 5);
+    // Pufferfish only take 60% of the flow push; turtles 40% and get 1.5× the heat depth.
+    expect(creatureClimate(state, false, 'puffer').pace).toBeCloseTo((1 + .55 * .6) * .72, 5);
+    expect(creatureClimate(state, false, 'turtle-green').pace).toBeCloseTo((1 + .55 * .4) * .72, 5);
+    expect(creatureClimate(state, false, 'turtle-green').depthBias).toBe(15);
+    // Memory critical + heat hot.
+    const memoryHot = createHabitatState(0);
+    memoryHot.pressure = { stage: 'critical', level: .9 };
+    memoryHot.heat = { stage: 'hot', level: .7, source: 'thermal' };
+    expect(creatureClimate(memoryHot, false).pace).toBeCloseTo(.90 * .85, 5);
+    expect(creatureClimate(memoryHot, false).depthBias).toBe(9);
+    expect(creatureClimate(memoryHot, false).shelterWeight).toBeCloseTo(3.1, 5);
+    // Battery critical + CPU surge.
+    const tideSurge = createHabitatState(0);
+    tideSurge.flow = { stage: 'surge', level: 1 };
+    tideSurge.tide = { stage: 'critical', level: 1 };
+    expect(creatureClimate(tideSurge, false).pace).toBeCloseTo(1.55 * .82, 5);
+    expect(creatureClimate(tideSurge, false).depthBias).toBe(8);
+    expect(creatureClimate(tideSurge, false).shelterWeight).toBeCloseTo(1.6, 5);
+  });
+});
+
+describe('hardware quotes H01–H24', () => {
+  const snap = (changes: Partial<Snapshot> = {}): Snapshot => ({ ...blankSnapshot(), cpuPercent: 20, memoryPercent: 40, diskFreePercent: 50, batteryPercent: 80, charging: false, ...changes });
+  const transition = (metric: 'flow' | 'pressure' | 'heat' | 'tide' | 'storage', from: string, to: string): HabitatTransition => {
+    const state = createHabitatState(0);
+    if (metric === 'flow') state.flow.stage = to as HabitatState['flow']['stage'];
+    if (metric === 'pressure') state.pressure.stage = to as HabitatState['pressure']['stage'];
+    if (metric === 'heat') state.heat = { stage: to as HabitatState['heat']['stage'], level: .8, source: 'sensor' };
+    if (metric === 'tide') state.tide.stage = to as HabitatState['tide']['stage'];
+    if (metric === 'storage') state.storage.stage = to as HabitatState['storage']['stage'];
+    return { state, changes: [{ metric, from, to, severity: 1 }] };
+  };
+
+  it('picks the highest priority transition and respects the per-dimension cooldown', () => {
+    const both: HabitatTransition = {
+      state: { ...transition('heat', 'hot', 'boiling').state, flow: { stage: 'surge', level: 1 } },
+      changes: [{ metric: 'flow', from: 'busy', to: 'surge', severity: 2 }, { metric: 'heat', from: 'hot', to: 'boiling', severity: 3 }],
+    };
+    const ctx = { now: 600_000, snapshot: snap({ deviceTempC: 94 }), state: both.state };
+    expect(pickHardwareQuote(both, ctx)?.id).toBe('H04');
+    expect(pickHardwareQuote(both, { ...ctx, lastByMetric: { heat: 590_000 } })).toMatchObject({ id: 'H10' });
+    expect(pickHardwareQuote(both, { ...ctx, lastByMetric: { heat: 590_000, flow: 590_000 } })).toBeNull();
+    expect(pickHardwareQuote(transition('heat', 'normal', 'warm'), ctx)?.id).toBe('H02');
+    expect(pickHardwareQuote(transition('tide', 'normal', 'low'), { ...ctx, snapshot: snap({ batteryPercent: 18 }) })?.id).toBe('H16');
+    expect(pickHardwareQuote(transition('storage', 'healthy', 'tight'), ctx)?.id).toBe('H20');
+  });
+
+  it('uses H05 immediately for thermal critical and H13 only after 15 seconds of pressure critical', () => {
+    const pressure = transition('pressure', 'tight', 'critical');
+    const pressureState: HabitatTransition = { state: { ...createHabitatState(0), pressure: { stage: 'critical', level: .9 } }, changes: [] };
+    void pressure;
+    const director = new HardwareQuoteDirector(0);
+    const first = director.observe(pressureState, snap(), 10_000);
+    expect(first.quote).toBeNull();
+    expect(first.precise).toContain('内存 40%');
+    const second = director.observe(pressureState, snap(), 15_000);
+    expect(second.quote?.id).toBe('H13');
+    const heatCritical = { state: { ...createHabitatState(0), heat: { stage: 'boiling' as const, level: 1, source: 'thermal' as const } }, changes: [{ metric: 'heat' as const, from: 'hot', to: 'boiling', severity: 3 }] };
+    const hotDirector = new HardwareQuoteDirector(0);
+    expect(hotDirector.observe(heatCritical, snap({ thermalState: 'critical' }), 10_000).quote?.id).toBe('H05');
+  });
+
+  it('waits 10 seconds after startup, then emits one deferred first transition', () => {
+    const director = new HardwareQuoteDirector(0);
+    const heat = transition('heat', 'normal', 'warm');
+    const first = director.observe(heat, snap({ deviceTempC: 72 }), 5_000);
+    expect(first.quote).toBeNull();
+    const second = director.observe({ state: heat.state, changes: [] }, snap({ deviceTempC: 72 }), 10_000);
+    expect(second.quote?.id).toBe('H02');
+  });
+
+  it('fires H18 on plug-in from low and H19 once when charge crosses 50%', () => {
+    const director = new HardwareQuoteDirector(0);
+    const plugged: HabitatTransition = { state: { ...createHabitatState(0), tide: { stage: 'charging', level: 0 } }, changes: [{ metric: 'tide', from: 'low', to: 'charging', severity: 0 }] };
+    expect(director.observe(plugged, snap({ batteryPercent: 15, charging: true }), 10_000).quote?.id).toBe('H18');
+    const crossing: HabitatTransition = { state: plugged.state, changes: [] };
+    expect(director.observe(crossing, snap({ batteryPercent: 55, charging: true }), 15_000).quote?.id).toBe('H19');
+    expect(director.observe(crossing, snap({ batteryPercent: 70, charging: true }), 20_000).quote).toBeNull();
+  });
+
+  it('emits H15 only when surge and heat have stayed together for 30 seconds', () => {
+    const director = new HardwareQuoteDirector(0);
+    const state: HabitatTransition = {
+      state: { ...createHabitatState(0), flow: { stage: 'surge', level: 1 }, heat: { stage: 'boiling', level: 1, source: 'sensor' } },
+      changes: [],
+    };
+    const ids: Array<string | undefined> = [];
+    for (const t of [10_000, 15_000, 20_000, 25_000, 30_000, 35_000, 40_000]) ids.push(director.observe(state, snap({ deviceTempC: 92 }), t).quote?.id);
+    expect(ids).toContain('H15');
+  });
+});
+
+describe('habitat bubbles, budget caps and evolution independence', () => {
+  const hot = (stage: HabitatState['heat']['stage'] = 'boiling'): HabitatState => ({
+    ...createHabitatState(0),
+    flow: { stage: 'surge', level: 1 }, pressure: { stage: 'critical', level: .9 },
+    heat: { stage, level: stage === 'boiling' ? 1 : .7, source: 'sensor' }, tide: { stage: 'normal', level: 0 }, storage: { stage: 'healthy', level: 0 },
+  });
+  it('keeps the global pool under the hard cap while heat, pressure, feeding and clicks overlap', () => {
+    const pond = new Pond(); pond.reset();
+    for (let i = 0; i < 60 * 4; i++) pond.step(1 / 60, 'surge', false, false, hot());
+    expect(pond.bubbles.length).toBeLessThanOrEqual(56);
+    expect(pond.bubbles.filter(b => b.source === 'heat').length).toBeLessThanOrEqual(40);
+    expect(pond.bubbles.filter(b => b.source === 'heat').length).toBeGreaterThan(8);
+    // User gestures add bubbles without evicting other user bubbles and never exceed 64.
+    for (let i = 0; i < 40; i++) { pond.tap(120 + i, 130); pond.feed(); }
+    expect(pond.bubbles.length).toBeLessThanOrEqual(64);
+    const user = pond.bubbles.filter(b => b.source === 'user');
+    expect(user.length).toBeGreaterThan(0);
+    pond.step(1 / 60, 'surge', false, false, hot());
+    expect(pond.bubbles.filter(b => b.source === 'user').length).toBeGreaterThanOrEqual(user.length - 1);
+    expect(pond.bubbles.length).toBeLessThanOrEqual(64);
+  });
+  it('caps bubbles at 24 under reduced motion while still showing a boiling water state', () => {
+    const pond = new Pond(); pond.reset();
+    pond.step(1 / 60, 'surge', false, true, hot());
+    for (let i = 0; i < 300; i++) pond.step(1 / 60, 'surge', false, true, hot());
+    expect(pond.bubbles.length).toBeLessThanOrEqual(24);
+    expect(pond.bubbles.some(b => b.source === 'heat')).toBe(true);
+  });
+  it('surfaces heat bubbles into pop rings and never lets fish stop feeding or koi timers change', () => {
+    const pond = new Pond(); pond.reset();
+    pond.setKoiState(1234, false);
+    let pops = 0;
+    for (let i = 0; i < 60 * 5; i++) { pond.step(1 / 60, 'surge', false, false, hot()); pops = Math.max(pops, pond.pops.length); }
+    expect(pops).toBeGreaterThan(0);
+    expect(pond.koiInfo()?.seconds).toBe(1234);
+    pond.feed();
+    for (let i = 0; i < 60 * 3; i++) pond.step(1 / 60, 'surge', false, false, hot());
+    expect(pond.pellets.length).toBeLessThan(1);
   });
 });
