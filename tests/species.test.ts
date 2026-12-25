@@ -4,7 +4,7 @@ import {
   ACHIEVEMENTS, SYSTEM_SPECIES, advanceOpenTime, allLatestSpecies, completeKoiAscension,
   condenseCreature, createCustomSpecies, customPackage, edgeEligibility, emptyState, evolveCreature,
   importCustomSpecies, initialCustomDraft, markFirstLaunch, migrateLegacy, publishCustomSpecies,
-  normalizeCodexState, reconcileAchievements, recordCare, requirementProgress, selectEdge, speciesById, validateCustomSpecies,
+  normalizeCodexState, readyEvolutions, reconcileAchievements, recordCare, requirementProgress, selectEdge, speciesById, validateCustomSpecies,
   setGrowthFocus, sizeCap,
   type CodexState, type CustomDraft,
 } from '../src/app/domain/species';
@@ -127,6 +127,17 @@ describe('care, growth and achievements', () => {
 });
 
 describe('evolution rules', () => {
+  it('queues all ready tank residents in stable roster order without auto-picking branches', () => {
+    let state = markFirstLaunch(emptyState(), DAY.toISOString(), 1).state;
+    state = { ...state, creatures: state.creatures.map(item => (item.speciesId === 'clown' || item.speciesId === 'tangblue') ? { ...item, openSeconds: 900, growth: 40, level: 2 } : item) };
+    const queue = readyEvolutions(state);
+    expect(queue.map(item => item.creatureName)).toEqual(['小丑鱼', '蓝吊']);
+    expect(queue.map(item => item.toName)).toEqual(['礁栖小丑鱼', '巡礁蓝吊']);
+    // Puffer's branch is not selected yet, so readiness must not invent a route for it.
+    const branched = { ...state, creatures: state.creatures.map(item => item.speciesId === 'puffer' ? { ...item, formId: 'spike', openSeconds: 2000, growth: 90, level: 3, bodySize: 60, traits: { vitality: 6, spirit: 6, affinity: 0 } } : item) };
+    expect(readyEvolutions(branched).some(item => item.creatureName === '河豚')).toBe(false);
+  });
+
   it('applies size grades to tank collision and pace without changing legacy residents that have no appearance', () => {
     const pond = new Pond({ mode: 'single', species: ['clown'] }); pond.reset();
     const baseSize = pond.fish[0]!.size, baseSpeed = pond.fish[0]!.speed;

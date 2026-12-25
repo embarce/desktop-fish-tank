@@ -1,10 +1,39 @@
 /** Runtime art for local scenery schemes: a quiet water tint plus fixed-grid pixel props. */
-import { SCENERY_THEMES, type SceneryDesign, type SceneryLayer, type SceneryObject, type SceneryProp } from '../domain/scenery-design';
+import { SCENERY_THEMES, type SceneryAsset, type SceneryDesign, type SceneryLayer, type SceneryObject, type SceneryProp } from '../domain/scenery-design';
 import { LOGICAL_H, LOGICAL_W } from './art';
 
 function rect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
   ctx.fillStyle = color;
   ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+}
+
+const customAssetCache = new Map<string, HTMLCanvasElement[]>();
+const pendingAssets = new Map<string, Promise<void>>();
+
+function assetKey(designId: string, asset: SceneryAsset): string {
+  let hash = 2166136261;
+  for (const frame of asset.frames) for (let i = 0; i < frame.length; i += Math.max(1, Math.floor(frame.length / 64))) hash = Math.imul(hash ^ frame.charCodeAt(i), 16777619);
+  return `${designId}:${asset.id}:${hash >>> 0}`;
+}
+
+function loadAssetFrame(src: string): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image(); image.onload = () => { const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height; canvas.getContext('2d')!.drawImage(image, 0, 0); resolve(canvas); }; image.onerror = () => reject(new Error('造景素材帧无法解码')); image.src = src;
+  });
+}
+
+/** Decode custom scenery frames once per design/asset hash before the next paint pass. */
+export async function registerSceneryAssets(design: SceneryDesign): Promise<void> {
+  for (const asset of design.customAssets ?? []) {
+    const key = assetKey(design.id, asset);
+    if (customAssetCache.has(key)) continue;
+    let pending = pendingAssets.get(key);
+    if (!pending) {
+      pending = Promise.all(asset.frames.slice(0, 3).map(loadAssetFrame)).then(frames => { customAssetCache.set(key, frames); }).finally(() => pendingAssets.delete(key));
+      pendingAssets.set(key, pending);
+    }
+    try { await pending; } catch { /* a broken imported asset stays invisible and never stops the reef */ }
+  }
 }
 
 /** Tint opaque water/reef pixels without covering transparent desktop areas. */
@@ -53,7 +82,16 @@ function paintProp(ctx: CanvasRenderingContext2D, item: SceneryProp, time: numbe
 
 export function paintSceneryProps(ctx: CanvasRenderingContext2D, design: SceneryDesign, time: number, layer: SceneryLayer): void {
   const palette = SCENERY_THEMES[design.theme];
-  for (const item of design.props) if (item.layer === layer) paintProp(ctx, item, time, palette.accent);
+  for (const item of design.props) {
+    if (item.layer !== layer) continue;
+    if (item.kind === 'custom') {
+      const asset = design.customAssets?.find(entry => entry.id === item.assetId); if (!asset) continue;
+      const frames = customAssetCache.get(assetKey(design.id, asset)); if (!frames?.length) continue;
+      const frame = frames[Math.abs(Math.floor(time * 2.4 + item.x * .03)) % frames.length]!;
+      const w = frame.width * item.scale, h = frame.height * item.scale;
+      ctx.save(); ctx.translate(Math.round(item.x), Math.round(item.y)); ctx.scale(item.flip ? -1 : 1, 1); ctx.imageSmoothingEnabled = false; ctx.drawImage(frame, -Math.round(w / 2), -Math.round(h / 2), w, h); ctx.restore();
+    } else paintProp(ctx, item, time, palette.accent);
+  }
 }
 
 function paintShipwreck(ctx: CanvasRenderingContext2D, item: SceneryObject, time: number): void {

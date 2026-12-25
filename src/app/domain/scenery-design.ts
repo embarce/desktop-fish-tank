@@ -1,7 +1,8 @@
 /** Local scenery schemes. Core reef interactions stay fixed; schemes style the water and add decor props. */
 
 export type SceneryTheme = 'reef' | 'kelp' | 'dusk' | 'jade';
-export type SceneryPropKind = 'shell' | 'starfish' | 'pebble' | 'grass' | 'coral-chip' | 'lantern';
+export type SceneryBuiltinPropKind = 'shell' | 'starfish' | 'pebble' | 'grass' | 'coral-chip' | 'lantern';
+export type SceneryPropKind = SceneryBuiltinPropKind | 'custom';
 export type SceneryLayer = 'back' | 'front';
 export type SceneryObjectKind = 'conch' | 'pillar-west' | 'pillar-east' | 'shipwreck';
 
@@ -11,8 +12,19 @@ export interface SceneryProp {
   x: number;
   y: number;
   layer: SceneryLayer;
-  scale: 1 | 2;
+  scale: 1 | 2 | 3;
   flip: boolean;
+  /** Required for `kind === 'custom'`; references a local asset stored in the same design. */
+  assetId?: string;
+}
+
+export interface SceneryAsset {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  /** Three aligned local PNG frames, matching the species sprite contract. */
+  frames: string[];
 }
 
 /** Movable functional or large scenery. Ecological island spots remain fixed in `scenery.ts`. */
@@ -36,6 +48,7 @@ export interface SceneryDesign {
   theme: SceneryTheme;
   props: SceneryProp[];
   objects: SceneryObject[];
+  customAssets: SceneryAsset[];
   createdAt: string;
   updatedAt: string;
 }
@@ -57,7 +70,7 @@ export const SCENERY_THEME_LABELS: Record<SceneryTheme, string> = {
   jade: '青玉浅滩',
 };
 
-export const SCENERY_PROP_LABELS: Record<SceneryPropKind, string> = {
+export const SCENERY_PROP_LABELS: Record<SceneryBuiltinPropKind, string> = {
   shell: '贝壳', starfish: '海星', pebble: '卵石', grass: '短草', 'coral-chip': '珊瑚枝', lantern: '潮灯',
 };
 
@@ -75,7 +88,7 @@ export const SCENERY_THEMES: Record<SceneryTheme, { water: string; overlay: stri
 };
 
 function nowIso(now: Date): string { return now.toISOString(); }
-function prop(id: string, kind: SceneryPropKind, x: number, y: number, layer: SceneryLayer = 'back', scale: 1 | 2 = 1, flip = false): SceneryProp {
+function prop(id: string, kind: SceneryBuiltinPropKind, x: number, y: number, layer: SceneryLayer = 'back', scale: 1 | 2 | 3 = 1, flip = false): SceneryProp {
   return { id, kind, x, y, layer, scale, flip };
 }
 
@@ -96,24 +109,24 @@ export function defaultSceneryWorkspace(now = new Date()): SceneryWorkspace {
   const stamp = nowIso(now);
   const designs: SceneryDesign[] = [
     {
-      id: 'scenery-classic', version: 1, name: '默认礁景', description: '保留原来的礁石岛构图，不加多余装饰。', theme: 'reef', props: [], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
+      id: 'scenery-classic', version: 1, name: '默认礁景', description: '保留原来的礁石岛构图，不加多余装饰。', theme: 'reef', props: [], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-kelp', version: 1, name: '海藻庭院', description: '短草、卵石和贝壳沿礁床两侧展开，适合群游鱼。', theme: 'kelp',
-      props: [prop('kelp-1', 'grass', 44, 216, 'front'), prop('kelp-2', 'grass', 90, 232, 'back'), prop('kelp-3', 'pebble', 122, 246), prop('kelp-4', 'shell', 212, 246), prop('kelp-5', 'starfish', 278, 235, 'front'), prop('kelp-6', 'lantern', 270, 132, 'front')], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
+      props: [prop('kelp-1', 'grass', 44, 216, 'front'), prop('kelp-2', 'grass', 90, 232, 'back'), prop('kelp-3', 'pebble', 122, 246), prop('kelp-4', 'shell', 212, 246), prop('kelp-5', 'starfish', 278, 235, 'front'), prop('kelp-6', 'lantern', 270, 132, 'front')], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-dusk', version: 1, name: '暮色珊瑚', description: '紫调水体配以珊瑚枝和一盏暖灯。', theme: 'dusk',
-      props: [prop('dusk-1', 'coral-chip', 32, 226), prop('dusk-2', 'coral-chip', 286, 216, 'back', 2, true), prop('dusk-3', 'lantern', 222, 128, 'front'), prop('dusk-4', 'starfish', 118, 244, 'front'), prop('dusk-5', 'pebble', 74, 246)], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
+      props: [prop('dusk-1', 'coral-chip', 32, 226), prop('dusk-2', 'coral-chip', 286, 216, 'back', 2, true), prop('dusk-3', 'lantern', 222, 128, 'front'), prop('dusk-4', 'starfish', 118, 244, 'front'), prop('dusk-5', 'pebble', 74, 246)], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-jade', version: 1, name: '青玉浅滩', description: '更清亮的浅水色，海星和贝壳分成前后两层。', theme: 'jade',
-      props: [prop('jade-1', 'shell', 38, 238, 'front'), prop('jade-2', 'starfish', 76, 247), prop('jade-3', 'grass', 116, 224), prop('jade-4', 'pebble', 226, 247), prop('jade-5', 'coral-chip', 282, 222, 'back', 1, true)], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
+      props: [prop('jade-1', 'shell', 38, 238, 'front'), prop('jade-2', 'starfish', 76, 247), prop('jade-3', 'grass', 116, 224), prop('jade-4', 'pebble', 226, 247), prop('jade-5', 'coral-chip', 282, 222, 'back', 1, true)], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-wreck', version: 1, name: '沉船秘境', description: '礁床后方停着一艘长满海藻的小沉船，海螺和双柱仍可自由调整。', theme: 'kelp',
       props: [prop('wreck-1', 'grass', 58, 224, 'front'), prop('wreck-2', 'shell', 92, 247, 'front'), prop('wreck-3', 'lantern', 188, 150, 'front'), prop('wreck-4', 'coral-chip', 288, 226, 'back', 1, true)],
-      objects: defaultSceneryObjects().map(item => item.kind === 'shipwreck' ? { ...item, enabled: true, x: 236, y: 205 } : item), createdAt: stamp, updatedAt: stamp,
+      objects: defaultSceneryObjects().map(item => item.kind === 'shipwreck' ? { ...item, enabled: true, x: 236, y: 205 } : item), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
   ];
   return { formatVersion: 1, revision: 1, activeId: 'scenery-classic', designs };
@@ -124,7 +137,7 @@ export function clampSceneryProp(source: SceneryProp): SceneryProp {
     ...source,
     x: Math.round(Math.max(SCENERY_BOUNDS.xMin, Math.min(SCENERY_BOUNDS.xMax, source.x))),
     y: Math.round(Math.max(SCENERY_BOUNDS.yMin, Math.min(SCENERY_BOUNDS.yMax, source.y))),
-    scale: source.scale === 2 ? 2 : 1,
+    scale: source.scale === 3 ? 3 : source.scale === 2 ? 2 : 1,
     flip: Boolean(source.flip),
     layer: source.layer === 'front' ? 'front' : 'back',
   };
@@ -170,8 +183,8 @@ export function createSceneryDesign(workspace: SceneryWorkspace, preset: Scenery
   while (workspace.designs.some(item => item.id === id)) id = `scenery-${Date.now().toString(36)}-${index++}`;
   const cleanName = name.trim().slice(0, 24) || '未命名造景';
   const design: SceneryDesign = preset
-    ? { ...JSON.parse(JSON.stringify(preset)) as SceneryDesign, id, version: 1, name: cleanName, createdAt: stamp, updatedAt: stamp, props: (preset.props ?? []).map((item, i) => clampSceneryProp({ ...item, id: `${id}-prop-${i + 1}` })), objects: (preset.objects ?? defaultSceneryObjects()).map(item => clampSceneryObject({ ...item, id: `${id}-${item.kind}` })) }
-    : { id, version: 1, name: cleanName, description: '从固定礁石构图开始，用自己的装饰完成方案。', theme: 'reef', props: [], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp };
+    ? { ...JSON.parse(JSON.stringify(preset)) as SceneryDesign, id, version: 1, name: cleanName, createdAt: stamp, updatedAt: stamp, props: (preset.props ?? []).map((item, i) => clampSceneryProp({ ...item, id: `${id}-prop-${i + 1}` })), objects: (preset.objects ?? defaultSceneryObjects()).map(item => clampSceneryObject({ ...item, id: `${id}-${item.kind}` })), customAssets: (preset.customAssets ?? []).map(item => ({ ...item, id: `${id}-${item.id}` })) }
+    : { id, version: 1, name: cleanName, description: '从固定礁石构图开始，用自己的装饰完成方案。', theme: 'reef', props: [], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp };
   return { workspace: { ...workspace, activeId: id, designs: [...workspace.designs, design] }, design };
 }
 
@@ -188,10 +201,10 @@ export function duplicateSceneryDesign(workspace: SceneryWorkspace, design: Scen
   return createSceneryDesign(workspace, design, `${design.name} · 副本`, now);
 }
 
-export function addSceneryProp(design: SceneryDesign, kind: SceneryPropKind): { design: SceneryDesign; prop?: SceneryProp } {
+export function addSceneryProp(design: SceneryDesign, kind: SceneryBuiltinPropKind): { design: SceneryDesign; prop?: SceneryProp } {
   if (design.props.length >= MAX_SCENERY_PROPS) return { design };
   const ordinal = design.props.filter(item => item.kind === kind).length;
-  const base: Record<SceneryPropKind, readonly [number, number]> = {
+  const base: Record<SceneryBuiltinPropKind, readonly [number, number]> = {
     shell: [70, 240], starfish: [100, 220], pebble: [135, 248], grass: [52, 224], 'coral-chip': [284, 224], lantern: [252, 136],
   };
   const [bx, by] = base[kind];
@@ -204,13 +217,25 @@ export function validateSceneryDesign(design: SceneryDesign): string[] {
   if (!design.name.trim()) errors.push('造景方案需要名字');
   if (!(design.theme in SCENERY_THEME_LABELS)) errors.push('未知的造景主题');
   if (design.props.length > MAX_SCENERY_PROPS) errors.push(`最多放置 ${MAX_SCENERY_PROPS} 个装饰`);
+  if ((design.customAssets?.length ?? 0) > 12) errors.push('每个方案最多保存 12 个自定义素材');
+  const assetIds = new Set<string>();
+  for (const asset of design.customAssets ?? []) {
+    if (!asset.id || assetIds.has(asset.id)) errors.push('自定义素材 ID 重复或为空');
+    assetIds.add(asset.id);
+    if (!asset.name?.trim()) errors.push('自定义素材需要名字');
+    if (!Number.isFinite(asset.width) || !Number.isFinite(asset.height) || asset.width < 8 || asset.width > 96 || asset.height < 8 || asset.height > 96) errors.push(`素材「${asset.name ?? '未命名'}」尺寸必须在 8–96 像素之间`);
+    if (!Array.isArray(asset.frames) || asset.frames.length !== 3 || asset.frames.some(frame => !frame.startsWith('data:image/png;base64,') || frame.length > 220_000)) errors.push(`素材「${asset.name ?? '未命名'}」必须包含三张受限的本机 PNG 帧`);
+  }
   const ids = new Set<string>();
   for (const item of design.props) {
     if (!item.id || ids.has(item.id)) errors.push('装饰 ID 重复');
     ids.add(item.id);
-    if (!(item.kind in SCENERY_PROP_LABELS)) errors.push('包含不支持的装饰类型');
-    if (!Number.isFinite(item.x) || !Number.isFinite(item.y) || item.x < SCENERY_BOUNDS.xMin || item.x > SCENERY_BOUNDS.xMax || item.y < SCENERY_BOUNDS.yMin || item.y > SCENERY_BOUNDS.yMax) errors.push(`「${SCENERY_PROP_LABELS[item.kind] ?? item.kind}」超出可摆放区域`);
-    if (item.scale !== 1 && item.scale !== 2) errors.push('装饰缩放只支持 1× 或 2×');
+    const builtin = item.kind !== 'custom';
+    if (builtin && !(item.kind in SCENERY_PROP_LABELS)) errors.push('包含不支持的装饰类型');
+    if (!builtin && (!item.assetId || !assetIds.has(item.assetId))) errors.push('自定义装饰引用了不存在的素材');
+    const label = item.kind === 'custom' ? design.customAssets.find(asset => asset.id === item.assetId)?.name ?? '自定义装饰' : SCENERY_PROP_LABELS[item.kind];
+    if (!Number.isFinite(item.x) || !Number.isFinite(item.y) || item.x < SCENERY_BOUNDS.xMin || item.x > SCENERY_BOUNDS.xMax || item.y < SCENERY_BOUNDS.yMin || item.y > SCENERY_BOUNDS.yMax) errors.push(`「${label}」超出可摆放区域`);
+    if (![1, 2, 3].includes(item.scale)) errors.push('装饰缩放只支持 1×、2× 或 3×');
   }
   const objectIds = new Set<string>();
   for (const item of design.objects) {
@@ -239,7 +264,8 @@ export function importSceneryPackage(workspace: SceneryWorkspace, raw: unknown, 
     id, version: 1, name: candidate.name.trim().slice(0, 24) || '导入的造景', description: typeof candidate.description === 'string' ? candidate.description.trim().slice(0, 160) : '',
     theme: (candidate.theme && candidate.theme in SCENERY_THEME_LABELS ? candidate.theme : 'reef') as SceneryTheme,
     props: candidate.props.map((item, index) => clampSceneryProp({ ...(item as SceneryProp), id: typeof (item as SceneryProp).id === 'string' ? (item as SceneryProp).id : `import-${index}` })),
-    objects: Array.isArray(candidate.objects) ? candidate.objects.map(item => clampSceneryObject(item as SceneryObject)) : defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
+    objects: Array.isArray(candidate.objects) ? candidate.objects.map(item => clampSceneryObject(item as SceneryObject)) : defaultSceneryObjects(),
+    customAssets: Array.isArray(candidate.customAssets) ? candidate.customAssets.filter((item): item is SceneryAsset => Boolean(item && typeof item === 'object')).map(item => ({ id: String(item.id || `asset-${Math.random().toString(36).slice(2)}`), name: String(item.name || '导入素材').slice(0, 24), width: Number(item.width), height: Number(item.height), frames: Array.isArray(item.frames) ? item.frames.slice(0, 3).map(String) : [] })) : [], createdAt: stamp, updatedAt: stamp,
   };
   const errors = validateSceneryDesign(design);
   if (errors.length) return { workspace, errors };
@@ -249,7 +275,7 @@ export function importSceneryPackage(workspace: SceneryWorkspace, raw: unknown, 
 export function normalizeSceneryWorkspace(raw: unknown): SceneryWorkspace {
   if (!raw || typeof raw !== 'object') return defaultSceneryWorkspace();
   const value = raw as Partial<SceneryWorkspace>;
-  const designs = Array.isArray(value.designs) ? value.designs.filter(item => item && typeof item.id === 'string' && Array.isArray(item.props)).map(item => ({ ...item, props: item.props.map(clampSceneryProp), objects: Array.isArray(item.objects) ? item.objects.map(clampSceneryObject) : defaultSceneryObjects() })) : [];
+  const designs = Array.isArray(value.designs) ? value.designs.filter(item => item && typeof item.id === 'string' && Array.isArray(item.props)).map(item => ({ ...item, props: item.props.map(clampSceneryProp), objects: Array.isArray(item.objects) ? item.objects.map(clampSceneryObject) : defaultSceneryObjects(), customAssets: Array.isArray(item.customAssets) ? item.customAssets : [] })) : [];
   if (!designs.length) return defaultSceneryWorkspace();
   const activeId = designs.some(item => item.id === value.activeId) ? value.activeId ?? designs[0]!.id : designs[0]!.id;
   return { formatVersion: 1, revision: Number.isFinite(value.revision) ? Number(value.revision) : 1, activeId, designs };

@@ -15,7 +15,7 @@ import { clipTime, formatBytes } from '../app/domain/status';
 import { ACHIEVEMENT_BY_ID, SYSTEM_SPECIES, activeCreature, compiledVisual, completeKoiAscension, formOf, speciesById, type CodexState } from '../app/domain/species';
 import { activeScenery, sceneryConch, sceneryPillars, type SceneryDesign, type SceneryObject } from '../app/domain/scenery-design';
 import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
-import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
+import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme, registerSceneryAssets } from '../app/theme/scenery-design-art';
 import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
@@ -584,6 +584,26 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     tip.textContent = message; tip.classList.add('show');
     window.clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => tip.classList.remove('show'), 3900);
   };
+  let evolutionOverlay: HTMLElement | null = null, evolutionOverlayTimer = 0;
+  const playEvolutionCinematic = (event: bridge.EvolutionCinematicEvent): void => {
+    if (reduced()) { notify(`${event.name} 进化为${event.toName}（${event.index}/${event.total}）。`); return; }
+    evolutionOverlay?.remove(); window.clearTimeout(evolutionOverlayTimer);
+    const layer = el('div', { class: 'evolution-cinematic', role: 'status', 'aria-live': 'polite' });
+    const bolt = el('span', { class: 'evo-bolt', 'aria-hidden': 'true' });
+    bolt.innerHTML = '<svg viewBox="0 0 320 280" shape-rendering="crispEdges"><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffe6ab" stroke-width="5"/><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M192 22 177 108 204 103 166 196" fill="none" stroke="#f2ca84" stroke-width="2"/></svg>';
+    const flash = el('span', { class: 'evo-flash', 'aria-hidden': 'true' });
+    const label = el('div', { class: 'evo-label' });
+    label.append(el('strong', {}, [`${event.name} 进化！`]), el('span', {}, [`${event.fromName} → ${event.toName} · 第 ${event.index} / ${event.total} 位`]));
+    const sparks = el('span', { class: 'evo-sparks', 'aria-hidden': 'true' });
+    const colors = ['#ffe6ab', '#f07a86', '#93e6cd', '#f2ca84', '#d6b4e6'];
+    for (let i = 0; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2, distance = 48 + (i % 4) * 20;
+      const spark = el('i'); spark.style.setProperty('--dx', `${Math.round(Math.cos(angle) * distance)}px`); spark.style.setProperty('--dy', `${Math.round(Math.sin(angle) * distance)}px`); spark.style.setProperty('--delay', `${(i % 6) * 45}ms`); spark.style.background = colors[i % colors.length]!; sparks.append(spark);
+    }
+    layer.append(flash, bolt, sparks, label); scene.append(layer); evolutionOverlay = layer;
+    requestAnimationFrame(() => layer.classList.add('strike'));
+    evolutionOverlayTimer = window.setTimeout(() => { layer.remove(); if (evolutionOverlay === layer) evolutionOverlay = null; }, 1750);
+  };
   petStats.addEventListener('click', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   const nextFrame = () => { if (mode === 'float') startDraw(); };
   const maybeDropGolden = (): void => {
@@ -809,6 +829,8 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     shell.dataset['scenery'] = next.id;
     shell.dataset['sceneryConch'] = conchObject ? 'on' : 'off';
     shell.dataset['sceneryPillars'] = activePillars.map(item => `${item.id}:${item.x}`).join(',');
+    shell.dataset['sceneryCustomProps'] = String(next.props.filter(item => item.kind === 'custom').length);
+    void registerSceneryAssets(next).then(() => { if (sceneryDesign?.id === next.id) nextFrame(); }).catch(e => bridge.reportUiIssue('settings', e));
     nextFrame();
   };
 
@@ -1233,6 +1255,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   }));
   unlisten.push(await bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; pond.setKoiState(koi.seconds, koi.unlocked); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onCodexChanged(() => { void bridge.loadCodex().then(applyCodexState).catch(e => bridge.reportUiIssue('settings', e)); }));
+  unlisten.push(await bridge.onEvolutionCinematic(playEvolutionCinematic));
   unlisten.push(await bridge.onSceneryChanged(() => { void bridge.loadSceneryWorkspace().then(next => applySceneryState(activeScenery(next))).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
@@ -1241,7 +1264,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); void syncTyping(); } else { maybeDropGolden(); maybeDailyFish(); void syncTyping(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
+  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
     snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
     conchStatus = await bridge.getConchStatus();
@@ -1538,5 +1561,26 @@ const tankCSS = `
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; border-top-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
+/* Generic evolution beat: lightning strike, white flash, masked sparks and a short name card. */
+.evolution-cinematic { position:absolute; inset:0; z-index:9; display:grid; place-items:center; overflow:hidden; pointer-events:none; }
+.evo-flash { position:absolute; inset:0; background:#fff6d8; opacity:0; }
+.evo-bolt { position:absolute; inset:0; opacity:0; }
+.evo-bolt svg { display:block; width:100%; height:100%; }
+.evo-sparks { position:absolute; left:50%; top:48%; width:0; height:0; }
+.evo-sparks i { position:absolute; left:0; top:0; width:4px; height:4px; opacity:0; }
+.evo-label { position:absolute; left:50%; top:62%; translate:-50% 0; min-width:190px; max-width:280px; display:grid; gap:3px; padding:8px 14px; text-align:center; background:rgba(4,22,27,.97); border:2px solid var(--gold-300, #f2ca84); box-shadow:3px 3px 0 rgba(2,13,17,.65); opacity:0; }
+.evo-label strong { color:var(--gold-200, #ffe6ab); font-size:15px; letter-spacing:1px; }
+.evo-label span { color:var(--mist-300, #a9c8be); font-size:10px; }
+.evolution-cinematic.strike .evo-flash { animation:evo-flash .62s steps(5) both; }
+.evolution-cinematic.strike .evo-bolt { animation:evo-bolt 1.08s steps(1) both; }
+.evolution-cinematic.strike .evo-sparks i { animation:evo-spark .82s steps(8) both; animation-delay:calc(.34s + var(--delay, 0ms)); }
+.evolution-cinematic.strike .evo-label { animation:evo-label 1.32s steps(6) .35s both; }
+.tide-root[data-size='pet'] .evo-label { min-width:calc(190px / var(--tank-scale)); max-width:calc(280px / var(--tank-scale)); gap:calc(3px / var(--tank-scale)); padding:calc(8px / var(--tank-scale)) calc(14px / var(--tank-scale)); border-width:calc(2px / var(--tank-scale)); box-shadow:calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2,13,17,.65); }
+.tide-root[data-size='pet'] .evo-label strong { font-size:calc(15px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .evo-label span { font-size:calc(10px / var(--tank-scale)); }
+@keyframes evo-flash { 0% { opacity:0; } 8% { opacity:.8; } 18% { opacity:.08; } 30% { opacity:.42; } 44%,100% { opacity:0; } }
+@keyframes evo-bolt { 0% { opacity:0; } 5% { opacity:1; } 11% { opacity:.1; } 16% { opacity:1; } 36% { opacity:.78; } 55%,100% { opacity:0; } }
+@keyframes evo-spark { 0% { opacity:0; transform:translate(0,0) scale(1); } 16% { opacity:1; } 100% { opacity:0; transform:translate(var(--dx,0),var(--dy,0)) scale(.4); } }
+@keyframes evo-label { 0% { opacity:0; transform:translateY(8px); } 16%,78% { opacity:1; transform:translateY(0); } 100% { opacity:0; transform:translateY(-4px); } }
 @media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } }
 `;

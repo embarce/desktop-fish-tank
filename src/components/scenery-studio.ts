@@ -1,12 +1,13 @@
 import * as bridge from '../app/domain/bridge';
 import { el } from '../app/lib/dom';
 import { LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintPillars, paintReefBase, paintReefMotion } from '../app/theme/art';
-import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
+import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme, registerSceneryAssets } from '../app/theme/scenery-design-art';
+import { readSpriteFile } from '../app/theme/species-forge';
 import {
   MAX_SCENERY_PROPS, SCENERY_OBJECT_LABELS, SCENERY_PROP_LABELS, SCENERY_THEME_LABELS, SCENERY_THEMES,
   activeScenery, addSceneryProp, clampSceneryObject, clampSceneryProp, createSceneryDesign, defaultSceneryObjects, duplicateSceneryDesign,
   importSceneryPackage, sceneryConch, sceneryPackage, sceneryPillars, updateSceneryDesign, validateSceneryDesign,
-  type SceneryDesign, type SceneryObject, type SceneryObjectKind, type SceneryPropKind, type SceneryTheme, type SceneryWorkspace,
+  type SceneryAsset, type SceneryBuiltinPropKind, type SceneryDesign, type SceneryObject, type SceneryObjectKind, type SceneryTheme, type SceneryWorkspace,
 } from '../app/domain/scenery-design';
 
 export interface SceneryStudio {
@@ -33,6 +34,14 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
 
   const selected = (): SceneryDesign => workspace.designs.find(item => item.id === selectedId) ?? activeScenery(workspace);
   const applyDesign = (next: SceneryDesign): void => { workspace = updateSceneryDesign(workspace, next); };
+  const propLabel = (design: SceneryDesign, prop: SceneryDesign['props'][number]): string => prop.kind === 'custom' ? design.customAssets?.find(asset => asset.id === prop.assetId)?.name ?? '自定义装饰' : SCENERY_PROP_LABELS[prop.kind];
+  const addCustomInstance = (asset: SceneryAsset): void => {
+    const design = selected(); if (design.props.length >= MAX_SCENERY_PROPS) { options.onStatus(`最多放置 ${MAX_SCENERY_PROPS} 个装饰。`); return; }
+    const ordinal = design.props.filter(item => item.assetId === asset.id).length;
+    const created = clampSceneryProp({ id: `${design.id}-${asset.id}-${Date.now().toString(36)}-${ordinal}`, kind: 'custom', assetId: asset.id, x: 150 + (ordinal % 4) * 12, y: 196 - (ordinal % 3) * 10, layer: 'front', scale: 1, flip: false });
+    applyDesign({ ...design, props: [...design.props, created] }); selectedPropId = created.id; selectedObjectId = null;
+    options.onStatus(`已放置「${asset.name}」；可拖动或继续放大、翻转、切换层级。`); options.onChanged();
+  };
 
   const paint = (canvas: HTMLCanvasElement, design: SceneryDesign): void => {
     activeCanvas = canvas;
@@ -101,6 +110,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
 
   const attachCanvas = (canvas: HTMLCanvasElement, design: SceneryDesign): void => {
     paint(canvas, design);
+    void registerSceneryAssets(design).then(() => { if (activeCanvas === canvas) redraw(); }).catch(() => {});
     const point = (event: PointerEvent): { x: number; y: number } => { const r = canvas.getBoundingClientRect(); return { x: (event.clientX - r.left) / r.width * LOGICAL_W, y: (event.clientY - r.top) / r.height * LOGICAL_H }; };
     const hitProp = (x: number, y: number): string | null => {
       let best: string | null = null, distance = Infinity;
@@ -140,6 +150,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
   const renderMain = (): HTMLElement => {
     const main = el('section', { class: 'sp-content sc-content' });
     const fileInput = el('input', { type: 'file', accept: '.tidescenery,application/json', hidden: true });
+    const assetInput = el('input', { type: 'file', accept: 'image/png,image/webp,image/jpeg', hidden: true });
     fileInput.addEventListener('change', () => {
       const file = fileInput.files?.[0]; if (!file) return;
       void file.text().then(text => JSON.parse(text) as unknown).then(raw => {
@@ -149,11 +160,20 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
         options.onChanged();
       }).catch(error => { options.onStatus(`导入失败：${String(error)}`); options.onChanged(); });
     });
+    assetInput.addEventListener('change', () => {
+      const file = assetInput.files?.[0]; if (!file) return;
+      options.onStatus('正在本机抠图、量化并生成装饰三帧……');
+      void readSpriteFile(file, 48).then(sprite => {
+        const asset: SceneryAsset = { id: `asset-${Date.now().toString(36)}`, name: (file.name.replace(/\.[^.]+$/, '') || '自定义装饰').slice(0, 24), width: sprite.width, height: sprite.height, frames: sprite.frames };
+        applyDesign({ ...selected(), customAssets: [...(selected().customAssets ?? []), asset] });
+        addCustomInstance(asset); options.onStatus(sprite.note);
+      }).catch(error => { options.onStatus(String(error)); options.onChanged(); });
+    });
     const head = el('div', { class: 'sc-head' }, [
       el('div', {}, [el('h2', {}, ['造景方案']), el('p', {}, ['装饰只改变水体色调和前景/后景点缀；交互用的石洞、海草和粉珊瑚保持固定。'])]),
-      el('div', { class: 'sp-action-row' }, [button('新建空白', () => newDesign(false), 'ghost'), button('复制当前', () => newDesign(true), 'ghost'), button('导入 .tidescenery', () => fileInput.click(), 'ghost'), button('导出', exportDesign, 'ghost')]),
+      el('div', { class: 'sp-action-row' }, [button('新建空白', () => newDesign(false), 'ghost'), button('复制当前', () => newDesign(true), 'ghost'), button('导入装饰素材', () => assetInput.click()), button('导入 .tidescenery', () => fileInput.click(), 'ghost'), button('导出', exportDesign, 'ghost')]),
     ]);
-    main.append(head, fileInput);
+    main.append(head, fileInput, assetInput);
 
     const list = el('div', { class: 'sc-list' });
     for (const design of workspace.designs) {
@@ -175,7 +195,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
     main.append(el('div', { class: 'sc-meta' }, [el('label', {}, [el('span', {}, ['方案名']), name]), el('label', {}, [el('span', {}, ['主题']), theme]), el('label', { class: 'wide' }, [el('span', {}, ['说明']), description])]));
 
     const tools = el('div', { class: 'sc-tools' });
-    for (const kind of Object.keys(SCENERY_PROP_LABELS) as SceneryPropKind[]) {
+    for (const kind of Object.keys(SCENERY_PROP_LABELS) as SceneryBuiltinPropKind[]) {
       const add = button(`+ ${SCENERY_PROP_LABELS[kind]}`, () => {
         const result = addSceneryProp(selected(), kind); if (!result.prop) { options.onStatus(`最多放置 ${MAX_SCENERY_PROPS} 个装饰。`); return; }
         applyDesign(result.design); selectedPropId = result.prop.id; selectedObjectId = null; options.onStatus(`已添加${SCENERY_PROP_LABELS[kind]}；可直接拖动，也可在右侧精确调整。`); options.onChanged();
@@ -183,6 +203,16 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
       tools.append(add);
     }
     main.append(tools);
+    const assets = design.customAssets ?? [];
+    if (assets.length) {
+      const library = el('div', { class: 'sc-asset-library' }, [el('strong', {}, ['自定义素材'])]);
+      for (const asset of assets) {
+        const add = button('+ 放置', () => addCustomInstance(asset), 'ghost', design.props.length >= MAX_SCENERY_PROPS);
+        const chip = el('div', { class: 'sc-asset-chip' }, [el('img', { src: asset.frames[2] ?? asset.frames[0] ?? '', alt: '', width: 32, height: 32 }), el('span', {}, [asset.name, el('small', {}, [`${asset.width}×${asset.height} · 3 帧`])]), add]);
+        library.append(chip);
+      }
+      main.append(library);
+    }
     const objectTools = el('div', { class: 'sc-object-tools' });
     for (const kind of ['conch', 'pillar-west', 'pillar-east', 'shipwreck'] as SceneryObjectKind[]) {
       const existing = design.objects.find(item => item.kind === kind);
@@ -249,10 +279,11 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
       y.addEventListener('change', () => { updateProp(prop.id, { y: Number(y.value) }); options.onChanged(); });
       const actions = el('div', { class: 'sp-action-row' });
       actions.append(button(prop.layer === 'front' ? '位于前景' : '位于后景', () => { updateProp(prop.id, { layer: prop.layer === 'front' ? 'back' : 'front' }); options.onChanged(); }, 'ghost'));
-      actions.append(button(`${prop.scale}× 大小`, () => { updateProp(prop.id, { scale: prop.scale === 1 ? 2 : 1 }); options.onChanged(); }, 'ghost'));
+      const nextScale = prop.scale === 1 ? 2 : prop.scale === 2 ? 3 : 1;
+      actions.append(button(`放大到 ${nextScale}×`, () => { updateProp(prop.id, { scale: nextScale }); options.onChanged(); }, 'ghost'));
       actions.append(button(prop.flip ? '已翻转' : '翻转', () => { updateProp(prop.id, { flip: !prop.flip }); options.onChanged(); }, 'ghost'));
       actions.append(button('删除装饰', () => { applyDesign({ ...selected(), props: selected().props.filter(item => item.id !== prop.id) }); selectedPropId = null; options.onStatus('装饰已移除。'); options.onChanged(); }, 'ghost'));
-      detail.append(el('div', { class: 'sc-prop-card' }, [el('h3', {}, [`选中 · ${SCENERY_PROP_LABELS[prop.kind]}`]), el('div', { class: 'sc-position' }, [el('label', {}, ['X ', x]), el('label', {}, ['Y ', y])]), actions]));
+      detail.append(el('div', { class: 'sc-prop-card' }, [el('h3', {}, [`选中 · ${propLabel(design, prop)}`]), el('div', { class: 'sc-position' }, [el('label', {}, ['X ', x]), el('label', {}, ['Y ', y])]), actions, prop.kind === 'custom' ? el('p', { class: 'sc-note' }, ['素材与三帧保存在本机方案中；同一素材可放置多次，每次独立调整位置和大小。']) : el('p', { class: 'sc-note' }, [`当前 ${prop.scale}× · ${prop.layer === 'front' ? '前景' : '后景'}${prop.flip ? ' · 已翻转' : ''}`])]));
     } else {
       detail.append(el('div', { class: 'sc-help' }, [el('strong', {}, ['怎样设计']), el('p', {}, ['1. 选一个方案，或新建/复制。']), el('p', {}, ['2. 从上方添加装饰，在预览里拖动；选中后可在右侧调整层级、大小和翻转。']), el('p', {}, ['3. 水体主题影响整体色调，所有装饰都限制在可摆放区域内。']), el('p', {}, ['4. “保存并应用”会写入本机数据库并立即更新鱼缸。'])]));
     }
@@ -269,6 +300,7 @@ export const sceneryStudioCss = `
 .sc-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:6px; margin-bottom:10px; } .sc-card { appearance:none; border:2px solid #2c6b76; background:var(--sea-850); color:var(--cream-100); display:flex; align-items:center; gap:8px; padding:8px; text-align:left; } .sc-card[aria-pressed='true'] { border-color:var(--gold-300); background:#173b43; } .sc-theme-dot { width:18px; height:28px; border:2px solid #04161b; flex-shrink:0; } .sc-card span { display:grid; gap:2px; min-width:0; } .sc-card strong { font-size:11px; } .sc-card small { color:var(--mist-300); font-size:9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sc-meta { display:grid; grid-template-columns:minmax(0,1fr) 120px; gap:6px; margin-bottom:8px; } .sc-meta label { display:grid; gap:3px; min-width:0; font-size:9px; color:var(--mint-300); } .sc-meta label.wide { grid-column:1 / -1; } .sc-meta .sp-input,.sc-meta .sp-filter { width:100%; min-width:0; }
 .sc-tools { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; } .sc-object-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:0 0 8px; padding:7px; border:1px solid #2c6b76; background:#0a2128; } .sc-object-bar > strong { color:var(--mint-300); font-size:9px; } .sc-object-tools { display:flex; flex-wrap:wrap; gap:5px; }
+.sc-asset-library { display:flex; flex-wrap:wrap; align-items:stretch; gap:6px; margin:0 0 8px; padding:7px; border:1px solid #2c6b76; background:#0a2128; } .sc-asset-library > strong { width:100%; color:var(--mint-300); font-size:9px; } .sc-asset-chip { display:flex; align-items:center; gap:6px; border:1px solid #3f8a93; background:var(--sea-850); padding:5px; } .sc-asset-chip img { width:40px; height:40px; object-fit:contain; image-rendering:pixelated; background:#04161b; border:1px solid #2c6b76; } .sc-asset-chip > span { display:grid; gap:2px; font-size:10px; } .sc-asset-chip small { color:var(--mist-300); font-size:8px; }
 .sc-preview-frame { position:relative; border:2px solid #4b919a; background:#04161b; max-width:640px; } .sc-preview-canvas { display:block; width:100%; height:auto; aspect-ratio:8 / 7; image-rendering:pixelated; cursor:grab; touch-action:none; } .sc-preview-canvas:active { cursor:grabbing; } .sc-preview-hint { position:absolute; left:7px; bottom:6px; padding:3px 6px; background:#04161bcc; color:var(--mist-300); font-size:9px; pointer-events:none; }
 .sc-save-row { justify-content:flex-end; } .sc-detail h2 { margin:0 0 5px; font-size:18px; } .sc-detail-copy { color:var(--mist-300); font-size:10px; line-height:1.5; margin:0 0 10px; } .sc-summary { display:grid; grid-template-columns:1fr auto; gap:5px 8px; font-size:10px; color:var(--mist-300); margin:8px 0 12px; } .sc-summary b { color:var(--gold-200); }
 .sc-prop-card { border:2px solid #2c6b76; background:var(--sea-850); padding:9px; margin:9px 0; } .sc-prop-card h3 { margin:0 0 7px; } .sc-position { display:grid; grid-template-columns:1fr 1fr; gap:6px; } .sc-position label { display:flex; align-items:center; gap:4px; font-size:9px; color:var(--mist-300); } .sc-position input { width:100%; min-width:0; }

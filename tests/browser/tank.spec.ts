@@ -234,20 +234,20 @@ test('picks single fish or a school (single species or mixed) live; the koi come
   await expect(tank.locator('.gate-prompt')).toBeHidden();
   await expect(tank.locator('.clock-time')).toBeVisible();
   await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
-  await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 7 条');
   await expect(settings.locator('.resident-preview')).toContainText('龙鲤 ×1');
   await expect(settings.locator('.resident-preview')).toContainText('混合鱼种');
   // The guardian dragon is locked until a koi leaps the gate: its chip cannot be ticked.
   const dragonBox = settings.getByRole('checkbox', { name: /守护龙/ });
   await expect(dragonBox).toBeDisabled();
   await expect(settings.locator('.species-note').last()).toContainText('未解锁');
-  // The koi is a species like any other: unchecking it leaves the nine-fish school,
+  // The koi is a species like any other: unchecking it leaves the six-fish school,
   // and adding it back still keeps the gate hidden until the one-hour mark.
   const koiBox = settings.getByRole('checkbox', { name: /龙鲤/ });
   await koiBox.uncheck();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 6 条');
   await koiBox.check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
@@ -267,20 +267,20 @@ test('picks single fish or a school (single species or mixed) live; the koi come
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
   await expect(tank.locator('.tank-tip')).toContainText('蓝吊');
   await expect(settings.locator('.resident-preview')).toContainText('单条「涟漪」蓝吊');
-  // School of a single species: six blue tangs, no koi, no dragon.
+  // School of a single species: four blue tangs, no koi, no dragon.
   await settings.getByRole('radio', { name: '多条' }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
-  await expect(settings.locator('.resident-preview')).toContainText('6 条蓝吊');
+  await expect(settings.locator('.resident-preview')).toContainText('4 条蓝吊');
   await expect(settings.locator('.resident-preview')).toContainText('单鱼种');
-  // Mixed species: adding the puffer yields nine fish, then the koi makes ten (it does not count toward the cap).
+  // Mixed species: adding the puffer yields six fish, then the koi makes seven (it does not count toward the cap).
   await settings.getByRole('checkbox', { name: /河豚/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
-  await expect(settings.locator('.resident-preview')).toContainText('河豚 ×4');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 6 条');
+  await expect(settings.locator('.resident-preview')).toContainText('河豚 ×3');
   await settings.getByRole('checkbox', { name: /龙鲤/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,koi');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 7 条');
   await expect(settings.locator('.resident-preview')).toContainText('龙鲤 ×1');
   // Persisted through reload of both windows.
   await tank.reload();
@@ -521,14 +521,14 @@ test('whale-maid swimmer 小鲸 is selectable in settings and lives in the tank'
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale');
   await expect(tank.locator('.tank-tip')).toContainText('单条「小鲸」鲸鱼女仆');
   await expect(settings.locator('.resident-preview')).toContainText('单条「小鲸」鲸鱼女仆');
-  // A school of six whale maids, then a mixed school with clownfish.
+  // A school of four whale maids, then a six-fish mixed school with clownfish.
   await settings.getByRole('radio', { name: '多条' }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale');
-  await expect(settings.locator('.resident-preview')).toContainText('6 条鲸鱼女仆');
+  await expect(settings.locator('.resident-preview')).toContainText('4 条鲸鱼女仆');
   await settings.getByRole('checkbox', { name: /小丑鱼/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale,clown');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
-  await expect(settings.locator('.resident-preview')).toContainText('鲸鱼女仆 ×5');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 6 条');
+  await expect(settings.locator('.resident-preview')).toContainText('鲸鱼女仆 ×3');
   // The taller 48×36 sprite does not push the settings page or the preview strip sideways.
   const overflow = await settings.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
   expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);

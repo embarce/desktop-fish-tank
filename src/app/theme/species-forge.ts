@@ -90,8 +90,8 @@ function quantize(data: ImageData): void {
   }
 }
 
-function shifted(source: HTMLCanvasElement, dy: number, dx = 0): string {
-  const canvas = document.createElement('canvas'); canvas.width = FORGE_SIZE; canvas.height = FORGE_SIZE;
+function shifted(source: HTMLCanvasElement, dy: number, dx = 0, size = FORGE_SIZE): string {
+  const canvas = document.createElement('canvas'); canvas.width = size; canvas.height = size;
   const ctx = canvas.getContext('2d')!; ctx.imageSmoothingEnabled = false; ctx.drawImage(source, dx, dy);
   return canvas.toDataURL('image/png');
 }
@@ -99,9 +99,10 @@ function shifted(source: HTMLCanvasElement, dy: number, dx = 0): string {
 export interface ImportedSprite { width: number; height: number; frames: string[]; note: string }
 
 /** Decode a bounded local image, strip a simple solid backdrop, pixelize it and derive a safe three-frame sway. */
-export async function readSpriteFile(file: File): Promise<ImportedSprite> {
+export async function readSpriteFile(file: File, targetSize = FORGE_SIZE): Promise<ImportedSprite> {
   if (!/^image\/(png|webp|jpeg)$/i.test(file.type)) throw new Error('只支持 PNG、WebP 或 JPEG 图片');
   if (file.size > 20 * 1024 * 1024) throw new Error('图片超过 20 MiB；请先缩小后再导入');
+  const size = Math.max(24, Math.min(64, Math.round(targetSize)));
   const bitmap = await createImageBitmap(file);
   try {
     if (bitmap.width > 8192 || bitmap.height > 8192) throw new Error('图片尺寸超过 8192 像素');
@@ -124,12 +125,12 @@ export async function readSpriteFile(file: File): Promise<ImportedSprite> {
     }
     if (maxX < minX || maxY < minY) throw new Error('没有从图片里找到主体；可以用编辑器手动画或换一张背景更清楚的图');
     const bw = maxX - minX + 1, bh = maxY - minY + 1;
-    const scale = Math.min(28 / bw, 28 / bh);
-    const out = document.createElement('canvas'); out.width = FORGE_SIZE; out.height = FORGE_SIZE;
+    const scale = Math.min((size - 4) / bw, (size - 4) / bh);
+    const out = document.createElement('canvas'); out.width = size; out.height = size;
     const octx = out.getContext('2d')!; octx.imageSmoothingEnabled = false;
-    octx.drawImage(work, minX, minY, bw, bh, Math.round((FORGE_SIZE - bw * scale) / 2), Math.round((FORGE_SIZE - bh * scale) / 2), Math.max(1, Math.round(bw * scale)), Math.max(1, Math.round(bh * scale)));
-    const pixels = octx.getImageData(0, 0, FORGE_SIZE, FORGE_SIZE); quantize(pixels); octx.putImageData(pixels, 0, 0);
-    return { width: FORGE_SIZE, height: FORGE_SIZE, frames: [shifted(out, -1), shifted(out, 1), shifted(out, 0)], note: '已按本机规则抠去近似纯色背景并量化为 16 色像素；可继续在编辑器中修边。' };
+    octx.drawImage(work, minX, minY, bw, bh, Math.round((size - bw * scale) / 2), Math.round((size - bh * scale) / 2), Math.max(1, Math.round(bw * scale)), Math.max(1, Math.round(bh * scale)));
+    const pixels = octx.getImageData(0, 0, size, size); quantize(pixels); octx.putImageData(pixels, 0, 0);
+    return { width: size, height: size, frames: [shifted(out, -1, 0, size), shifted(out, 1, 0, size), shifted(out, 0, 0, size)], note: '已按本机规则抠去近似纯色背景并量化为 16 色像素；可继续在编辑器中修边。' };
   } finally { bitmap.close(); }
 }
 

@@ -54,12 +54,12 @@ export const SPECIES_GROUPS: readonly SpeciesGroup[] = [
 export type ResidentMode = 'single' | 'school';
 /** The koi is the one extra resident that does not count toward the mixed cap. */
 export const MAX_MIXED_SPECIES = 6;
-export const SCHOOL_SIZE = 6;
-export const MIXED_SCHOOL_SIZE = 9;
+export const SCHOOL_SIZE = 4;
+export const MIXED_SCHOOL_SIZE = 6;
 export interface ResidentSelection { mode: ResidentMode; species: ResidentSpecies[]; }
-/** Default nine-fish reef school (clown ×3, blue tang ×2, yellow tang ×2, puffer, angelfish). */
-export const DEFAULT_FISH_ROSTER: readonly ResidentSpecies[] = ['clown', 'clown', 'clown', 'tangblue', 'tangblue', 'tangyellow', 'tangyellow', 'puffer', 'angel'];
-/** Default full roster: the nine-fish school plus the dragon-seed koi. */
+/** Default six-fish reef school (clown ×2, blue tang, yellow tang, puffer, angelfish). */
+export const DEFAULT_FISH_ROSTER: readonly ResidentSpecies[] = ['clown', 'clown', 'tangblue', 'tangyellow', 'puffer', 'angel'];
+/** Default full roster: the six-fish school plus the dragon-seed koi. */
 export const DEFAULT_RESIDENT_ROSTER: readonly ResidentSpecies[] = [...DEFAULT_FISH_ROSTER, 'koi'];
 /** Default selection: five fish species plus the koi. The guardian dragon starts locked. */
 export const DEFAULT_RESIDENT_SELECTION: ResidentSelection = { mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'koi'] };
@@ -96,9 +96,9 @@ export function residentSelectionFromTheme(value: unknown, dragon = true): Resid
 /** Complete species rosters when a whole group is chosen, keeping the original reef compositions. */
 const CURATED_ROSTERS: readonly (readonly ResidentSpecies[])[] = [
   DEFAULT_FISH_ROSTER,
-  ['turtle-green', 'turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'turtle-amber'],
-  ['octo-coral', 'octo-coral', 'octo-coral', 'octo-violet', 'octo-violet', 'octo-jade', 'octo-jade'],
-  ['swimmer-blue', 'swimmer-blue', 'swimmer-sun', 'swimmer-sun', 'swimmer-rose', 'swimmer-rose'],
+  ['turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber'],
+  ['octo-coral', 'octo-coral', 'octo-violet', 'octo-jade'],
+  ['swimmer-blue', 'swimmer-blue', 'swimmer-sun', 'swimmer-rose'],
 ];
 function sameSpeciesSet(a: readonly ResidentSpecies[], b: readonly ResidentSpecies[]): boolean {
   const set = new Set(a);

@@ -6,7 +6,7 @@ import {
   achievementProgress, activeCreature, allLatestSpecies, availableEdges,
   condenseCreature, customPackage, edgeEligibility, evolveCreature, formOf, importCustomSpecies,
   initialCustomDraft, latestCustomSpecies, LEVEL_MAX, levelThreshold, migrateCreatureVersion, publishCustomSpecies, renameCreature,
-  selectEdge, setAppearanceForm, setCreatureArchived, setCreatureInTank, setGrowthFocus, speciesById, traitLevel,
+  readyEvolutions, selectEdge, setAppearanceForm, setCreatureArchived, setCreatureInTank, setGrowthFocus, speciesById, traitLevel,
   sizeCap, sizeGrade, SIZE_GRADE_LABELS, type BehaviorTemplate, type CodexState, type Creature, type CustomDraft, type EvolutionEdge,
   type FormDefinition, type SpeciesDefinition,
 } from '../app/domain/species';
@@ -204,7 +204,8 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
       ['已归档', creature => creature.status === 'archived'],
       ['已完成', creature => creature.status === 'completed'],
     ];
-    main.append(el('div', { class: 'sp-section-title' }, [el('div', {}, [el('h2', {}, ['我的水域']), el('p', {}, ['离缸会冻结成长；回来时从原来的位置继续。'])])]));
+    const queue = readyEvolutions(state);
+    main.append(el('div', { class: 'sp-section-title' }, [el('div', {}, [el('h2', {}, ['我的水域']), el('p', {}, ['离缸会冻结成长；回来时从原来的位置继续。'])]), queue.length >= 2 ? actionButton(`连续进化 ${queue.length} 位`, evolveAllReady, 'primary') : el('span')]));
     for (const [label, test] of groups) {
       const rows = state.creatures.filter(test); if (!rows.length) continue;
       const list = el('div', { class: 'sp-creature-list' });
@@ -232,10 +233,39 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
     if (result.creature) { selectedCreatureId = result.creature.id; setStatus(`「${result.creature.name}」已经在我的水域里；选择“入缸”后开始陪伴成长。`); render(); }
   };
 
-  const evolve = async (creature: Creature, edge: EvolutionEdge): Promise<void> => {
+  const wait = (ms: number): Promise<void> => new Promise(resolve => window.setTimeout(resolve, ms));
+  const evolve = async (creature: Creature, edge: EvolutionEdge, order = 1, total = 1, batch = false): Promise<boolean> => {
+    const species = speciesById(state, creature.speciesId, creature.speciesVersion);
+    const fromName = formOf(species, creature.appearanceFormId ?? creature.formId)?.name ?? creature.formId;
+    const toName = formOf(species, edge.to)?.name ?? edge.to;
+    setStatus(`第 ${order} / ${total} 位 · 闪电正在劈中 ${creature.name}……`);
+    await bridge.broadcastEvolutionCinematic({ id: `evo-${Date.now()}-${order}`, name: creature.name, fromName, toName, index: order, total });
+    await wait(620);
     const result = await mutate(current => { const next = evolveCreature(current, creature.id, edge.id); return { state: next.state, result: next, changed: next.evolved }; });
-    if (result.evolved) { setStatus(`${creature.name} 完成了蜕变；旧形态已加入外观回响。`); announce(result.newlyUnlocked.map(item => item.id)); render(); }
-    else setStatus(result.reason === 'special' ? '龙鲤要在鱼缸里轻点迎门，完成鱼跃龙门。' : '还没有满足全部条件，或尚未选定这条分支。');
+    if (!result.evolved) {
+      setStatus(result.reason === 'special' ? '龙鲤要在鱼缸里轻点迎门，完成鱼跃龙门。' : '还没有满足全部条件，或尚未选定这条分支。');
+      render(); return false;
+    }
+    setStatus(`${creature.name} 承受闪电，进化为${toName}${total > 1 ? `（${order}/${total}）` : ''}；旧形态已加入外观回响。`);
+    announce(result.newlyUnlocked.map(item => item.id)); render();
+    if (batch) await wait(760);
+    return true;
+  };
+
+  const evolveAllReady = async (): Promise<void> => {
+    const queue = readyEvolutions(state);
+    if (!queue.length) { setStatus('当前没有满足条件的在缸个体。分支路线需要先手动选定。'); render(); return; }
+    let completed = 0;
+    for (let index = 0; index < queue.length; index++) {
+      const item = queue[index]!;
+      const creature = state.creatures.find(entry => entry.id === item.creatureId);
+      if (!creature) continue;
+      const edge = availableEdges(state, creature).find(entry => entry.id === item.edgeId);
+      if (!edge) continue;
+      const ok = await evolve(creature, edge, index + 1, queue.length, true);
+      if (ok) completed += 1;
+    }
+    setStatus(`连续进化完成：${completed} / ${queue.length} 位按名册顺序完成蜕变。`); render();
   };
 
   const toggleTank = async (creature: Creature, species: SpeciesDefinition): Promise<void> => {
@@ -280,7 +310,7 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
         actions.append(choose);
       }
       if (edge.special === 'guardian-dragon') actions.append(el('span', { class: 'sp-note' }, ['打开鱼缸，轻点顶部的「鱼跃龙门」迎门。']));
-      else actions.append(actionButton(eligible.ready ? '准备进化' : eligible.met && edge.choiceGroup ? '先选择这条路线' : '还差一些条件', () => evolve(creature, edge), 'primary', !eligible.ready));
+      else actions.append(actionButton(eligible.ready ? '准备进化' : eligible.met && edge.choiceGroup ? '先选择这条路线' : '还差一些条件', async () => { await evolve(creature, edge); }, 'primary', !eligible.ready));
       wrap.append(el('section', { class: `sp-edge ${eligible.selected ? 'selected' : ''}` }, [el('div', { class: 'sp-edge-head' }, [el('strong', {}, [edge.label]), el('span', {}, [`→ ${eligible.targetName}`])]), requirements, actions]));
     }
     return wrap;
@@ -600,6 +630,10 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
   };
 
   const render = (): void => {
+    const sameTab = body.dataset['tab'] === tab;
+    const mainScroll = sameTab ? body.querySelector<HTMLElement>('.sp-content')?.scrollTop ?? 0 : 0;
+    const detailScroll = sameTab ? body.querySelector<HTMLElement>('.sp-detail')?.scrollTop ?? 0 : 0;
+    const navScroll = sameTab ? body.querySelector<HTMLElement>('.sp-nav')?.scrollTop ?? 0 : 0;
     body.dataset['tab'] = tab;
     const nav = renderNav();
     let main: HTMLElement, detail: HTMLElement;
@@ -609,6 +643,11 @@ export async function mountSpecies(root: HTMLElement): Promise<void> {
     else { main = sceneryStudio!.renderMain(); detail = sceneryStudio!.renderDetail(); }
     const status = el('div', { class: 'sp-status', role: 'status', 'aria-live': 'polite' }, [statusText || (tab === 'forge' ? '本机创作，不联网。' : tab === 'scenery' ? '造景只改变视觉与装饰，不改变核心栖位几何。' : '选择一项查看下一步。')]);
     body.replaceChildren(nav, main, detail, status);
+    if (sameTab) {
+      body.querySelector<HTMLElement>('.sp-content')!.scrollTop = mainScroll;
+      body.querySelector<HTMLElement>('.sp-detail')!.scrollTop = detailScroll;
+      body.querySelector<HTMLElement>('.sp-nav')!.scrollTop = navScroll;
+    }
   };
 
   let pendingRender = 0;

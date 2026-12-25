@@ -86,7 +86,7 @@ describe('pond deterministic model', () => {
     expect(pond.fish.every(fish => fish.stage === 'asleep')).toBe(true);
     expect(pond.focusNearest(160, 140).name).toBeTruthy();
   });
-  it('clear water starts with no pellets and a fresh school: nine fish plus the dragon-seed koi, no dragon yet', () => { const p = new Pond(); p.reset(); expect(p.pellets).toHaveLength(0); expect(p.fish).toHaveLength(10); expect(new Set(p.fish.map(f => f.kind)).size).toBe(6); expect(p.fish.filter(f => f.kind === 'koi')).toHaveLength(1); expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0); expect(p.bubbles).toHaveLength(0); expect(p.sparks).toHaveLength(0); });
+  it('clear water starts with no pellets and a fresh school: six fish plus the dragon-seed koi, no dragon yet', () => { const p = new Pond(); p.reset(); expect(p.pellets).toHaveLength(0); expect(p.fish).toHaveLength(7); expect(new Set(p.fish.map(f => f.kind)).size).toBe(6); expect(p.fish.filter(f => f.kind === 'koi')).toHaveLength(1); expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0); expect(p.bubbles).toHaveLength(0); expect(p.sparks).toHaveLength(0); });
   it('swims in smooth arcs with burst-and-coast pacing and personal space', () => {
     const p = new Pond(); p.reset(); const dt = 1 / 60;
     const prevAngle = p.fish.map(f => f.angle); const prevDir = p.fish.map(f => f.dir);
@@ -135,34 +135,34 @@ describe('pond deterministic model', () => {
   });
   it('swaps residents through single, single-species and mixed selections with the guardian dragon as an optional species', () => {
     const p = new Pond({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon'] }, true); p.reset();
-    // The nine-fish school plus the unlocked guardian dragon 阿曜.
-    expect(p.fish).toHaveLength(10);
+    // The six-fish school plus the unlocked guardian dragon 阿曜.
+    expect(p.fish).toHaveLength(7);
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(1);
     // Leaving the dragon out builds a pure school.
     p.setResidents({ mode: 'school', species: ['turtle-green', 'turtle-amber'] });
-    expect(p.fish.filter(f => f.kind === 'turtle-green')).toHaveLength(3);
-    expect(p.fish.filter(f => f.kind === 'turtle-amber')).toHaveLength(3);
+    expect(p.fish.filter(f => f.kind === 'turtle-green')).toHaveLength(2);
+    expect(p.fish.filter(f => f.kind === 'turtle-amber')).toHaveLength(2);
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0);
-    expect(p.fish).toHaveLength(6);
+    expect(p.fish).toHaveLength(4);
     p.setResidents({ mode: 'single', species: ['tangblue'] });
     expect(p.fish).toHaveLength(1);
     expect(p.fish.filter(f => f.kind === 'tangblue')).toHaveLength(1);
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0);
     p.setResidents({ mode: 'school', species: ['clown'] });
-    expect(p.fish.filter(f => f.kind === 'clown')).toHaveLength(6);
+    expect(p.fish.filter(f => f.kind === 'clown')).toHaveLength(4);
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0);
-    expect(p.fish).toHaveLength(6);
+    expect(p.fish).toHaveLength(4);
     // The koi is appended after the school and does not count toward the mixed cap.
     p.setResidents({ mode: 'school', species: ['clown', 'koi'] });
-    expect(p.fish.filter(f => f.kind === 'clown')).toHaveLength(6);
+    expect(p.fish.filter(f => f.kind === 'clown')).toHaveLength(4);
     expect(p.fish.filter(f => f.kind === 'koi')).toHaveLength(1);
     p.setResidents({ mode: 'school', species: ['koi'] });
     expect(p.fish.map(f => f.kind)).toEqual(['koi']);
     p.setResidents({ mode: 'school', species: ['tangblue', 'puffer'] });
-    expect(p.fish.filter(f => f.kind === 'tangblue')).toHaveLength(5);
-    expect(p.fish.filter(f => f.kind === 'puffer')).toHaveLength(4);
+    expect(p.fish.filter(f => f.kind === 'tangblue')).toHaveLength(3);
+    expect(p.fish.filter(f => f.kind === 'puffer')).toHaveLength(3);
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0);
-    expect(p.residents().roster).toEqual([...Array<string>(5).fill('tangblue'), ...Array<string>(4).fill('puffer')]);
+    expect(p.residents().roster).toEqual([...Array<string>(3).fill('tangblue'), ...Array<string>(3).fill('puffer')]);
     // Dragon alone: single mode and a school selection with only the dragon each yield one 阿曜.
     p.setResidents({ mode: 'single', species: ['dragon'] });
     expect(p.fish).toHaveLength(1);
@@ -174,10 +174,10 @@ describe('pond deterministic model', () => {
     // Adding the dragon to a school appends one 阿曜 after the school.
     p.setResidents({ mode: 'school', species: ['turtle-green', 'turtle-amber', 'dragon'] });
     expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(1);
-    expect(p.fish.filter(f => f.kind === 'turtle-green')).toHaveLength(3);
-    expect(p.fish.filter(f => f.kind === 'turtle-amber')).toHaveLength(3);
-    expect(p.fish).toHaveLength(7);
-    expect(p.residents().roster).toEqual(['turtle-green', 'turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'turtle-amber', 'dragon']);
+    expect(p.fish.filter(f => f.kind === 'turtle-green')).toHaveLength(2);
+    expect(p.fish.filter(f => f.kind === 'turtle-amber')).toHaveLength(2);
+    expect(p.fish).toHaveLength(5);
+    expect(p.residents().roster).toEqual(['turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'dragon']);
     // Every kind of selection swims inside the pixel field and still eats / startles.
     const selections: ResidentSelection[] = [
       { mode: 'single', species: ['clown'] },
@@ -237,27 +237,27 @@ describe('pond deterministic model', () => {
     expect(residentRoster(DEFAULT_RESIDENT_SELECTION)).toEqual([...DEFAULT_RESIDENT_ROSTER]);
     expect(residentRoster({ mode: 'single', species: ['angel'] })).toEqual(['angel']);
     expect(residentRoster({ mode: 'single', species: ['dragon'] })).toEqual(['dragon']);
-    expect(residentRoster({ mode: 'school', species: ['angel'] })).toHaveLength(6);
+    expect(residentRoster({ mode: 'school', species: ['angel'] })).toHaveLength(4);
     expect(residentRoster({ mode: 'school', species: ['angel'] }).every(kind => kind === 'angel')).toBe(true);
     expect(residentRoster({ mode: 'school', species: ['dragon'] })).toEqual(['dragon']);
     const mixed = residentRoster({ mode: 'school', species: ['puffer', 'swimmer-rose'] });
-    expect(mixed).toHaveLength(9);
+    expect(mixed).toHaveLength(6);
     expect(new Set(mixed)).toEqual(new Set(['puffer', 'swimmer-rose']));
     const dragonMixed = residentRoster({ mode: 'school', species: ['puffer', 'swimmer-rose', 'dragon'] });
-    expect(dragonMixed).toHaveLength(10);
+    expect(dragonMixed).toHaveLength(7);
     expect(dragonMixed.filter(kind => kind === 'dragon')).toHaveLength(1);
     expect(new Set(dragonMixed.filter(kind => kind !== 'dragon'))).toEqual(new Set(['puffer', 'swimmer-rose']));
-    expect(residentRoster({ mode: 'school', species: ['turtle-green', 'turtle-amber'] })).toEqual(['turtle-green', 'turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'turtle-amber']);
-    expect(residentRoster({ mode: 'school', species: ['turtle-green', 'turtle-amber', 'dragon'] })).toEqual(['turtle-green', 'turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'turtle-amber', 'dragon']);
+    expect(residentRoster({ mode: 'school', species: ['turtle-green', 'turtle-amber'] })).toEqual(['turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber']);
+    expect(residentRoster({ mode: 'school', species: ['turtle-green', 'turtle-amber', 'dragon'] })).toEqual(['turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'dragon']);
     expect(residentSelectionFromTheme('turtle')).toEqual({ mode: 'school', species: ['turtle-green', 'turtle-amber', 'dragon'] });
     expect(residentSelectionFromTheme('turtle', false)).toEqual({ mode: 'school', species: ['turtle-green', 'turtle-amber'] });
     expect(residentSelectionFromTheme('dragon')).toEqual({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon'] });
     // The koi is exempt from the mixed cap and is appended after the school.
     expect(clampResidentSelection({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon', 'koi'] })).toEqual({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon', 'koi'] });
     expect(residentRoster({ mode: 'school', species: ['koi'] })).toEqual(['koi']);
-    expect(residentRoster({ mode: 'school', species: ['clown', 'koi'] })).toEqual([...Array<string>(6).fill('clown'), 'koi']);
+    expect(residentRoster({ mode: 'school', species: ['clown', 'koi'] })).toEqual([...Array<string>(4).fill('clown'), 'koi']);
     // A locked guardian dragon is ignored.
-    expect(residentRoster({ mode: 'school', species: ['clown', 'dragon'] }, false)).toEqual(Array<string>(6).fill('clown'));
+    expect(residentRoster({ mode: 'school', species: ['clown', 'dragon'] }, false)).toEqual(Array<string>(4).fill('clown'));
     expect(residentRoster({ mode: 'single', species: ['dragon'] }, false)).toEqual([...DEFAULT_RESIDENT_ROSTER]);
   });
 });
@@ -412,12 +412,12 @@ describe('whale-maid swimmer 小鲸', () => {
     const pond = new Pond({ mode: 'single', species: ['swimmer-whale'] }); pond.reset();
     expect(pond.fish).toHaveLength(1); expect(pond.fish[0]!.kind).toBe('swimmer-whale');
     pond.setResidents({ mode: 'school', species: ['swimmer-whale'] });
-    expect(pond.fish).toHaveLength(6);
+    expect(pond.fish).toHaveLength(4);
     expect(pond.fish.every(f => f.kind === 'swimmer-whale')).toBe(true);
     pond.setResidents({ mode: 'school', species: ['swimmer-blue', 'swimmer-whale'] });
-    expect(pond.fish).toHaveLength(9);
-    expect(pond.fish.filter(f => f.kind === 'swimmer-whale')).toHaveLength(4);
-    expect(pond.fish.filter(f => f.kind === 'swimmer-blue')).toHaveLength(5);
+    expect(pond.fish).toHaveLength(6);
+    expect(pond.fish.filter(f => f.kind === 'swimmer-whale')).toHaveLength(3);
+    expect(pond.fish.filter(f => f.kind === 'swimmer-blue')).toHaveLength(3);
     pond.tap(160, 140); pond.feed();
     for (let i = 0; i < 600; i++) {
       pond.step(1 / 60, 'calm', false, false);
@@ -677,10 +677,10 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     pond.setReplayReady(true);
     expect(pond.gateReady()).toBe(true);
   });
-  it('lets a sleeping koi leap at night and keeps the default lanes for the nine fish', () => {
+  it('lets a sleeping koi leap at night and keeps the default lanes for the six fish', () => {
     const pond = new Pond(); pond.reset();
     const lanes = pond.fish.filter(f => f.kind !== 'koi').map(f => [f.hx, f.hy]);
-    expect(lanes).toEqual([[104, 132], [138, 108], [116, 166], [178, 112], [210, 146], [84, 108], [244, 122], [204, 172], [158, 144]]);
+    expect(lanes).toEqual([[104, 132], [138, 108], [116, 166], [178, 112], [210, 146], [84, 108]]);
     pond.setKoiState(60 * 60, false); pond.drainEvents();
     for (let i = 0; i < 60 * 30; i++) pond.step(1 / 60, 'calm', true, false);
     expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });

@@ -649,6 +649,32 @@ export async function generateSpeciesConcept(prompt: string, model: string): Pro
   return invoke<string[]>('species_generate_image', { prompt, model });
 }
 
+export interface EvolutionCinematicEvent {
+  id: string;
+  name: string;
+  fromName: string;
+  toName: string;
+  index: number;
+  total: number;
+}
+
+/** Broadcast one ordered evolution beat to the tank window. */
+export async function broadcastEvolutionCinematic(event: EvolutionCinematicEvent): Promise<void> {
+  if (isTauri()) { await invoke('evolution_broadcast', { payload: event }); return; }
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('lantern-tide-events'); channel.postMessage({ type: 'evolution-cinematic', event }); channel.close();
+  } else window.dispatchEvent(new CustomEvent('lantern-evolution-cinematic', { detail: event }));
+}
+
+export async function onEvolutionCinematic(callback: (event: EvolutionCinematicEvent) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<EvolutionCinematicEvent>('evolution-cinematic', event => callback(event.payload));
+  const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lantern-tide-events') : null;
+  const onMessage = (message: MessageEvent) => { if (message.data?.type === 'evolution-cinematic') callback(message.data.event as EvolutionCinematicEvent); };
+  const onLocal = (event: Event) => callback((event as CustomEvent<EvolutionCinematicEvent>).detail);
+  channel?.addEventListener('message', onMessage); window.addEventListener('lantern-evolution-cinematic', onLocal);
+  return () => { channel?.removeEventListener('message', onMessage); channel?.close(); window.removeEventListener('lantern-evolution-cinematic', onLocal); };
+}
+
 /* ---- Local scenery schemes ---- */
 
 const SCENERY_KEY = 'lantern-tide-scenery-v1';

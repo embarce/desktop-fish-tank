@@ -806,6 +806,32 @@ export interface EvolutionOutcome {
   newlyUnlocked: AchievementDefinition[];
 }
 
+export interface QueuedEvolution {
+  creatureId: string;
+  creatureName: string;
+  edgeId: string;
+  fromName: string;
+  toName: string;
+}
+
+/** Ready residents in tank/roster order. Used by the sequential mixed-school evolution queue. */
+export function readyEvolutions(state: CodexState): QueuedEvolution[] {
+  const queue: QueuedEvolution[] = [];
+  for (const creature of state.creatures) {
+    if (!creature.inTank || creature.status !== 'active') continue;
+    const species = speciesById(state, creature.speciesId, creature.speciesVersion);
+    const from = formOf(species, creature.appearanceFormId ?? creature.formId);
+    for (const edge of availableEdges(state, creature)) {
+      if (edge.special === 'guardian-dragon') continue;
+      const eligibility = edgeEligibility(state, creature, edge);
+      if (!eligibility.ready) continue;
+      queue.push({ creatureId: creature.id, creatureName: creature.name, edgeId: edge.id, fromName: from?.name ?? creature.formId, toName: eligibility.targetName });
+      break;
+    }
+  }
+  return queue;
+}
+
 export function evolveCreature(state: CodexState, creatureId: string, edgeId?: string, now = new Date().toISOString()): EvolutionOutcome {
   const next = cloneState(state);
   const creature = next.creatures.find(item => item.id === creatureId);
