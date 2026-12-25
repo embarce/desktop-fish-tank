@@ -54,6 +54,22 @@
         "skipTaskbar": true,
         "dragDropEnabled": false,
         "visible": false
+      },
+      {
+        "label": "species",
+        "title": "潮汐窗 · 物种志",
+        "url": "index.html?view=species",
+        "width": 960,
+        "height": 700,
+        "minWidth": 760,
+        "minHeight": 600,
+        "resizable": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "decorations": false,
+        "skipTaskbar": false,
+        "dragDropEnabled": false,
+        "visible": false
       }
     ],
     "security": {

@@ -8,6 +8,11 @@ import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
 import type { ThermalState } from './model';
+import {
+  SYSTEM_SPECIES, advanceOpenTime, emptyState, markFirstLaunch, migrateLegacy, normalizeCodexState, recordCare, type CareEventKind,
+  type CodexState,
+} from './species';
+import { defaultSceneryWorkspace, normalizeSceneryWorkspace, type SceneryWorkspace } from './scenery-design';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
@@ -332,7 +337,7 @@ export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'open
   if (action === 'drag') { await current.startDragging(); return; }
   if (action === 'minimize') { await current.minimize(); return; }
   if (action === 'close') {
-    if (current.label === 'settings') { await current.close(); return; }
+    if (current.label === 'settings' || current.label === 'species') { await current.close(); return; }
     const settings = (await getAllWindows()).find(w => w.label === 'settings');
     if (settings && await settings.isVisible()) { await settings.setFocus(); return; }
     await current.close();
@@ -444,4 +449,180 @@ export async function onSettingsSection(callback: (section: string) => void): Pr
   const handler = (event: Event) => callback((event as CustomEvent<string>).detail);
   window.addEventListener('lantern-settings-section', handler);
   return () => window.removeEventListener('lantern-settings-section', handler);
+}
+
+/* ---- Species codex: shared persistent state and optimistic retries ---- */
+
+const CODEX_KEY = 'lantern-tide-codex-v1';
+let mockCodex: CodexState | null = null;
+let catalogSeeded = false;
+
+async function seedSpeciesCatalog(): Promise<void> {
+  if (!isTauri() || catalogSeeded) return;
+  try { await invoke('species_catalog_seed', { json: JSON.stringify(SYSTEM_SPECIES) }); catalogSeeded = true; }
+  catch { /* the bundled definitions remain usable even when a migration is temporarily unavailable */ }
+}
+
+async function hasPersistedSettings(): Promise<boolean> {
+  if (isTauri()) {
+    try { const store = await load('aquarium.json', { autoSave: false }); return (await store.get<unknown>('settings')) !== undefined; }
+    catch { return false; }
+  }
+  try { return localStorage.getItem('lantern-tide-settings') !== null; } catch { return false; }
+}
+
+function parseCodex(text: string): CodexState | null {
+  try {
+    const value = JSON.parse(text) as CodexState;
+    if (!value || value.schemaVersion !== 1 || !Array.isArray(value.creatures) || !Array.isArray(value.customSpecies)) return null;
+    return normalizeCodexState(value);
+  } catch { return null; }
+}
+
+async function bootstrapCodex(): Promise<CodexState> {
+  const [settings, koi, companion, legacy] = await Promise.all([readSettings(), koiState(), companionState(), hasPersistedSettings()]);
+  if (legacy) return migrateLegacy({ selection: settings.tankResidents, koiSeconds: koi.seconds, dragonUnlocked: koi.unlocked, openDays: companion.openDays, totalOpenSeconds: companion.runSeconds });
+  return markFirstLaunch(emptyState(), new Date().toISOString(), Math.max(1, companion.openDays)).state;
+}
+
+/** Load the shared codex, seeding a new tank or migrating v0.2 access exactly once. */
+export async function loadCodex(): Promise<CodexState> {
+  if (isTauri()) {
+    const raw = await invoke<string | null>('codex_state');
+    const parsed = raw ? parseCodex(raw) : null;
+    if (parsed) { void seedSpeciesCatalog(); return parsed; }
+    const seeded = await bootstrapCodex();
+    try { await saveCodex(seeded, 0); } catch (e) { reportUiIssue('settings', e); }
+    void seedSpeciesCatalog();
+    return seeded;
+  }
+  if (!mockCodex) {
+    try { mockCodex = parseCodex(localStorage.getItem(CODEX_KEY) ?? ''); } catch { mockCodex = null; }
+  }
+  if (mockCodex) return JSON.parse(JSON.stringify(mockCodex)) as CodexState;
+  mockCodex = await bootstrapCodex();
+  try { localStorage.setItem(CODEX_KEY, JSON.stringify(mockCodex)); } catch { /* preview storage can be denied */ }
+  return JSON.parse(JSON.stringify(mockCodex)) as CodexState;
+}
+
+async function saveCodex(state: CodexState, expectedRevision: number): Promise<CodexState> {
+  // Every reducer may add fields without remembering the transport revision; normalize it here.
+  const next = { ...state, revision: expectedRevision + 1 };
+  if (isTauri()) {
+    const text = JSON.stringify(next);
+    const revision = await invoke<number>('codex_save', { json: text, expectedRevision });
+    return { ...next, revision };
+  }
+  if (!mockCodex) mockCodex = await loadCodex();
+  if (mockCodex.revision !== expectedRevision) throw new Error('物种志已在另一个窗口更新');
+  mockCodex = JSON.parse(JSON.stringify(next)) as CodexState;
+  try { localStorage.setItem(CODEX_KEY, JSON.stringify(mockCodex)); } catch { /* storage denied */ }
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('lantern-tide-events');
+    channel.postMessage({ type: 'codex-changed', revision: next.revision });
+    channel.close();
+  } else window.dispatchEvent(new CustomEvent('lantern-codex-changed', { detail: next.revision }));
+  return next;
+}
+
+/** Reload on a harmless optimistic conflict and reapply the reducer to the newest canonical state. */
+export async function mutateCodex<T>(reducer: (state: CodexState) => { state: CodexState; result: T; changed?: boolean }): Promise<T> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = await loadCodex();
+    const outcome = reducer(current);
+    if (outcome.changed === false) return outcome.result;
+    try { await saveCodex(outcome.state, current.revision); return outcome.result; }
+    catch (error) {
+      const text = String(error);
+      if (!text.includes('另一个窗口') && !text.includes('另一个窗口更新')) throw error;
+    }
+  }
+  throw new Error('物种志连续发生同步冲突，请稍后再试。');
+}
+
+export async function openSpeciesWindow(): Promise<void> {
+  if (isTauri()) { await invoke('open_species_window'); return; }
+  window.dispatchEvent(new CustomEvent('lantern-species-preview-open'));
+}
+
+export async function onCodexChanged(callback: (revision: number) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<number>('codex-changed', event => callback(event.payload));
+  const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lantern-tide-events') : null;
+  const onMessage = (event: MessageEvent) => { if (event.data?.type === 'codex-changed') callback(Number(event.data.revision) || 0); };
+  const onLocal = (event: Event) => callback(Number((event as CustomEvent).detail) || 0);
+  channel?.addEventListener('message', onMessage);
+  window.addEventListener('lantern-codex-changed', onLocal);
+  return () => { channel?.removeEventListener('message', onMessage); channel?.close(); window.removeEventListener('lantern-codex-changed', onLocal); };
+}
+
+/** Advance all active residents from the tank's one shared open-tank clock. */
+export async function advanceCodexOpen(seconds: number, _day: string, openDays: number, koiSeconds?: number): Promise<string[]> {
+  const value = Math.max(0, Math.floor(seconds));
+  if (!value) return [];
+  return mutateCodex(state => {
+    const result = advanceOpenTime(state, value, new Date(), openDays, koiSeconds);
+    return { state: result.state, result: result.newlyUnlocked.map(item => item.id), changed: result.state !== state };
+  });
+}
+
+export async function recordCodexCare(kind: CareEventKind, openDays?: number): Promise<string[]> {
+  return mutateCodex(state => {
+    const result = recordCare(state, kind, new Date(), { openDays });
+    return { state: result.state, result: result.newlyUnlocked.map(item => item.id), changed: result.state !== state };
+  });
+}
+
+/** Test/preview only: clear browser-preview state without touching any native database. */
+export async function resetPreviewCodex(): Promise<void> {
+  if (isTauri()) throw new Error('桌面版不提供清空物种志的预览命令');
+  mockCodex = null;
+  try { localStorage.removeItem(CODEX_KEY); } catch { /* ignore */ }
+}
+
+/** Optional M3 concept generation: only runs after an explicit user click. */
+export async function generateSpeciesConcept(prompt: string, model: string): Promise<string[]> {
+  if (!isTauri()) throw new Error('浏览器预览不直连外部图像模型；请在桌面版配置服务后使用。');
+  return invoke<string[]>('species_generate_image', { prompt, model });
+}
+
+/* ---- Local scenery schemes ---- */
+
+const SCENERY_KEY = 'lantern-tide-scenery-v1';
+let mockScenery: SceneryWorkspace | null = null;
+
+export async function loadSceneryWorkspace(): Promise<SceneryWorkspace> {
+  if (isTauri()) {
+    const raw = await invoke<string | null>('scenery_workspace');
+    if (raw) { try { return normalizeSceneryWorkspace(JSON.parse(raw)); } catch { /* fall through to defaults */ } }
+    return { ...defaultSceneryWorkspace(), revision: 0 };
+  }
+  if (!mockScenery) { try { mockScenery = normalizeSceneryWorkspace(JSON.parse(localStorage.getItem(SCENERY_KEY) ?? 'null')); } catch { mockScenery = null; } }
+  if (!mockScenery) { mockScenery = defaultSceneryWorkspace(); try { localStorage.setItem(SCENERY_KEY, JSON.stringify(mockScenery)); } catch { /* preview only */ } }
+  return JSON.parse(JSON.stringify(mockScenery)) as SceneryWorkspace;
+}
+
+export async function saveSceneryWorkspace(workspace: SceneryWorkspace): Promise<SceneryWorkspace> {
+  const expected = Math.max(0, workspace.revision);
+  const next = { ...workspace, revision: expected + 1 };
+  if (isTauri()) {
+    const revision = await invoke<number>('scenery_workspace_save', { json: JSON.stringify(next), expectedRevision: expected });
+    return { ...next, revision };
+  }
+  const current = await loadSceneryWorkspace();
+  if (current.revision !== expected) throw new Error('造景方案已在另一个窗口更新');
+  mockScenery = JSON.parse(JSON.stringify(next)) as SceneryWorkspace;
+  try { localStorage.setItem(SCENERY_KEY, JSON.stringify(mockScenery)); } catch { /* preview only */ }
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('lantern-tide-events'); channel.postMessage({ type: 'scenery-changed', revision: next.revision }); channel.close();
+  } else window.dispatchEvent(new CustomEvent('lantern-scenery-changed', { detail: next.revision }));
+  return next;
+}
+
+export async function onSceneryChanged(callback: (revision: number) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<number>('scenery-changed', event => callback(event.payload));
+  const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lantern-tide-events') : null;
+  const onMessage = (event: MessageEvent) => { if (event.data?.type === 'scenery-changed') callback(Number(event.data.revision) || 0); };
+  const onLocal = (event: Event) => callback(Number((event as CustomEvent).detail) || 0);
+  channel?.addEventListener('message', onMessage); window.addEventListener('lantern-scenery-changed', onLocal);
+  return () => { channel?.removeEventListener('message', onMessage); channel?.close(); window.removeEventListener('lantern-scenery-changed', onLocal); };
 }

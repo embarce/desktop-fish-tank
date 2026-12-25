@@ -236,6 +236,10 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   content.append(el('section', { class: 'set-section species-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['缸里的居民']), el('span', { class: 'kicker-count' }, ['RESIDENTS'])]),
     residentsCard,
+    el('div', { class: 'species-manage-row' }, [
+      el('p', { class: 'micro' }, ['成长、分支、成就与自创物种在独立的「物种志」里管理；这里只选择当前鱼缸的居民。']),
+      (() => { const manage = el('button', { type: 'button', class: 'set-btn species-manage-btn' }, ['打开物种志']); manage.addEventListener('click', () => void bridge.openSpeciesWindow().catch(e => { saveState.textContent = String(e); })); return manage; })(),
+    ]),
     el('p', { class: 'micro' }, ['单条与多条会立刻重建缸里的居民，喂食、点水和夜间作息照常。守护龙「阿曜」要先靠龙鲤跃龙门解锁；龙鲤不占混养名额。']),
   ]));
   const future = el('div', { class: 'future-card' });
@@ -761,6 +765,8 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .storage-card { padding: 14px 16px; }
 .storage-line { margin: 0; font: 11.5px/1.7 var(--font-ui); color: var(--cream-200); overflow-wrap: anywhere; }
 .companion-line { margin: 12px 0; font: 11.5px/1.7 var(--font-ui); color: var(--cream-200); overflow-wrap: anywhere; }
+.species-manage-row { margin: 12px 0 4px; padding: 10px 0; border-top: 1px solid #245561; display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.species-manage-row .micro { margin: 0; flex: 1; } .species-manage-btn { flex-shrink: 0; }
 .storage-note { margin: 7px 0 0; }
 .set-footer { padding: 20px 0 24px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 2px solid var(--sea-700); margin-top: 26px; }
 .save-state { font: 10px var(--font-ui); color: var(--mist-300); }

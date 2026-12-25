@@ -717,6 +717,47 @@ pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<C
     Ok(answer)
 }
 
+/// Optional species-workshop concept image. It deliberately reuses the user's
+/// already configured service URL and local credential, while requiring a
+/// separate image model for each explicit call. No prompt is sent at startup.
+pub fn generate_image(app: &tauri::AppHandle, prompt: String, model: String) -> Result<Vec<String>, ConchFailure> {
+    let _busy = acquire_busy("海螺或工坊正在使用上一项请求，请稍候。")?;
+    let prompt = prompt.trim();
+    if prompt.is_empty() || prompt.chars().count() > 1_000 { return Err(fail("bad-prompt", "提示词需要是 1–1000 个字。")); }
+    let model = validate_model(&model)?;
+    let store = conch_store(app)?;
+    let entry = conch_entry(&store);
+    let base = stored_string(&entry, "baseUrl").ok_or_else(|| fail("no-key", "还没有配置海螺服务地址，请先到设置里填写 Base URL。"))?;
+    let base = normalize_base_url(&base)?;
+    let key = cached_key(app).map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
+    validate_key(&key)?;
+    let body = json!({ "model": model, "prompt": prompt, "n": 2, "size": "1024x1024", "response_format": "b64_json" });
+    let mut request = agent(Duration::from_secs(90)).post(endpoint(&base, "images/generations"))
+        .header("Content-Type", "application/json");
+    if let Some(auth) = auth_header(&key) { request = request.header("Authorization", auth); }
+    let mut response = request.send(body.to_string()).map_err(|error| transport_error(&error, "chat"))?;
+    let status = response.status();
+    let bytes = read_body(&mut response, 24 * 1024 * 1024)?;
+    if status.as_u16() >= 400 { return Err(api_error(status.as_u16(), &bytes, "chat")); }
+    parse_image_candidates(&bytes)
+}
+
+fn parse_image_candidates(bytes: &[u8]) -> Result<Vec<String>, ConchFailure> {
+    let parsed: Value = serde_json::from_slice(bytes).map_err(|_| fail("bad-response", "图像服务返回的内容无法识别；请确认模型支持 OpenAI 兼容的 images/generations。"))?;
+    let mut images = Vec::new();
+    if let Some(items) = parsed.get("data").and_then(Value::as_array) {
+        for item in items {
+            if let Some(b64) = item.get("b64_json").and_then(Value::as_str) {
+                if b64.len() <= 8 * 1024 * 1024 && b64.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')) {
+                    images.push(format!("data:image/png;base64,{b64}"));
+                }
+            }
+            if images.len() >= 4 { break; }
+        }
+    }
+    if images.is_empty() { Err(fail("bad-response", "图像服务没有返回本机可用的 b64_json 图片；请确认模型支持这种返回格式。")) } else { Ok(images) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -829,5 +870,13 @@ mod tests {
         assert_eq!(third, None);
         assert_eq!(loads, 2);
         forget_key();
+    }
+    #[test]
+    fn image_candidates_accept_only_bounded_base64_images() {
+        let body = br#"{"data":[{"b64_json":"QUJDRA=="},{"url":"https://example.test/image.png"}]}"#;
+        let parsed = parse_image_candidates(body).unwrap();
+        assert_eq!(parsed, vec!["data:image/png;base64,QUJDRA=="]);
+        assert_eq!(parse_image_candidates(br#"{"data":[{"b64_json":"<script>"}]}"#).unwrap_err().code, "bad-response");
+        assert_eq!(parse_image_candidates(br#"{"data":[{"url":"https://example.test/a.png"}]}"#).unwrap_err().code, "bad-response");
     }
 }

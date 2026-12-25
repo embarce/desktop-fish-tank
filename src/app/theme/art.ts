@@ -14,7 +14,7 @@ export const LOGICAL_H = 280;
 /** Backing-store multiplier for the canvas; every logical pixel is 2×2 device px. */
 export const RENDER_SCALE = 2;
 
-export type FishKind = 'clown' | 'tangblue' | 'tangyellow' | 'puffer' | 'angel' | 'koi';
+export type FishKind = 'clown' | 'tangblue' | 'tangyellow' | 'puffer' | 'angel' | 'koi' | 'seahorse';
 /** The tank's guardian dragon, an optional resident species in the picker (at most one). */
 export type DragonKind = 'dragon';
 export type TurtleKind = 'turtle-green' | 'turtle-amber';
@@ -53,8 +53,12 @@ export const KOI_DESIGN: FishDesign = {
   glyph: 'koi', name: '阿鲤', latin: 'Cyprinus carpio', depth: .5, size: 1.0, speed: 1.0,
   blurb: '龙种鲤鱼。开着鱼缸陪它满 1 小时，它就有资格跃过龙门，化作守护龙。',
 };
+export const SEAHORSE_DESIGN: FishDesign = {
+  glyph: 'seahorse', name: '小潮', latin: 'Hippocampus', depth: .5, size: .92, speed: .78,
+  blurb: '爱贴着水草打转的小海马，与水草和珊瑚相处久了会生出潮冠一样的颜色。',
+};
 const KOI_STAGE_SIZE: Record<KoiStage, number> = { fry: 1.0, carp: 1.1, gold: 1.2 };
-export const creatures: readonly FishDesign[] = [...fishes, DRAGON_DESIGN, KOI_DESIGN, ...residents];
+export const creatures: readonly FishDesign[] = [...fishes, DRAGON_DESIGN, KOI_DESIGN, SEAHORSE_DESIGN, ...residents];
 /** Design record for a creature; the koi's size follows its growth stage. */
 export function creatureDesign(kind: CreatureKind, variant?: KoiStage): FishDesign {
   if (kind === 'koi') return variant ? { ...KOI_DESIGN, size: KOI_STAGE_SIZE[variant] } : KOI_DESIGN;
@@ -1314,7 +1318,7 @@ function buildWhaleSwimmer(frame: number): Pix {
 
 const fishBuilders: Record<CreatureKind, (frame: number) => Pix> = {
   clown: buildClown, tangblue: buildTangBlue, tangyellow: buildTangYellow, puffer: buildPuffer, angel: buildAngel,
-  koi: frame => buildKoi('carp', frame),
+  koi: frame => buildKoi('carp', frame), seahorse: buildSeahorse,
   dragon: buildDragon,
   'turtle-green': frame => buildTurtle(frame, false), 'turtle-amber': frame => buildTurtle(frame, true),
   'octo-coral': frame => buildOctopus(frame, 'coral'), 'octo-violet': frame => buildOctopus(frame, 'violet'), 'octo-jade': frame => buildOctopus(frame, 'jade'),
@@ -1356,9 +1360,21 @@ function spriteCanvas(kind: CreatureKind | 'seahorse', frame: number, variant?: 
   return pixCanvas(stage ? `sprite:${kind}:${stage}:${f}` : `sprite:${kind}:${f}`, () => (kind === 'seahorse' ? seahorsePix(f) : creaturePix(kind, f, variant)));
 }
 
+/** Runtime sprites registered by the species layer (evolved built-ins and custom PNG frames). */
+const runtimeSprites = new Map<string, HTMLCanvasElement[]>();
+export function registerRuntimeSprite(key: string, frames: HTMLCanvasElement[]): void {
+  if (frames.length) runtimeSprites.set(key, frames);
+}
+export function clearRuntimeSprites(prefix?: string): void {
+  if (!prefix) { runtimeSprites.clear(); return; }
+  for (const key of runtimeSprites.keys()) if (key.startsWith(prefix)) runtimeSprites.delete(key);
+}
+export function hasRuntimeSprite(key: string): boolean { return runtimeSprites.has(key); }
+
 /** Draw one creature frame centred at logical (cx, cy). `facing` false mirrors it. */
-export function drawFish(ctx: CanvasRenderingContext2D, kind: CreatureKind, cx: number, cy: number, facing: boolean, frame: number, variant?: KoiStage): void {
-  const sprite = spriteCanvas(kind, frame, variant);
+export function drawFish(ctx: CanvasRenderingContext2D, kind: CreatureKind, cx: number, cy: number, facing: boolean, frame: number, variant?: KoiStage, spriteKey?: string | null): void {
+  const runtime = spriteKey ? runtimeSprites.get(spriteKey) : undefined;
+  const sprite = runtime?.[((Math.round(frame) % runtime.length) + runtime.length) % runtime.length] ?? spriteCanvas(kind, frame, variant);
   const x = Math.round(cx - sprite.width / 2), y = Math.round(cy - sprite.height / 2);
   if (facing) ctx.drawImage(sprite, x, y);
   else { ctx.save(); ctx.translate(x + sprite.width, y); ctx.scale(-1, 1); ctx.drawImage(sprite, 0, 0); ctx.restore(); }
@@ -1666,15 +1682,19 @@ export interface ConchPaintOptions {
   glow?: 'off' | 'blink' | 'steady';
   /** Only used when glow is `blink`; true for the brief lit beat. */
   lit?: boolean;
+  /** Top-left sprite origin. Defaults to the classic reef placement. */
+  x?: number;
+  y?: number;
 }
 
 /** Paint the conch on the foreground sand, after the reef and moving plants. */
 export function paintConch(ctx: CanvasRenderingContext2D, opts: ConchPaintOptions = {}): void {
   const frame = opts.frame ?? 0;
   const glow = opts.glow ?? 'off';
-  drawSprite(ctx, pixCanvas(`conch:${frame}`, () => conchPix(frame)), CONCH.sprite.x, CONCH.sprite.y);
+  const originX = opts.x ?? CONCH.sprite.x, originY = opts.y ?? CONCH.sprite.y;
+  drawSprite(ctx, pixCanvas(`conch:${frame}`, () => conchPix(frame)), originX, originY);
   if (glow === 'off') return;
-  const x = CONCH.sprite.x + CONCH_MOUTH.x, y = CONCH.sprite.y + CONCH_MOUTH.y;
+  const x = originX + CONCH_MOUTH.x, y = originY + CONCH_MOUTH.y;
   if (glow === 'steady') {
     ctx.fillStyle = '#fff2c4';
     ctx.fillRect(x, y, 2, 2);
@@ -1996,8 +2016,8 @@ function buildPillar(def: PillarDef): Pix {
 }
 
 /** The pillars, drawn between the dragon's back layer and its front layer. */
-export function paintPillars(ctx: CanvasRenderingContext2D): void {
-  for (const pillar of PILLARS) {
+export function paintPillars(ctx: CanvasRenderingContext2D, pillars: readonly PillarDef[] = PILLARS): void {
+  for (const pillar of pillars) {
     const sprite = pixCanvas(`pillar:${pillar.id}`, () => buildPillar(pillar));
     drawSprite(ctx, sprite, pillar.x - sprite.width / 2, pillar.top - 3);
   }

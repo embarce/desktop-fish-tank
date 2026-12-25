@@ -12,7 +12,7 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Attribu
 }
 
 /** 16×16 single-colour pixel icons; one bitmap pixel is one CSS pixel so they stay crisp at 1× and 2×. */
-export type IconName = 'feed' | 'scoop' | 'sound' | 'quiet' | 'gear' | 'pin' | 'close' | 'back' | 'image' | 'volume' | 'note' | 'clip' | 'check' | 'collapse' | 'expand' | 'hide' | 'show';
+export type IconName = 'feed' | 'scoop' | 'sound' | 'quiet' | 'gear' | 'pin' | 'close' | 'back' | 'image' | 'volume' | 'note' | 'clip' | 'check' | 'collapse' | 'expand' | 'hide' | 'show' | 'species';
 const PIXEL_ICONS: Record<IconName, readonly string[]> = {
   feed: [
     '................',
@@ -318,6 +318,24 @@ const PIXEL_ICONS: Record<IconName, readonly string[]> = {
     '................',
     '................',
     '................',
+    '................',
+    '................',
+  ],
+  species: [
+    '................',
+    '.....######.....',
+    '...##......##...',
+    '..#....##....#..',
+    '.#....####....#.',
+    '.#...######...#.',
+    '.#...##..##...#.',
+    '.#..##....##..#.',
+    '..#..##..##..#..',
+    '...##.####.##...',
+    '.....######.....',
+    '....##.##.##....',
+    '...##......##...',
+    '..##........##..',
     '................',
     '................',
   ],
