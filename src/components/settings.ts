@@ -7,7 +7,8 @@ import { clipTime, describeRelief, formatBytes, percentText, sparklinePath } fro
 import { KOI_STAGE_LABELS, koiCountdownText, koiQualified, koiStage, type KoiStage } from '../app/domain/ascension';
 import { formatDuration, localDay, type CompanionState } from '../app/domain/companion';
 import { knownReadings, THERMAL_LABELS } from '../app/domain/habitat';
-import { getSystemLanguages, localeLabel, onLocaleChange, resolveLocale, setLanguagePreference, t } from '../app/i18n';
+import { getSystemLanguages, locale, localeLabel, onLocaleChange, resolveLocale, setLanguagePreference, t } from '../app/i18n';
+import { applySoundPreset, SOUND_PRESETS, updateSoundChannel, type SoundMix } from '../app/domain/sound';
 
 const copy = {
   sound: ['细小的水声', '喂食时的一粒气泡，和一点轻轻的水流。', '仅在开启后播放，默认静音。'],
@@ -64,6 +65,45 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   };
   const rowGroup = el('div', { class: 'set-card' });
   rowGroup.append(switchFor(copy.sound[0], 'sound', copy.sound[1]), switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]));
+  // Tide Audio: five procedural local tracks, never files or microphone input.
+  const mixer = el('div', { class: 'tide-audio-mixer' });
+  const presetRow = el('div', { class: 'mixer-presets', role: 'radiogroup', 'aria-label': '潮声预设' });
+  const presetInputs: { id: SoundMix['preset']; input: HTMLInputElement; label: HTMLSpanElement }[] = [];
+  for (const preset of SOUND_PRESETS) {
+    const input = el('input', { type: 'radio', name: 'sound-preset', value: preset.id });
+    const label = el('span', {}, [preset.label]);
+    input.addEventListener('change', () => { if (!input.checked) return; commit(() => { settings = { ...settings, soundMix: applySoundPreset(settings.soundMix, preset.id) }; refreshMixer(); }); });
+    presetInputs.push({ id: preset.id, input, label });
+    presetRow.append(el('label', { class: 'mixer-preset' }, [input, label]));
+  }
+  const channelDefs: readonly { key: 'current' | 'rain' | 'bubbles' | 'warm' | 'piano' | 'master'; zh: string; en: string }[] = [
+    { key: 'current', zh: '深海暗流', en: 'Deep current' }, { key: 'rain', zh: '水面雨滴', en: 'Rain on water' }, { key: 'bubbles', zh: '气泡咕噜', en: 'Bubble drift' },
+    { key: 'warm', zh: '暖噪', en: 'Warm noise' }, { key: 'piano', zh: '稀疏琴音', en: 'Sparse keys' }, { key: 'master', zh: '总音量', en: 'Master' },
+  ];
+  const sliders: { key: typeof channelDefs[number]['key']; input: HTMLInputElement; output: HTMLOutputElement; def: typeof channelDefs[number] }[] = [];
+  for (const def of channelDefs) {
+    const input = el('input', { type: 'range', min: 0, max: 100, step: 1, value: settings.soundMix[def.key], 'aria-label': def.zh });
+    const output = el('output', {}, [`${settings.soundMix[def.key]}`]);
+    input.addEventListener('input', () => { settings = { ...settings, soundMix: updateSoundChannel(settings.soundMix, def.key, Number(input.value)) }; output.textContent = input.value; refreshMixer(); });
+    input.addEventListener('change', () => commit());
+    sliders.push({ key: def.key, input, output, def });
+    mixer.append(el('label', { class: `mixer-channel mixer-${def.key}` }, [el('span', { class: 'mixer-name' }, [def.zh]), input, output]));
+  }
+  const warmSource = el('select', { class: 'mixer-source', 'aria-label': '暖噪材质' }, [el('option', { value: 'fire' }, ['篝火']), el('option', { value: 'tape' }, ['老式磁带'])]);
+  warmSource.addEventListener('change', () => commit(() => { settings = { ...settings, soundMix: { ...settings.soundMix, warmSource: warmSource.value === 'tape' ? 'tape' : 'fire', preset: 'custom' } }; }));
+  const feedbackInput = el('input', { type: 'checkbox', role: 'switch', checked: settings.soundMix.feedback, 'aria-label': '交互轻响' });
+  feedbackInput.addEventListener('change', () => commit(() => { settings = { ...settings, soundMix: { ...settings.soundMix, feedback: feedbackInput.checked } }; }));
+  const feedback = el('div', { class: 'set-line mixer-feedback' }, [el('div', {}, [el('span', { class: 'set-label' }, ['交互轻响']), el('small', {}, ['保留喂食与气泡等事件音；关闭后只剩环境声。'])]), el('label', { class: 'switch' }, [feedbackInput, el('span')])]);
+  const refreshMixer = (): void => {
+    const mix = settings.soundMix;
+    for (const preset of presetInputs) { preset.input.checked = mix.preset === preset.id; preset.label.textContent = locale() === 'en' ? ({ 'fine-water': 'Fine water', 'deep-sea': 'Deep sea', 'rain-night': 'Rain night', 'writing': 'Writing', 'warm-light': 'Warm light' } as Record<string, string>)[preset.id]! : SOUND_PRESETS.find(item => item.id === preset.id)!.label; }
+    for (const slider of sliders) { slider.input.value = String(mix[slider.key]); slider.input.setAttribute('aria-label', locale() === 'en' ? slider.def.en : slider.def.zh); slider.output.textContent = String(mix[slider.key]); }
+    warmSource.value = mix.warmSource; feedbackInput.checked = mix.feedback;
+  };
+  const mixerCard = el('div', { class: 'set-card mixer-card' }, [el('div', { class: 'mixer-head' }, [el('span', { class: 'set-label' }, ['潮声混音']), el('label', { class: 'mixer-source-label' }, ['暖噪材质', warmSource]), feedback]), presetRow, mixer]);
+  onLocaleChange(refreshMixer);
+  refreshMixer();
+  rowGroup.append(mixerCard);
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['水声与动作']), el('span', { class: 'kicker-count' }, ['AQUARIUM'])]), rowGroup]));
   // Size is a radio group rather than a switch: two integer-pixel presets, applied at once.
   const sizes: readonly (readonly [string, number])[] = [['桌宠', 0.5], ['标准', 1]];
@@ -667,6 +707,24 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .language-row > div:first-child { min-width: 0; flex: 1; }
 .language-choices { align-self: center; }
 .language-choices .size-choice span { padding: 7px 10px; white-space: nowrap; }
+.mixer-card { padding-bottom: 12px; }
+.mixer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 11px 0 7px; }
+.mixer-head > .set-label { margin-right: auto; }
+.mixer-source-label { display: inline-flex; align-items: center; gap: 6px; font: 10px var(--font-ui); color: var(--mist-300); }
+.mixer-source { border: 2px solid var(--sea-600); background: var(--sea-950); color: var(--cream-100); padding: 4px 6px; font: 10px var(--font-ui); border-radius: 0; }
+.mixer-feedback { min-height: 42px; width: 100%; border-top: 1px solid #245561; padding: 7px 0; }
+.mixer-presets { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 0 9px; }
+.mixer-preset { position: relative; cursor: pointer; }
+.mixer-preset input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.mixer-preset span { display: block; padding: 5px 8px; border: 2px solid var(--sea-600); background: var(--sea-950); color: var(--mist-300); font: 9.5px/1 var(--font-ui); white-space: nowrap; }
+.mixer-preset input:checked + span { color: var(--sea-900); background: var(--gold-300); border-color: var(--gold-200); font-weight: 700; }
+.mixer-preset input:focus-visible + span { outline: 2px solid var(--gold-200); outline-offset: 2px; }
+.tide-audio-mixer { border-top: 1px solid #245561; padding: 5px 0 0; }
+.mixer-channel { display: grid; grid-template-columns: 78px minmax(0, 1fr) 30px; gap: 8px; align-items: center; min-height: 27px; }
+.mixer-name { font: 10px var(--font-ui); color: var(--cream-200); }
+.mixer-channel input[type='range'] { width: 100%; accent-color: var(--gold-300); }
+.mixer-channel output { text-align: right; font: 9px var(--font-pixel); color: var(--mint-300); }
+html[data-font='latin'] .mixer-channel { grid-template-columns: 96px minmax(0, 1fr) 30px; }
 html[data-font='latin'] .set-intro h1, html[data-font='latin'] .set-intro p, html[data-font='latin'] .set-line, html[data-font='latin'] .set-kicker { letter-spacing: .15px; }
 .set-label { display: flex; align-items: center; gap: 8px; font: 550 13px/1.5 var(--font-ui); color: var(--cream-100); letter-spacing: .3px; }
 .set-card small, .future-line small { display: block; margin-top: 4px; font: 10.5px/1.6 var(--font-ui); color: var(--mist-300); }

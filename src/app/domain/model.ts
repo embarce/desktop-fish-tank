@@ -1,4 +1,5 @@
 /** UI-facing models. Backend models mirror these across serde camelCase. */
+import type { SoundMix } from './sound';
 export type MetricKey = 'cpu' | 'memory' | 'disk' | 'battery';
 export interface MetricReading { value: number | null; known: boolean; }
 export interface Platform { os: string; capabilities: string[]; }
@@ -149,6 +150,8 @@ export interface Settings {
   topBarHidden: boolean;
   /** UI language preference. `system` follows the OS preferred-language list. */
   language: LanguagePreference;
+  /** Local five-track Tide Audio mix; never synced. */
+  soundMix: SoundMix;
   /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
   tankResidents: ResidentSelection;
 }

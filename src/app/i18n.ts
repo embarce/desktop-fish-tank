@@ -269,6 +269,23 @@ const legacyEn: Record<string, string> = {
   '潮汐匣 · 临时存放的文件': 'Tide Shelf · temporary files',
   '当前环境不提供水声。': 'Water sound is unavailable in this environment.',
   '关闭水声（M）': 'Turn sound off (M)',
+  '潮声混音': 'Tide Audio mix',
+  '交互轻响': 'Interaction accents',
+  '保留喂食与气泡等事件音；关闭后只剩环境声。': 'Keep feeding and bubble cues; turn off for ambience only.',
+  '深海暗流': 'Deep current',
+  '水面雨滴': 'Rain on water',
+  '气泡咕噜': 'Bubble drift',
+  '暖噪': 'Warm noise',
+  '稀疏琴音': 'Sparse keys',
+  '总音量': 'Master volume',
+  '暖噪材质': 'Warm source',
+  '篝火': 'Campfire',
+  '老式磁带': 'Tape',
+  '潮声预设': 'Tide Audio presets',
+  '深海': 'Deep sea',
+  '雨夜': 'Rain night',
+  '写作': 'Writing',
+  '暖灯': 'Warm light',
 };
 
 const legacyPatterns: readonly [RegExp, string][] = [

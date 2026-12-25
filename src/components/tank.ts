@@ -85,7 +85,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const weatherTag = el('button', { class: 'weather-tag', type: 'button', title: '查看天气与水中伙伴的状态', 'aria-label': '抬头看水' }, ['抬头看水']);
   const rail = el('nav', { class: 'tank-rail', 'aria-label': '照料小鱼' });
   const feedButton = button('撒一小撮鱼食（F）', 'feed', 'feed-btn'); feedButton.setAttribute('aria-keyshortcuts', 'F');
-  const ampButton = button('开启水声（M）', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M');
+  const ampButton = button('开启水声（M）· Shift M 打开混音', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M'); ampButton.title = '开启水声（M）· Shift M 打开潮声混音';
   const scoopButton = button('打开潮汐匣', 'scoop', 'scoop-btn'); scoopButton.innerHTML = ICON('scoop'); scoopButton.setAttribute('aria-label', '打开潮汐匣'); scoopButton.setAttribute('aria-expanded', 'false'); scoopButton.title = '打开潮汐匣，暂放片刻'; scoopButton.setAttribute('aria-controls', 'shelf');
   const pinButton = button('显示窗口层级', 'pin', 'pin-btn'); pinButton.setAttribute('aria-pressed', 'false');
   const speciesButton = button('物种志', 'species', 'species-btn');
@@ -303,6 +303,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   });
   let selected = new Set<number>();
   const pond = new Pond(); const audio = new PondAudio();
+  audio.set({ enabled: false, mix: settings.soundMix });
   // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
   let koi: KoiState = { seconds: 0, unlocked: false };
   let echo: EchoState = defaultEchoState();
@@ -877,7 +878,8 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     window.clearTimeout(feedTimer);
     feedTimer = window.setTimeout(syncFeedButton, FEED_COOLDOWN_MS + 20);
   };
-  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); void bridge.saveSettings(settings); };
+  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); void bridge.saveSettings(settings); };
+  ampButton.addEventListener('dblclick', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   feedButton.addEventListener('click', feed); ampButton.addEventListener('click', amp); scoopButton.addEventListener('click', () => setMode(mode === 'float' ? 'shelved' : 'float'));
   speciesButton.addEventListener('click', () => void bridge.openSpeciesWindow().catch(e => notify(String(e))));
   back.addEventListener('click', () => setMode('float')); gearButton.addEventListener('click', () => void bridge.windowAction('openSettings').catch(e => notify(String(e)))); closeButton.addEventListener('click', () => void bridge.windowAction('close').catch(e => notify(String(e))));
@@ -983,6 +985,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
     const key = event.key.toLowerCase();
     if (key === 'f') feed();
+    else if (key === 'm' && event.shiftKey) { event.preventDefault(); void bridge.windowAction('openSettings').catch(e => notify(String(e))); }
     else if (key === 'm') amp();
     else if (key === 't') { event.preventDefault(); if (focusSheetOpen) closeFocus(); else openFocus(); }
     else if (key === 'escape') { if (focusSheetOpen) closeFocus(); else setMode('float'); }
@@ -1011,6 +1014,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (typeof next.hardwareMapping === 'boolean') settings.hardwareMapping = next.hardwareMapping;
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
     if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
+    if (next.soundMix) { settings.soundMix = next.soundMix; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: next.soundMix }); }
     applyResidents(selection);
     updateHeader();
     nextFrame();
@@ -1029,7 +1033,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } else { maybeDropGolden(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { flushProgress(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
+  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
     snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
     conchStatus = await bridge.getConchStatus();
@@ -1040,6 +1044,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   petScale = bridge.clampTankScale(settings.tankScale);
   applyRail(settings.railCollapsed);
   applyTopBar(settings.topBarHidden);
+  audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix });
   applyResidents(settings.tankResidents, false);
   try { codex = await bridge.loadCodex(); await applyCodexState(codex); }
   catch (e) { bridge.reportUiIssue('settings', e); }
