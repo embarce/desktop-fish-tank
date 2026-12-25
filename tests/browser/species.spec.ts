@@ -115,3 +115,26 @@ test('uses level and body size to separate compact and heavy evolution branches'
   const after = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
   expect(after.creatures.find((creature: { speciesId: string }) => creature.speciesId === 'puffer').formId).toBe('armor');
 });
+
+test('keeps the species workshop complete at both the narrow minimum and wide default window', async ({ page }) => {
+  for (const viewport of [{ width: 760, height: 620 }, { width: 960, height: 700 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/?view=species'); await page.evaluate(() => localStorage.clear()); await page.reload();
+    await page.getByRole('button', { name: /创作工坊/ }).click();
+    await page.getByRole('button', { name: '生成起点' }).click();
+    await page.getByRole('button', { name: /成长形态/ }).click();
+    await expect(page.locator('.sp-editor-canvas')).toBeVisible();
+    await expect(page.locator('.sp-condition-row')).toContainText('等级');
+    const layout = await page.evaluate(() => {
+      const content = document.querySelector<HTMLElement>('.sp-content')!;
+      const contentRect = content.getBoundingClientRect();
+      const visible = [...content.querySelectorAll<HTMLElement>('input,select,textarea,button')].filter(node => node.getClientRects().length > 0);
+      const clipped = visible.filter(node => { const rect = node.getBoundingClientRect(); return rect.left < contentRect.left - 1 || rect.right > contentRect.right + 1; }).length;
+      const close = document.querySelector<HTMLElement>('.sp-close')!.getBoundingClientRect();
+      return { scroll: content.scrollWidth, client: content.clientWidth, clipped, closeRight: innerWidth - close.right };
+    });
+    expect(layout.scroll).toBeLessThanOrEqual(layout.client + 1);
+    expect(layout.clipped).toBe(0);
+    expect(layout.closeRight).toBeLessThan(40);
+  }
+});

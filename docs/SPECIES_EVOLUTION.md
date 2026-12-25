@@ -466,6 +466,7 @@
 | 成就与解锁 | 同上 | 11 项成就、永久物种奖励、幂等颁发；初始编队由必得成就开放，其余物种按累计玩法解锁 |
 | 本机持久化与迁移 | `src-tauri/src/db.rs`、`src-tauri/src/lib.rs`、`src/app/domain/bridge.ts` | SQLite schema v3；单文档原子保存与 revision 冲突重试；旧设置、龙鲤进度、阿曜解锁、陪伴天数一次迁移；不要求老用户重刷解锁 |
 | 物种志窗口 | `src/components/species.ts`、`src-tauri/tauri.conf.json` | 图鉴、成就、我的水域、个体改名/入缸/离缸/归档、分支选择、培养重点、凝形、确认进化、版本迁移与旧形回响 |
+| 物种志响应式布局 | `src/components/species.ts`、`src-tauri/tauri.conf.json` | 默认窗口提升到 960×700，最小 760×600；宽屏创作工坊保留三栏，窄屏把发布检查压缩到编辑区上方并将编辑区恢复为完整宽度；画布、输入框、路线按钮与条件表单在两种尺寸下都不产生横向裁切 |
 | 鱼缸融合 | `src/components/tank.ts`、`src/app/domain/pond.ts`、`src/app/theme/species-art.ts` | 系统形态与自定义 PNG 三帧注册到现有 Pond；进化换形不改变觅食、受惊、休眠和栖位规则；自定义物种作为额外居民入缸；开缸计时、喂食和栖位互动写入养成与成就 |
 | 本机创作工坊 | `src/app/theme/species-forge.ts`、`src/components/species.ts` | PNG/WebP/JPEG 本机解码、近似纯色背景去除、16 色量化、三帧生成；规则起稿器；32×32 铅笔/橡皮/填充/镜像/撤销/外轮廓/复制三帧编辑器 |
 | 物种路线与版本 | 同上及 `src/app/domain/species.ts` | 2–5 个形态、分支节点、有限条件表单、模拟校验、不可变版本、逐只迁移、物种包导入导出 |
