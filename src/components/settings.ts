@@ -7,6 +7,7 @@ import { clipTime, describeRelief, formatBytes, percentText, sparklinePath } fro
 import { KOI_STAGE_LABELS, koiCountdownText, koiQualified, koiStage, type KoiStage } from '../app/domain/ascension';
 import { formatDuration, localDay, type CompanionState } from '../app/domain/companion';
 import { knownReadings, THERMAL_LABELS } from '../app/domain/habitat';
+import { getSystemLanguages, localeLabel, onLocaleChange, resolveLocale, setLanguagePreference, t } from '../app/i18n';
 
 const copy = {
   sound: ['细小的水声', '喂食时的一粒气泡，和一点轻轻的水流。', '仅在开启后播放，默认静音。'],
@@ -81,7 +82,42 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['鱼缸大小']), el('span', { class: 'kicker-count' }, ['SIZE'])]), sizeCard]));
   // ---- Interface: what stays out of the way in the tank window ----
   const interfaceCard = el('div', { class: 'set-card' });
+  const languageRow = el('div', { class: 'set-line language-row' });
+  const languageCopy = el('div', {});
+  const languageTitle = el('span', { class: 'set-label' });
+  const languageStatus = el('small', {});
+  const languageChoices = el('div', { class: 'size-choices language-choices', role: 'radiogroup' });
+  const languageInputs: { value: 'system' | 'zh-CN' | 'en'; input: HTMLInputElement; text: HTMLSpanElement }[] = [];
+  for (const value of ['system', 'zh-CN', 'en'] as const) {
+    const input = el('input', { type: 'radio', name: 'ui-language', value });
+    const text = el('span', {});
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      settings = { ...settings, language: value };
+      setLanguagePreference(value);
+      commit();
+    });
+    languageInputs.push({ value, input, text });
+    languageChoices.append(el('label', { class: 'size-choice' }, [input, text]));
+  }
+  const refreshLanguageRow = (): void => {
+    languageTitle.textContent = t('language.title');
+    languageChoices.setAttribute('aria-label', t('language.title'));
+    const system = resolveLocale('system', getSystemLanguages());
+    const using = resolveLocale(settings.language, getSystemLanguages());
+    languageStatus.textContent = `${t('language.systemCurrent', { system: localeLabel(system) })} · ${t('language.using', { using: localeLabel(using) })}`;
+    for (const item of languageInputs) {
+      item.input.checked = settings.language === item.value;
+      item.input.setAttribute('aria-label', item.value === 'system' ? t('language.system') : item.value === 'zh-CN' ? t('language.zh') : t('language.en'));
+      item.text.textContent = item.value === 'system' ? t('language.system') : item.value === 'zh-CN' ? t('language.zh') : t('language.en');
+    }
+  };
+  languageRow.append(languageCopy, languageChoices);
+  languageCopy.append(languageTitle, languageStatus);
+  refreshLanguageRow();
+  onLocaleChange(refreshLanguageRow);
   interfaceCard.append(
+    languageRow,
     switchFor('收起右侧照料竖栏', 'railCollapsed', '鱼缸右侧的喂食与设置按钮先收起来。'),
     switchFor('隐藏右上角工具栏', 'topBarHidden', '右上角按钮和拖拽点先收起；点右上角眼睛或移到附近即可显示。'),
     switchFor('随系统状态变化', 'hardwareMapping', '关闭后鱼缸恢复平静；真实读数仍然保留在下方系统状态里。'),
@@ -627,6 +663,11 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .set-card { position: relative; background: var(--sea-850); border: 2px solid var(--sea-700); border-radius: 0; padding: 0 16px; box-shadow: 4px 4px 0 var(--sea-950), inset 0 2px 0 #ffffff0a; }
 .set-line, .future-line { min-height: 62px; display: flex; gap: 16px; align-items: center; justify-content: space-between; }
 .set-line + .set-line, .future-line + .future-line { border-top: 1px solid #245561; }
+.language-row { align-items: flex-start; padding: 13px 0; }
+.language-row > div:first-child { min-width: 0; flex: 1; }
+.language-choices { align-self: center; }
+.language-choices .size-choice span { padding: 7px 10px; white-space: nowrap; }
+html[data-font='latin'] .set-intro h1, html[data-font='latin'] .set-intro p, html[data-font='latin'] .set-line, html[data-font='latin'] .set-kicker { letter-spacing: .15px; }
 .set-label { display: flex; align-items: center; gap: 8px; font: 550 13px/1.5 var(--font-ui); color: var(--cream-100); letter-spacing: .3px; }
 .set-card small, .future-line small { display: block; margin-top: 4px; font: 10.5px/1.6 var(--font-ui); color: var(--mist-300); }
 

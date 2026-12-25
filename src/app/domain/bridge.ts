@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, getAllWindows } from '@tauri-apps/api/window';
 import { load } from '@tauri-apps/plugin-store';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, LanguagePreference, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
 import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
@@ -21,7 +21,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
-  topBarHidden: false,
+  topBarHidden: false, language: 'system',
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
@@ -34,8 +34,9 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, tankResidents: residents };
+  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), tankResidents: residents };
 }
+function clampLanguage(value: unknown): LanguagePreference { return value === 'zh-CN' || value === 'en' ? value : 'system'; }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
  * and 1 (640×560); in-between persisted values snap to the nearest preset. */
@@ -98,6 +99,10 @@ export async function getSnapshot(): Promise<Snapshot> {
 }
 export async function getEnvironment(): Promise<Environment> {
   return isTauri() ? invoke<Environment>('environment') : { weather: 'clear', hint: null, updatedAt: '' };
+}
+export async function getSystemLanguages(): Promise<string[]> {
+  if (isTauri()) { try { return await invoke<string[]>('system_locale'); } catch { return []; } }
+  return typeof navigator !== 'undefined' && navigator.languages?.length ? [...navigator.languages] : [typeof navigator !== 'undefined' ? navigator.language : 'en'];
 }
 let mockMetricsCleared = false;
 /** Browser preview only: a deterministic rolling curve so the chart and labels can be checked. */

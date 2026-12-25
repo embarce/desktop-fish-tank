@@ -25,6 +25,8 @@ export interface TransferProgress { id: number; done: number; total: number; sta
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'fog' | 'snow' | 'wind' | 'storm';
 export interface Environment { weather: WeatherKind | null; hint: string | null; updatedAt: string; }
 export type Mode = 'float' | 'shelved';
+export type LanguagePreference = 'system' | 'zh-CN' | 'en';
+export type ResolvedLocale = 'zh-CN' | 'en';
 /** Resident species available for the tank, grouped for the settings picker. The dragon-seed koi is the
  *  one resident that can ascend; the guardian dragon is selectable once a koi has unlocked it (at most one per tank). */
 export const RESIDENT_CATEGORIES = ['fish', 'turtle', 'octopus', 'swimmer', 'koi', 'dragon'] as const;
@@ -145,6 +147,8 @@ export interface Settings {
   railCollapsed: boolean;
   /** Whether the top-right toolbar (rail toggle + drag grip) is hidden until the pointer reaches its corner. */
   topBarHidden: boolean;
+  /** UI language preference. `system` follows the OS preferred-language list. */
+  language: LanguagePreference;
   /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
   tankResidents: ResidentSelection;
 }
