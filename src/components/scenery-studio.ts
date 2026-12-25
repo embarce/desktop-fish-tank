@@ -1,12 +1,12 @@
 import * as bridge from '../app/domain/bridge';
 import { el } from '../app/lib/dom';
 import { LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintPillars, paintReefBase, paintReefMotion } from '../app/theme/art';
-import { paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
+import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
 import {
-  MAX_SCENERY_PROPS, SCENERY_PROP_LABELS, SCENERY_THEME_LABELS, SCENERY_THEMES,
-  activeScenery, addSceneryProp, clampSceneryProp, createSceneryDesign, duplicateSceneryDesign,
-  importSceneryPackage, sceneryPackage, updateSceneryDesign, validateSceneryDesign,
-  type SceneryDesign, type SceneryPropKind, type SceneryTheme, type SceneryWorkspace,
+  MAX_SCENERY_PROPS, SCENERY_OBJECT_LABELS, SCENERY_PROP_LABELS, SCENERY_THEME_LABELS, SCENERY_THEMES,
+  activeScenery, addSceneryProp, clampSceneryObject, clampSceneryProp, createSceneryDesign, defaultSceneryObjects, duplicateSceneryDesign,
+  importSceneryPackage, sceneryConch, sceneryPackage, sceneryPillars, updateSceneryDesign, validateSceneryDesign,
+  type SceneryDesign, type SceneryObject, type SceneryObjectKind, type SceneryPropKind, type SceneryTheme, type SceneryWorkspace,
 } from '../app/domain/scenery-design';
 
 export interface SceneryStudio {
@@ -27,7 +27,8 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
   let workspace: SceneryWorkspace = await bridge.loadSceneryWorkspace();
   let selectedId = workspace.activeId ?? workspace.designs[0]?.id ?? '';
   let selectedPropId: string | null = null;
-  let dragging = false;
+  let selectedObjectId: string | null = null;
+  let dragging: 'prop' | 'object' | null = null;
   let activeCanvas: HTMLCanvasElement | null = null;
 
   const selected = (): SceneryDesign => workspace.designs.find(item => item.id === selectedId) ?? activeScenery(workspace);
@@ -42,21 +43,37 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
     paintReefBase(ctx);
     paintSceneryTheme(ctx, design);
     paintSceneryProps(ctx, design, 0, 'back');
+    paintSceneryObjects(ctx, design, 0, 'back');
     paintReefMotion(ctx, 0);
-    paintPillars(ctx);
+    paintPillars(ctx, sceneryPillars(design));
+    const conch = sceneryConch(design);
+    if (conch) paintConch(ctx, { frame: 0, glow: 'off', x: conch.x, y: conch.y });
+    paintSceneryObjects(ctx, design, 0, 'front');
     paintSceneryProps(ctx, design, 0, 'front');
-    paintConch(ctx, { frame: 0, glow: 'off' });
     const chosen = design.props.find(item => item.id === selectedPropId);
     if (chosen) {
       ctx.strokeStyle = '#ffe6ab'; ctx.lineWidth = 1;
       const halfW = 8 * chosen.scale, halfH = 12 * chosen.scale;
       ctx.strokeRect(chosen.x - halfW, chosen.y - halfH, halfW * 2, halfH * 2);
     }
+    const object = design.objects.find(item => item.id === selectedObjectId);
+    if (object) {
+      const b = objectBounds(object); ctx.strokeStyle = '#93e6cd'; ctx.lineWidth = 1; ctx.strokeRect(b.x, b.y, b.w, b.h);
+    }
   };
   const redraw = (): void => { if (activeCanvas) paint(activeCanvas, selected()); };
   const updateProp = (id: string, patch: Partial<SceneryDesign['props'][number]>): void => {
     const design = selected();
     applyDesign({ ...design, props: design.props.map(item => item.id === id ? clampSceneryProp({ ...item, ...patch }) : item) });
+  };
+  const objectBounds = (item: SceneryObject): { x: number; y: number; w: number; h: number } => {
+    if (item.kind === 'conch') return { x: item.x - 2, y: item.y - 2, w: 24, h: 20 };
+    if (item.kind === 'shipwreck') return { x: item.x - 42 * item.scale, y: item.y - 48 * item.scale, w: 84 * item.scale, h: 64 * item.scale };
+    const height = item.kind === 'pillar-west' ? 174 : 146;
+    return { x: item.x - 12, y: item.y - 6, w: 24, h: height + 12 };
+  };
+  const updateObject = (id: string, patch: Partial<SceneryObject>): void => {
+    const design = selected(); applyDesign({ ...design, objects: design.objects.map(item => item.id === id ? clampSceneryObject({ ...item, ...patch }) : item) });
   };
 
   const saveAndApply = async (): Promise<void> => {
@@ -85,24 +102,38 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
   const attachCanvas = (canvas: HTMLCanvasElement, design: SceneryDesign): void => {
     paint(canvas, design);
     const point = (event: PointerEvent): { x: number; y: number } => { const r = canvas.getBoundingClientRect(); return { x: (event.clientX - r.left) / r.width * LOGICAL_W, y: (event.clientY - r.top) / r.height * LOGICAL_H }; };
-    const hit = (x: number, y: number): string | null => {
+    const hitProp = (x: number, y: number): string | null => {
       let best: string | null = null, distance = Infinity;
       for (const item of design.props) { const d = Math.hypot(item.x - x, item.y - y); if (d < 13 * item.scale && d < distance) { best = item.id; distance = d; } }
       return best;
     };
+    const hitObject = (x: number, y: number): string | null => {
+      for (const item of [...design.objects].reverse()) {
+        const b = objectBounds(item); if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return item.id;
+      }
+      return null;
+    };
     canvas.addEventListener('pointerdown', event => {
-      const pointAt = point(event); const found = hit(pointAt.x, pointAt.y); selectedPropId = found;
-      if (found) { dragging = true; canvas.setPointerCapture(event.pointerId); }
-      redraw(); if (!found) options.onChanged();
+      const pointAt = point(event); const foundObject = hitObject(pointAt.x, pointAt.y), foundProp = foundObject ? null : hitProp(pointAt.x, pointAt.y);
+      selectedObjectId = foundObject; selectedPropId = foundProp;
+      if (foundObject || foundProp) { dragging = foundObject ? 'object' : 'prop'; canvas.setPointerCapture(event.pointerId); }
+      redraw(); if (!foundObject && !foundProp) options.onChanged();
     });
-    canvas.addEventListener('pointermove', event => { if (!dragging || !selectedPropId) return; const p = point(event); updateProp(selectedPropId, { x: p.x, y: p.y }); redraw(); });
-    const finish = (): void => { if (!dragging) return; dragging = false; options.onChanged(); };
+    canvas.addEventListener('pointermove', event => {
+      if (!dragging) return; const p = point(event);
+      if (dragging === 'object' && selectedObjectId) updateObject(selectedObjectId, { x: p.x, y: p.y });
+      else if (dragging === 'prop' && selectedPropId) updateProp(selectedPropId, { x: p.x, y: p.y });
+      redraw();
+    });
+    const finish = (): void => { if (!dragging) return; dragging = null; options.onChanged(); };
     canvas.addEventListener('pointerup', finish); canvas.addEventListener('pointercancel', finish);
     canvas.addEventListener('keydown', event => {
-      if (!selectedPropId || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-      event.preventDefault(); const prop = selected().props.find(item => item.id === selectedPropId); if (!prop) return;
+      if ((!selectedPropId && !selectedObjectId) || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      event.preventDefault(); const dx = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0, dy = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
       const step = event.shiftKey ? 8 : 2;
-      updateProp(prop.id, { x: prop.x + (event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0), y: prop.y + (event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0) }); redraw(); options.onChanged();
+      if (selectedObjectId) { const object = selected().objects.find(item => item.id === selectedObjectId); if (!object) return; updateObject(object.id, { x: object.x + dx * step, y: object.y + dy * step }); redraw(); options.onChanged(); return; }
+      const prop = selected().props.find(item => item.id === selectedPropId); if (!prop) return;
+      updateProp(prop.id, { x: prop.x + dx * step, y: prop.y + dy * step }); redraw(); options.onChanged();
     });
   };
 
@@ -130,7 +161,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
         el('i', { class: 'sc-theme-dot', style: `background:${SCENERY_THEMES[design.theme].accent}` }),
         el('span', {}, [el('strong', {}, [design.name]), el('small', {}, [`${SCENERY_THEME_LABELS[design.theme]} · ${design.props.length} 个装饰${design.id === workspace.activeId ? ' · 已应用' : ''}`])]),
       ]);
-      card.addEventListener('click', () => { selectedId = design.id; selectedPropId = null; options.onChanged(); }); list.append(card);
+      card.addEventListener('click', () => { selectedId = design.id; selectedPropId = null; selectedObjectId = null; options.onChanged(); }); list.append(card);
     }
     main.append(list);
 
@@ -147,11 +178,25 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
     for (const kind of Object.keys(SCENERY_PROP_LABELS) as SceneryPropKind[]) {
       const add = button(`+ ${SCENERY_PROP_LABELS[kind]}`, () => {
         const result = addSceneryProp(selected(), kind); if (!result.prop) { options.onStatus(`最多放置 ${MAX_SCENERY_PROPS} 个装饰。`); return; }
-        applyDesign(result.design); selectedPropId = result.prop.id; options.onStatus(`已添加${SCENERY_PROP_LABELS[kind]}；可直接拖动，也可在右侧精确调整。`); options.onChanged();
+        applyDesign(result.design); selectedPropId = result.prop.id; selectedObjectId = null; options.onStatus(`已添加${SCENERY_PROP_LABELS[kind]}；可直接拖动，也可在右侧精确调整。`); options.onChanged();
       }, 'ghost', design.props.length >= MAX_SCENERY_PROPS);
       tools.append(add);
     }
     main.append(tools);
+    const objectTools = el('div', { class: 'sc-object-tools' });
+    for (const kind of ['conch', 'pillar-west', 'pillar-east', 'shipwreck'] as SceneryObjectKind[]) {
+      const existing = design.objects.find(item => item.kind === kind);
+      const label = SCENERY_OBJECT_LABELS[kind];
+      objectTools.append(button(existing?.enabled ? `管理 · ${label}` : `启用 · ${label}`, () => {
+        let object = existing;
+        if (!object) {
+          object = defaultSceneryObjects().find(item => item.kind === kind)!;
+          applyDesign({ ...selected(), objects: [...selected().objects, object] });
+        } else if (!object.enabled) updateObject(object.id, { enabled: true });
+        selectedObjectId = object.id; selectedPropId = null; options.onStatus(`${label}已选中，可直接拖动或调整属性。`); options.onChanged();
+      }, existing?.enabled ? 'ghost' : ''));
+    }
+    main.append(el('div', { class: 'sc-object-bar' }, [el('strong', {}, ['功能与大型造景']), objectTools]));
 
     const canvas = el('canvas', { width: LOGICAL_W * RENDER_SCALE, height: LOGICAL_H * RENDER_SCALE, class: 'sc-preview-canvas', tabindex: 0, 'aria-label': '造景方案预览，可拖动装饰，方向键微调' });
     attachCanvas(canvas, design);
@@ -169,11 +214,35 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
     if (workspace.designs.length > 1) detail.append(el('div', { class: 'sp-action-row' }, [button('删除这个方案', () => {
       const remaining = workspace.designs.filter(item => item.id !== design.id);
       workspace = { ...workspace, designs: remaining, activeId: workspace.activeId === design.id ? remaining[0]!.id : workspace.activeId };
-      selectedId = remaining[0]!.id; selectedPropId = null; options.onStatus('方案已从列表移除；保存后才会从数据库删除。'); options.onChanged();
+      selectedId = remaining[0]!.id; selectedPropId = null; selectedObjectId = null; options.onStatus('方案已从列表移除；保存后才会从数据库删除。'); options.onChanged();
     }, 'ghost')]));
+    const objectList = el('div', { class: 'sc-object-list' }, [el('h3', {}, ['功能与大型造景'])]);
+    for (const object of design.objects) {
+      const row = el('button', { type: 'button', class: 'sc-object-row', 'aria-pressed': selectedObjectId === object.id }, [
+        el('span', {}, [SCENERY_OBJECT_LABELS[object.kind], el('small', {}, [object.enabled ? `${object.x}, ${object.y}` : '已取消'])]),
+        el('b', {}, [object.enabled ? '显示中' : '已隐藏']),
+      ]);
+      row.addEventListener('click', () => { selectedObjectId = object.id; selectedPropId = null; options.onChanged(); }); objectList.append(row);
+    }
+    detail.append(objectList);
     for (const error of errors) detail.append(el('p', { class: 'sp-error' }, [error]));
+    const object = design.objects.find(item => item.id === selectedObjectId);
     const prop = design.props.find(item => item.id === selectedPropId);
-    if (prop) {
+    if (object) {
+      const x = el('input', { type: 'number', class: 'sp-input', value: String(object.x), 'aria-label': '造景对象横坐标' });
+      const y = el('input', { type: 'number', class: 'sp-input', value: String(object.y), 'aria-label': '造景对象纵坐标' });
+      x.addEventListener('change', () => { updateObject(object.id, { x: Number(x.value) }); options.onChanged(); });
+      y.addEventListener('change', () => { updateObject(object.id, { y: Number(y.value) }); options.onChanged(); });
+      const actions = el('div', { class: 'sp-action-row' });
+      actions.append(button(object.enabled ? '取消这个造景' : '恢复显示', () => { updateObject(object.id, { enabled: !object.enabled }); options.onStatus(object.enabled ? `${SCENERY_OBJECT_LABELS[object.kind]}已取消；保存并应用后会从鱼缸移除。` : `${SCENERY_OBJECT_LABELS[object.kind]}已恢复。`); options.onChanged(); }, object.enabled ? 'ghost' : 'primary'));
+      if (object.kind === 'shipwreck') {
+        actions.append(button(object.layer === 'front' ? '位于前景' : '位于后景', () => { updateObject(object.id, { layer: object.layer === 'front' ? 'back' : 'front' }); options.onChanged(); }, 'ghost'));
+        actions.append(button(object.scale === 1 ? '放大到 2×' : '缩小到 1×', () => { updateObject(object.id, { scale: object.scale === 1 ? 2 : 1 }); options.onChanged(); }, 'ghost'));
+        actions.append(button(object.flip ? '已翻转' : '翻转', () => { updateObject(object.id, { flip: !object.flip }); options.onChanged(); }, 'ghost'));
+      }
+      detail.append(el('div', { class: 'sc-prop-card sc-object-card' }, [el('h3', {}, [`选中 · ${SCENERY_OBJECT_LABELS[object.kind]}`]), el('div', { class: 'sc-position' }, [el('label', {}, ['X ', x]), el('label', {}, ['Y ', y])]), actions,
+        el('p', { class: 'sc-note' }, [object.kind === 'conch' ? '海螺会同时控制绘制、悬停提示和点击聊天入口；取消后不会留下透明热区。' : object.kind === 'shipwreck' ? '沉船只影响观感，不占栖位。' : '盘龙柱坐标会同步给 Pond；移动后阿曜会围绕新位置盘旋，取消后不会选择该柱。'])]));
+    } else if (prop) {
       const x = el('input', { type: 'number', class: 'sp-input', min: 10, max: 310, value: String(prop.x), 'aria-label': '装饰横坐标' });
       const y = el('input', { type: 'number', class: 'sp-input', min: 78, max: 262, value: String(prop.y), 'aria-label': '装饰纵坐标' });
       x.addEventListener('change', () => { updateProp(prop.id, { x: Number(x.value) }); options.onChanged(); });
@@ -187,7 +256,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
     } else {
       detail.append(el('div', { class: 'sc-help' }, [el('strong', {}, ['怎样设计']), el('p', {}, ['1. 选一个方案，或新建/复制。']), el('p', {}, ['2. 从上方添加装饰，在预览里拖动；选中后可在右侧调整层级、大小和翻转。']), el('p', {}, ['3. 水体主题影响整体色调，所有装饰都限制在可摆放区域内。']), el('p', {}, ['4. “保存并应用”会写入本机数据库并立即更新鱼缸。'])]));
     }
-    detail.append(el('div', { class: 'sc-fixed-note' }, [el('strong', {}, ['固定交互区']), el('p', {}, ['石洞、左侧海草、右侧粉珊瑚、两根盘龙柱和顶部龙门不参与拖动，避免造景方案改变栖位几何和鱼的寻路。'])]));
+    detail.append(el('div', { class: 'sc-fixed-note' }, [el('strong', {}, ['固定生态地形']), el('p', {}, ['石洞、左侧海草和右侧粉珊瑚与礁石画面、裁切动画和寻路绑定，继续固定。海螺、两根盘龙柱和沉船可以移动或取消；顶部龙门属于化龙仪式，始终固定。'])]));
     return detail;
   };
 
@@ -199,9 +268,11 @@ export const sceneryStudioCss = `
 .sc-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:10px; } .sc-head h2 { margin:0; font-size:18px; } .sc-head p { margin:4px 0 0; color:var(--mist-300); font-size:10px; line-height:1.5; max-width:52ch; }
 .sc-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:6px; margin-bottom:10px; } .sc-card { appearance:none; border:2px solid #2c6b76; background:var(--sea-850); color:var(--cream-100); display:flex; align-items:center; gap:8px; padding:8px; text-align:left; } .sc-card[aria-pressed='true'] { border-color:var(--gold-300); background:#173b43; } .sc-theme-dot { width:18px; height:28px; border:2px solid #04161b; flex-shrink:0; } .sc-card span { display:grid; gap:2px; min-width:0; } .sc-card strong { font-size:11px; } .sc-card small { color:var(--mist-300); font-size:9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sc-meta { display:grid; grid-template-columns:minmax(0,1fr) 120px; gap:6px; margin-bottom:8px; } .sc-meta label { display:grid; gap:3px; min-width:0; font-size:9px; color:var(--mint-300); } .sc-meta label.wide { grid-column:1 / -1; } .sc-meta .sp-input,.sc-meta .sp-filter { width:100%; min-width:0; }
-.sc-tools { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; } .sc-preview-frame { position:relative; border:2px solid #4b919a; background:#04161b; max-width:640px; } .sc-preview-canvas { display:block; width:100%; height:auto; aspect-ratio:8 / 7; image-rendering:pixelated; cursor:grab; touch-action:none; } .sc-preview-canvas:active { cursor:grabbing; } .sc-preview-hint { position:absolute; left:7px; bottom:6px; padding:3px 6px; background:#04161bcc; color:var(--mist-300); font-size:9px; pointer-events:none; }
+.sc-tools { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; } .sc-object-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin:0 0 8px; padding:7px; border:1px solid #2c6b76; background:#0a2128; } .sc-object-bar > strong { color:var(--mint-300); font-size:9px; } .sc-object-tools { display:flex; flex-wrap:wrap; gap:5px; }
+.sc-preview-frame { position:relative; border:2px solid #4b919a; background:#04161b; max-width:640px; } .sc-preview-canvas { display:block; width:100%; height:auto; aspect-ratio:8 / 7; image-rendering:pixelated; cursor:grab; touch-action:none; } .sc-preview-canvas:active { cursor:grabbing; } .sc-preview-hint { position:absolute; left:7px; bottom:6px; padding:3px 6px; background:#04161bcc; color:var(--mist-300); font-size:9px; pointer-events:none; }
 .sc-save-row { justify-content:flex-end; } .sc-detail h2 { margin:0 0 5px; font-size:18px; } .sc-detail-copy { color:var(--mist-300); font-size:10px; line-height:1.5; margin:0 0 10px; } .sc-summary { display:grid; grid-template-columns:1fr auto; gap:5px 8px; font-size:10px; color:var(--mist-300); margin:8px 0 12px; } .sc-summary b { color:var(--gold-200); }
 .sc-prop-card { border:2px solid #2c6b76; background:var(--sea-850); padding:9px; margin:9px 0; } .sc-prop-card h3 { margin:0 0 7px; } .sc-position { display:grid; grid-template-columns:1fr 1fr; gap:6px; } .sc-position label { display:flex; align-items:center; gap:4px; font-size:9px; color:var(--mist-300); } .sc-position input { width:100%; min-width:0; }
 .sc-help,.sc-fixed-note { border:1px solid #2c6b76; padding:8px; margin-top:9px; background:#0a2128; } .sc-help strong,.sc-fixed-note strong { color:var(--mint-300); font-size:10px; } .sc-help p,.sc-fixed-note p { margin:5px 0 0; color:var(--mist-300); font-size:9px; line-height:1.55; }
+.sc-object-list { display:grid; gap:4px; margin:8px 0 10px; } .sc-object-list h3 { margin:0 0 2px; } .sc-object-row { appearance:none; border:1px solid #2c6b76; background:var(--sea-850); color:var(--cream-100); display:flex; justify-content:space-between; align-items:center; gap:6px; padding:6px; text-align:left; } .sc-object-row[aria-pressed='true'] { border-color:var(--gold-300); background:#173b43; } .sc-object-row span { display:grid; gap:2px; font-size:10px; } .sc-object-row small { color:var(--mist-300); font:8px var(--font-pixel); } .sc-object-row b { color:var(--gold-200); font-size:8px; } .sc-note { margin:7px 0 0; color:var(--mist-300); font-size:9px; line-height:1.5; }
 @media (max-width:760px) { .sc-head { flex-direction:column; } .sc-meta { grid-template-columns:1fr 1fr; } }
 `;

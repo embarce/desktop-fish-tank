@@ -3,10 +3,24 @@
 export type SceneryTheme = 'reef' | 'kelp' | 'dusk' | 'jade';
 export type SceneryPropKind = 'shell' | 'starfish' | 'pebble' | 'grass' | 'coral-chip' | 'lantern';
 export type SceneryLayer = 'back' | 'front';
+export type SceneryObjectKind = 'conch' | 'pillar-west' | 'pillar-east' | 'shipwreck';
 
 export interface SceneryProp {
   id: string;
   kind: SceneryPropKind;
+  x: number;
+  y: number;
+  layer: SceneryLayer;
+  scale: 1 | 2;
+  flip: boolean;
+}
+
+/** Movable functional or large scenery. Ecological island spots remain fixed in `scenery.ts`. */
+export interface SceneryObject {
+  id: string;
+  kind: SceneryObjectKind;
+  enabled: boolean;
+  /** Conch = sprite top-left; pillars = column top; shipwreck = hull centre. */
   x: number;
   y: number;
   layer: SceneryLayer;
@@ -21,6 +35,7 @@ export interface SceneryDesign {
   description: string;
   theme: SceneryTheme;
   props: SceneryProp[];
+  objects: SceneryObject[];
   createdAt: string;
   updatedAt: string;
 }
@@ -46,6 +61,12 @@ export const SCENERY_PROP_LABELS: Record<SceneryPropKind, string> = {
   shell: '贝壳', starfish: '海星', pebble: '卵石', grass: '短草', 'coral-chip': '珊瑚枝', lantern: '潮灯',
 };
 
+export const SCENERY_OBJECT_LABELS: Record<SceneryObjectKind, string> = {
+  conch: '神奇海螺', 'pillar-west': '西侧盘龙柱', 'pillar-east': '东侧盘龙柱', shipwreck: '沉船',
+};
+
+export const DEFAULT_PILLAR_HEIGHTS: Record<'pillar-west' | 'pillar-east', number> = { 'pillar-west': 174, 'pillar-east': 146 };
+
 export const SCENERY_THEMES: Record<SceneryTheme, { water: string; overlay: string; accent: string; paper: string }> = {
   reef: { water: '#0a3947', overlay: '#f7efd900', accent: '#f2ca84', paper: '#143842' },
   kelp: { water: '#0c4140', overlay: '#4f9f6b16', accent: '#a8d77a', paper: '#123b36' },
@@ -58,23 +79,41 @@ function prop(id: string, kind: SceneryPropKind, x: number, y: number, layer: Sc
   return { id, kind, x, y, layer, scale, flip };
 }
 
+function sceneryObject(kind: SceneryObjectKind, x: number, y: number, enabled = true, layer: SceneryLayer = kind === 'shipwreck' ? 'back' : 'front'): SceneryObject {
+  return { id: kind, kind, enabled, x, y, layer, scale: 1, flip: false };
+}
+
+export function defaultSceneryObjects(): SceneryObject[] {
+  return [
+    sceneryObject('shipwreck', 236, 205, false, 'back'),
+    sceneryObject('conch', 94, 232, true, 'front'),
+    sceneryObject('pillar-west', 136, 72, true, 'back'),
+    sceneryObject('pillar-east', 206, 98, true, 'back'),
+  ];
+}
+
 export function defaultSceneryWorkspace(now = new Date()): SceneryWorkspace {
   const stamp = nowIso(now);
   const designs: SceneryDesign[] = [
     {
-      id: 'scenery-classic', version: 1, name: '默认礁景', description: '保留原来的礁石岛构图，不加多余装饰。', theme: 'reef', props: [], createdAt: stamp, updatedAt: stamp,
+      id: 'scenery-classic', version: 1, name: '默认礁景', description: '保留原来的礁石岛构图，不加多余装饰。', theme: 'reef', props: [], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-kelp', version: 1, name: '海藻庭院', description: '短草、卵石和贝壳沿礁床两侧展开，适合群游鱼。', theme: 'kelp',
-      props: [prop('kelp-1', 'grass', 44, 216, 'front'), prop('kelp-2', 'grass', 90, 232, 'back'), prop('kelp-3', 'pebble', 122, 246), prop('kelp-4', 'shell', 212, 246), prop('kelp-5', 'starfish', 278, 235, 'front'), prop('kelp-6', 'lantern', 270, 132, 'front')], createdAt: stamp, updatedAt: stamp,
+      props: [prop('kelp-1', 'grass', 44, 216, 'front'), prop('kelp-2', 'grass', 90, 232, 'back'), prop('kelp-3', 'pebble', 122, 246), prop('kelp-4', 'shell', 212, 246), prop('kelp-5', 'starfish', 278, 235, 'front'), prop('kelp-6', 'lantern', 270, 132, 'front')], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-dusk', version: 1, name: '暮色珊瑚', description: '紫调水体配以珊瑚枝和一盏暖灯。', theme: 'dusk',
-      props: [prop('dusk-1', 'coral-chip', 32, 226), prop('dusk-2', 'coral-chip', 286, 216, 'back', 2, true), prop('dusk-3', 'lantern', 222, 128, 'front'), prop('dusk-4', 'starfish', 118, 244, 'front'), prop('dusk-5', 'pebble', 74, 246)], createdAt: stamp, updatedAt: stamp,
+      props: [prop('dusk-1', 'coral-chip', 32, 226), prop('dusk-2', 'coral-chip', 286, 216, 'back', 2, true), prop('dusk-3', 'lantern', 222, 128, 'front'), prop('dusk-4', 'starfish', 118, 244, 'front'), prop('dusk-5', 'pebble', 74, 246)], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-jade', version: 1, name: '青玉浅滩', description: '更清亮的浅水色，海星和贝壳分成前后两层。', theme: 'jade',
-      props: [prop('jade-1', 'shell', 38, 238, 'front'), prop('jade-2', 'starfish', 76, 247), prop('jade-3', 'grass', 116, 224), prop('jade-4', 'pebble', 226, 247), prop('jade-5', 'coral-chip', 282, 222, 'back', 1, true)], createdAt: stamp, updatedAt: stamp,
+      props: [prop('jade-1', 'shell', 38, 238, 'front'), prop('jade-2', 'starfish', 76, 247), prop('jade-3', 'grass', 116, 224), prop('jade-4', 'pebble', 226, 247), prop('jade-5', 'coral-chip', 282, 222, 'back', 1, true)], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
+    },
+    {
+      id: 'scenery-wreck', version: 1, name: '沉船秘境', description: '礁床后方停着一艘长满海藻的小沉船，海螺和双柱仍可自由调整。', theme: 'kelp',
+      props: [prop('wreck-1', 'grass', 58, 224, 'front'), prop('wreck-2', 'shell', 92, 247, 'front'), prop('wreck-3', 'lantern', 188, 150, 'front'), prop('wreck-4', 'coral-chip', 288, 226, 'back', 1, true)],
+      objects: defaultSceneryObjects().map(item => item.kind === 'shipwreck' ? { ...item, enabled: true, x: 236, y: 205 } : item), createdAt: stamp, updatedAt: stamp,
     },
   ];
   return { formatVersion: 1, revision: 1, activeId: 'scenery-classic', designs };
@@ -91,8 +130,38 @@ export function clampSceneryProp(source: SceneryProp): SceneryProp {
   };
 }
 
+export function clampSceneryObject(source: SceneryObject): SceneryObject {
+  const kind = source.kind;
+  const bounds = kind === 'pillar-west' || kind === 'pillar-east'
+    ? { xMin: 28, xMax: 292, yMin: 52, yMax: 128 }
+    : kind === 'shipwreck'
+      ? { xMin: 56, xMax: 264, yMin: 145, yMax: 246 }
+      : { xMin: 12, xMax: 300, yMin: 82, yMax: 254 };
+  return {
+    ...source,
+    enabled: Boolean(source.enabled),
+    x: Math.round(Math.max(bounds.xMin, Math.min(bounds.xMax, source.x))),
+    y: Math.round(Math.max(bounds.yMin, Math.min(bounds.yMax, source.y))),
+    scale: kind === 'shipwreck' && source.scale === 2 ? 2 : 1,
+    flip: kind === 'shipwreck' ? Boolean(source.flip) : false,
+    layer: kind === 'shipwreck' ? (source.layer === 'front' ? 'front' : 'back') : kind === 'conch' ? 'front' : 'back',
+  };
+}
+
 export function activeScenery(workspace: SceneryWorkspace): SceneryDesign {
   return workspace.designs.find(design => design.id === workspace.activeId) ?? workspace.designs[0] ?? defaultSceneryWorkspace().designs[0]!;
+}
+
+export function sceneryConch(design: SceneryDesign): SceneryObject | undefined {
+  return design.objects.find(item => item.kind === 'conch' && item.enabled);
+}
+
+/** Convert enabled pillar objects into the same shape Pond already consumes. */
+export function sceneryPillars(design: SceneryDesign): Array<{ id: string; label: string; latin: string; blurb: string; x: number; top: number; bottom: number; halfWidth: number }> {
+  return design.objects.filter(item => item.enabled && (item.kind === 'pillar-west' || item.kind === 'pillar-east')).map(item => ({
+    id: item.kind, label: '盘龙柱', latin: 'DRAGON PILLAR', x: item.x, top: item.y, bottom: item.y + DEFAULT_PILLAR_HEIGHTS[item.kind as 'pillar-west' | 'pillar-east'], halfWidth: 6,
+    blurb: item.kind === 'pillar-west' ? '一根从沙里立起来的玉柱，柱身箍着金环。轻点柱子，守护龙会游过来绕着它盘旋而上。' : '矮一些的玉柱，柱头雕着云纹。守护龙盘累了会换到另一根柱子上歇歇。',
+  }));
 }
 
 export function createSceneryDesign(workspace: SceneryWorkspace, preset: SceneryDesign | null, name: string, now = new Date()): { workspace: SceneryWorkspace; design: SceneryDesign } {
@@ -101,8 +170,8 @@ export function createSceneryDesign(workspace: SceneryWorkspace, preset: Scenery
   while (workspace.designs.some(item => item.id === id)) id = `scenery-${Date.now().toString(36)}-${index++}`;
   const cleanName = name.trim().slice(0, 24) || '未命名造景';
   const design: SceneryDesign = preset
-    ? { ...JSON.parse(JSON.stringify(preset)) as SceneryDesign, id, version: 1, name: cleanName, createdAt: stamp, updatedAt: stamp, props: (preset.props ?? []).map((item, i) => clampSceneryProp({ ...item, id: `${id}-prop-${i + 1}` })) }
-    : { id, version: 1, name: cleanName, description: '从固定礁石构图开始，用自己的装饰完成方案。', theme: 'reef', props: [], createdAt: stamp, updatedAt: stamp };
+    ? { ...JSON.parse(JSON.stringify(preset)) as SceneryDesign, id, version: 1, name: cleanName, createdAt: stamp, updatedAt: stamp, props: (preset.props ?? []).map((item, i) => clampSceneryProp({ ...item, id: `${id}-prop-${i + 1}` })), objects: (preset.objects ?? defaultSceneryObjects()).map(item => clampSceneryObject({ ...item, id: `${id}-${item.kind}` })) }
+    : { id, version: 1, name: cleanName, description: '从固定礁石构图开始，用自己的装饰完成方案。', theme: 'reef', props: [], objects: defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp };
   return { workspace: { ...workspace, activeId: id, designs: [...workspace.designs, design] }, design };
 }
 
@@ -143,6 +212,13 @@ export function validateSceneryDesign(design: SceneryDesign): string[] {
     if (!Number.isFinite(item.x) || !Number.isFinite(item.y) || item.x < SCENERY_BOUNDS.xMin || item.x > SCENERY_BOUNDS.xMax || item.y < SCENERY_BOUNDS.yMin || item.y > SCENERY_BOUNDS.yMax) errors.push(`「${SCENERY_PROP_LABELS[item.kind] ?? item.kind}」超出可摆放区域`);
     if (item.scale !== 1 && item.scale !== 2) errors.push('装饰缩放只支持 1× 或 2×');
   }
+  const objectIds = new Set<string>();
+  for (const item of design.objects) {
+    if (!item.id || objectIds.has(item.id)) errors.push('造景对象 ID 重复');
+    objectIds.add(item.id);
+    if (!(item.kind in SCENERY_OBJECT_LABELS)) errors.push('包含不支持的功能造景');
+    if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) errors.push('功能造景位置无效');
+  }
   return errors;
 }
 
@@ -162,7 +238,8 @@ export function importSceneryPackage(workspace: SceneryWorkspace, raw: unknown, 
   const design: SceneryDesign = {
     id, version: 1, name: candidate.name.trim().slice(0, 24) || '导入的造景', description: typeof candidate.description === 'string' ? candidate.description.trim().slice(0, 160) : '',
     theme: (candidate.theme && candidate.theme in SCENERY_THEME_LABELS ? candidate.theme : 'reef') as SceneryTheme,
-    props: candidate.props.map((item, index) => clampSceneryProp({ ...(item as SceneryProp), id: typeof (item as SceneryProp).id === 'string' ? (item as SceneryProp).id : `import-${index}` })), createdAt: stamp, updatedAt: stamp,
+    props: candidate.props.map((item, index) => clampSceneryProp({ ...(item as SceneryProp), id: typeof (item as SceneryProp).id === 'string' ? (item as SceneryProp).id : `import-${index}` })),
+    objects: Array.isArray(candidate.objects) ? candidate.objects.map(item => clampSceneryObject(item as SceneryObject)) : defaultSceneryObjects(), createdAt: stamp, updatedAt: stamp,
   };
   const errors = validateSceneryDesign(design);
   if (errors.length) return { workspace, errors };
@@ -172,7 +249,7 @@ export function importSceneryPackage(workspace: SceneryWorkspace, raw: unknown, 
 export function normalizeSceneryWorkspace(raw: unknown): SceneryWorkspace {
   if (!raw || typeof raw !== 'object') return defaultSceneryWorkspace();
   const value = raw as Partial<SceneryWorkspace>;
-  const designs = Array.isArray(value.designs) ? value.designs.filter(item => item && typeof item.id === 'string' && Array.isArray(item.props)).map(item => ({ ...item, props: item.props.map(clampSceneryProp) })) : [];
+  const designs = Array.isArray(value.designs) ? value.designs.filter(item => item && typeof item.id === 'string' && Array.isArray(item.props)).map(item => ({ ...item, props: item.props.map(clampSceneryProp), objects: Array.isArray(item.objects) ? item.objects.map(clampSceneryObject) : defaultSceneryObjects() })) : [];
   if (!designs.length) return defaultSceneryWorkspace();
   const activeId = designs.some(item => item.id === value.activeId) ? value.activeId ?? designs[0]!.id : designs[0]!.id;
   return { formatVersion: 1, revision: Number.isFinite(value.revision) ? Number(value.revision) : 1, activeId, designs };

@@ -1,6 +1,6 @@
 import { drawBubble, drawFish, drawPellet, drawRipple, creatureDesign, fireworkColor, paintDragon, DRAGON_BODY_RADIUS, type CreatureKind, type DragonNode, type DragonPose, type Stage, type SurfacePop, LOGICAL_W, LOGICAL_H } from '../theme/art';
 import { clampResidentSelection, DEFAULT_FISH_ROSTER, residentRoster, residentSelectionKey, type ResidentSelection, type ResidentSpecies } from './model';
-import { CAVE_CLIP, GATE, gateAt, PILLARS, pillarAt, SPOT_BY_ID, SPOTS, spotAt, type PillarDef, type SpotDef, type SpotId } from './scenery';
+import { CAVE_CLIP, GATE, gateAt, PILLARS, SPOT_BY_ID, SPOTS, spotAt, type PillarDef, type SpotDef, type SpotId } from './scenery';
 import { koiQualified, koiStage, type KoiStage } from './ascension';
 import { creatureClimate, HEAT_VENTS, HEAT_VENT_INDEXES, WATER_SURFACE_Y, type HabitatState } from './habitat';
 
@@ -361,6 +361,7 @@ export class Pond {
   private selection: ResidentSelection = clampResidentSelection(undefined);
   private appearances: Record<string, ResidentAppearance> = {};
   private extras: ExtraResident[] = [];
+  private pillars: readonly PillarDef[] = PILLARS;
 
   constructor(selection: ResidentSelection = clampResidentSelection(undefined), unlocked = false) {
     this.selection = clampResidentSelection(selection);
@@ -399,6 +400,14 @@ export class Pond {
     const before = JSON.stringify(this.extras), after = JSON.stringify(next);
     this.extras = JSON.parse(after) as ExtraResident[];
     if (before !== after) { this.cancelLeap(); this.fish = this.buildSchool(); }
+  }
+
+  /** Apply pillar positions and enabled state from the active scenery scheme. */
+  setPillars(next: readonly PillarDef[]): void {
+    const before = JSON.stringify(this.pillars);
+    this.pillars = next.map(item => ({ ...item }));
+    if (before === JSON.stringify(this.pillars)) return;
+    for (const fish of this.fish) if (fish.dragon) { fish.dragon.coil = null; fish.dragon.pose = null; fish.dragon.coilIn = Math.max(4, fish.dragon.coilIn); }
   }
 
   /** The koi's progress and the guardian dragon's lock, as last told to the pond. */
@@ -545,7 +554,7 @@ export class Pond {
    *  A roost (bedtime) instead starts at the foot of the column and always climbs upward. */
   private startCoil(fish: Fish, pillar: number, roost = false): void {
     const body = fish.dragon; if (!body) return;
-    const def = PILLARS[pillar]!;
+    const def = this.pillars[pillar]; if (!def) return;
     const reach = def.halfWidth + DRAGON_BODY_RADIUS + .5;
     const foot = Math.min(def.bottom - 14, SWIM.yMax - 6);
     body.coil = {
@@ -568,12 +577,20 @@ export class Pond {
   /** The pillar the dragon roosts on for the night: the one nearest to where it is drifting. */
   private sleepPillar(fish: Fish): number {
     let best = 0, bestD = Infinity;
-    for (let i = 0; i < PILLARS.length; i++) {
-      const pillar = PILLARS[i]!;
+    if (!this.pillars.length) return -1;
+    for (let i = 0; i < this.pillars.length; i++) {
+      const pillar = this.pillars[i]!;
       const d = Math.hypot(fish.x - pillar.x, (fish.y - (pillar.top + pillar.bottom) / 2) * .3);
       if (d < bestD) { bestD = d; best = i; }
     }
     return best;
+  }
+
+  private pillarAtLayout(x: number, y: number): PillarDef | null {
+    for (const pillar of this.pillars) {
+      if (Math.abs(x - pillar.x) <= pillar.halfWidth + 5 && y >= pillar.top - 2 && y <= pillar.bottom) return pillar;
+    }
+    return null;
   }
 
   /** Let go of the column and swim off on a fresh waypoint; the body unwinds by itself. */
@@ -643,7 +660,7 @@ export class Pond {
     while (yaw > Math.PI) yaw -= TAU; while (yaw < -Math.PI) yaw += TAU;
     const perched = body.coil?.phase === 'rest' ? Math.sin(this.sway * .9) * .3 : 0;
     const headZ = body.coil ? Math.cos(body.coil.theta) : 1;
-    body.pose = { nodes, angle: fish.angle + clamp(yaw, -.34, .34) + perched, headZ, time: this.sway, pillarX: body.coil ? PILLARS[body.coil.pillar]!.x : null, facing: fish.dir === 1 };
+    body.pose = { nodes, angle: fish.angle + clamp(yaw, -.34, .34) + perched, headZ, time: this.sway, pillarX: body.coil ? this.pillars[body.coil.pillar]?.x ?? null : null, facing: fish.dir === 1 };
     body.poseFrame = this.frame;
     return body.pose;
   }
@@ -829,7 +846,7 @@ export class Pond {
         blurb: `${occupantName}${sleeping ? '正睡在' : '正待在'}${spot.label}里。${occupant.displayBlurb ?? spot.blurb}`,
       };
     }
-    const pillar = pillarAt(x, y);
+    const pillar = this.pillarAtLayout(x, y);
     if (pillar) return { name: pillar.label, latin: pillar.latin, blurb: pillar.blurb };
     const koi = this.koiInfo();
     if (koi && this.gateVisible() && gateAt(x, y)) return { name: GATE.label, latin: GATE.latin, blurb: GATE.blurb, koi, gate: true };
@@ -845,7 +862,7 @@ export class Pond {
     const spot = spotAt(x, y);
     if (spot) return this.tapSpot(spot);
     if (this.gateVisible() && gateAt(x, y)) return this.beginGateLeap();
-    const pillar = pillarAt(x, y);
+    const pillar = this.pillarAtLayout(x, y);
     if (pillar) return this.tapPillar(pillar, y);
     this.ripples.push({ x, y, age: 0, size: 15 });
     this.taps++;
@@ -938,7 +955,7 @@ export class Pond {
     if (!dragon) return { kind: 'pillar', pillar: pillar.id, action: 'none' };
     if (this.resting || dragon.hide) return { kind: 'pillar', pillar: pillar.id, action: 'sleeping' };
     dragon.startle = 0; dragon.target = 0;
-    this.startCoil(dragon, PILLARS.indexOf(pillar));
+    this.startCoil(dragon, this.pillars.indexOf(pillar));
     return { kind: 'pillar', pillar: pillar.id, action: 'summoned' };
   }
 
@@ -1135,7 +1152,7 @@ export class Pond {
           // Flow shortens the wait between wraps (busy 15%, surge 25%); heat prefers the cool jade pillars.
           const coilSpeed = (flowStage === 'surge' ? 1.25 : flowStage === 'busy' ? 1.15 : 1) * (heatStage === 'hot' || heatStage === 'boiling' ? 1.2 : 1);
           body.coilIn -= safeDt * coilSpeed;
-          if (body.coilIn <= 0) this.startCoil(fish, body.wraps % PILLARS.length);
+          if (body.coilIn <= 0 && this.pillars.length) this.startCoil(fish, body.wraps % this.pillars.length);
         }
         // Wrapped around a column the body holds still, breathing; coiled on it, it sways lazily.
         // Coming off the pillar the wave fades back in slowly: the tail is still lying on the
@@ -1207,7 +1224,7 @@ export class Pond {
         // Wrapping a pillar: ride the helix around its axis. The head follows the curve's
         // tangent plus a pull back onto it, and the wrap only advances by however far the
         // head really moved, so the body that trails behind lays itself around the column.
-        const coil = body.coil; const def = PILLARS[coil.pillar]!;
+        const coil = body.coil; const def = this.pillars[coil.pillar]; if (!def) { this.endCoil(fish); continue; }
         const reach = def.halfWidth + DRAGON_BODY_RADIUS + .5;
         const pitch = coil.pitch;
         // Aim a little further round the column than the head already is, so there is always
@@ -1261,7 +1278,8 @@ export class Pond {
           if (depthBias > 0) ty = clamp(ty + depthBias, SWIM.yMin + 6, SWIM.yMax - 2);
           // Turtles drift toward the jade pillars' shade when the water is warm.
           if (isTurtle && (heatStage === 'hot' || heatStage === 'boiling')) {
-            const shadeX = Math.abs(PILLARS[0]!.x - tx) <= Math.abs(PILLARS[1]!.x - tx) ? PILLARS[0]!.x : PILLARS[1]!.x;
+            const first = this.pillars[0], last = this.pillars[this.pillars.length - 1];
+            const shadeX = first && last ? (Math.abs(first.x - tx) <= Math.abs(last.x - tx) ? first.x : last.x) : tx;
             tx += (shadeX - tx) * .35;
           }
         }

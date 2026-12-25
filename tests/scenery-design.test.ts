@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { Pond } from '../src/app/domain/pond';
 import {
   MAX_SCENERY_PROPS, activeScenery, addSceneryProp, createSceneryDesign, defaultSceneryWorkspace,
   importSceneryPackage, normalizeSceneryWorkspace, saveSceneryAsVersion, sceneryPackage,
-  updateSceneryDesign, validateSceneryDesign,
+  sceneryConch, sceneryPillars, updateSceneryDesign, validateSceneryDesign,
 } from '../src/app/domain/scenery-design';
 
 const DAY = new Date('2026-12-25T10:00:00Z');
@@ -10,9 +11,11 @@ const DAY = new Date('2026-12-25T10:00:00Z');
 describe('scenery schemes', () => {
   it('starts with a classic applied scheme and useful editable presets', () => {
     const workspace = defaultSceneryWorkspace(DAY);
-    expect(workspace.designs).toHaveLength(4);
+    expect(workspace.designs).toHaveLength(5);
     expect(activeScenery(workspace).id).toBe('scenery-classic');
     expect(workspace.designs.find(item => item.id === 'scenery-kelp')?.props.length).toBeGreaterThanOrEqual(4);
+    expect(activeScenery(workspace).objects.map(item => item.kind)).toEqual(expect.arrayContaining(['conch', 'pillar-west', 'pillar-east', 'shipwreck']));
+    expect(workspace.designs.find(item => item.id === 'scenery-wreck')?.objects.find(item => item.kind === 'shipwreck')?.enabled).toBe(true);
   });
 
   it('creates, copies and versions schemes without changing the applied scheme until explicitly saved', () => {
@@ -50,6 +53,22 @@ describe('scenery schemes', () => {
     const design = workspace.designs[0]!;
     const bad = { ...design, props: [{ id: 'x', kind: 'script', x: 10, y: 80, layer: 'front', scale: 1, flip: false }] };
     expect(validateSceneryDesign(bad as typeof design).join('；')).toContain('不支持的装饰类型');
-    expect(normalizeSceneryWorkspace({ formatVersion: 1, designs: [] }).designs).toHaveLength(4);
+    expect(normalizeSceneryWorkspace({ formatVersion: 1, designs: [] }).designs).toHaveLength(5);
+  });
+
+  it('moves and cancels functional objects without taking down ecological spots', () => {
+    const workspace = defaultSceneryWorkspace(DAY);
+    const design = workspace.designs[0]!;
+    expect(sceneryConch(design)?.x).toBe(94);
+    expect(sceneryPillars(design).map(item => item.x)).toEqual([136, 206]);
+    const moved = { ...design, objects: design.objects.map(item => item.kind === 'conch' ? { ...item, enabled: false } : item.kind === 'pillar-west' ? { ...item, x: 112 } : item) };
+    expect(sceneryConch(moved)).toBeUndefined();
+    expect(sceneryPillars(moved).find(item => item.id === 'pillar-west')?.x).toBe(112);
+
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    pond.setPillars([]);
+    expect(pond.tap(136, 150).kind).toBe('water');
+    pond.setPillars(sceneryPillars({ ...moved, objects: moved.objects.map(item => item.kind === 'pillar-west' ? { ...item, enabled: true } : item) }));
+    expect(pond.tap(112, 150)).toMatchObject({ kind: 'pillar', action: 'summoned' });
   });
 });

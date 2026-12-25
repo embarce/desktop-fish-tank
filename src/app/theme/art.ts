@@ -1682,15 +1682,19 @@ export interface ConchPaintOptions {
   glow?: 'off' | 'blink' | 'steady';
   /** Only used when glow is `blink`; true for the brief lit beat. */
   lit?: boolean;
+  /** Top-left sprite origin. Defaults to the classic reef placement. */
+  x?: number;
+  y?: number;
 }
 
 /** Paint the conch on the foreground sand, after the reef and moving plants. */
 export function paintConch(ctx: CanvasRenderingContext2D, opts: ConchPaintOptions = {}): void {
   const frame = opts.frame ?? 0;
   const glow = opts.glow ?? 'off';
-  drawSprite(ctx, pixCanvas(`conch:${frame}`, () => conchPix(frame)), CONCH.sprite.x, CONCH.sprite.y);
+  const originX = opts.x ?? CONCH.sprite.x, originY = opts.y ?? CONCH.sprite.y;
+  drawSprite(ctx, pixCanvas(`conch:${frame}`, () => conchPix(frame)), originX, originY);
   if (glow === 'off') return;
-  const x = CONCH.sprite.x + CONCH_MOUTH.x, y = CONCH.sprite.y + CONCH_MOUTH.y;
+  const x = originX + CONCH_MOUTH.x, y = originY + CONCH_MOUTH.y;
   if (glow === 'steady') {
     ctx.fillStyle = '#fff2c4';
     ctx.fillRect(x, y, 2, 2);
@@ -2012,8 +2016,8 @@ function buildPillar(def: PillarDef): Pix {
 }
 
 /** The pillars, drawn between the dragon's back layer and its front layer. */
-export function paintPillars(ctx: CanvasRenderingContext2D): void {
-  for (const pillar of PILLARS) {
+export function paintPillars(ctx: CanvasRenderingContext2D, pillars: readonly PillarDef[] = PILLARS): void {
+  for (const pillar of pillars) {
     const sprite = pixCanvas(`pillar:${pillar.id}`, () => buildPillar(pillar));
     drawSprite(ctx, sprite, pillar.x - sprite.width / 2, pillar.top - 3);
   }

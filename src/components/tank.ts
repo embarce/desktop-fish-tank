@@ -1,5 +1,5 @@
 import { Pond, type PondEvent, type TapOutcome } from '../app/domain/pond';
-import { CONCH, SPOT_BY_ID, conchAt } from '../app/domain/scenery';
+import { CONCH, PILLARS, SPOT_BY_ID, type PillarDef } from '../app/domain/scenery';
 import type { ConchStatus } from '../app/domain/model';
 import { KOI_STAGE_LABELS, koiAgeText, koiCountdownText, koiStageUpText, koiYoungText, pickBlessing } from '../app/domain/ascension';
 import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion, type CompanionState } from '../app/domain/companion';
@@ -13,15 +13,18 @@ import { PondAudio } from '../app/lib/audio';
 import { el, ICON } from '../app/lib/dom';
 import { clipTime, formatBytes } from '../app/domain/status';
 import { ACHIEVEMENT_BY_ID, SYSTEM_SPECIES, activeCreature, compiledVisual, completeKoiAscension, formOf, speciesById, type CodexState } from '../app/domain/species';
-import { activeScenery, type SceneryDesign } from '../app/domain/scenery-design';
+import { activeScenery, sceneryConch, sceneryPillars, type SceneryDesign, type SceneryObject } from '../app/domain/scenery-design';
 import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
-import { paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
+import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
 import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
   root.innerHTML = `<style>${tankCSS}</style>`;
+  let sceneryDesign: SceneryDesign | null = null;
+  let activePillars: readonly PillarDef[] = PILLARS;
+  let conchObject: SceneryObject | null = { id: 'conch', kind: 'conch', enabled: true, x: CONCH.sprite.x, y: CONCH.sprite.y, layer: 'front', scale: 1, flip: false };
   const scene = el('div', { class: 'aquarium', 'aria-label': '潮汐窗的像素礁石岛', role: 'group' });
   const canvas = el('canvas', { width: LOGICAL_W * RENDER_SCALE, height: LOGICAL_H * RENDER_SCALE, 'aria-hidden': 'true' });
   const button = (label: string, icon: string, cls: string) => {
@@ -94,13 +97,23 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const banner = el('section', { class: 'gate-banner', role: 'status', 'aria-live': 'polite' }, [bannerTitle, bannerLine, bannerSub]);
   // Transparent keyboard/screen-reader entry over the conch's generous hit square.
   const conchButton = el('button', { type: 'button', class: 'conch-hit', 'aria-label': CONCH.tip, 'data-tip': CONCH.tip, title: CONCH.tip });
-  const conchBox = (CONCH.hit.x - CONCH.hit.r) * RENDER_SCALE;
-  const conchBoxY = (CONCH.hit.y - CONCH.hit.r) * RENDER_SCALE;
-  const conchBoxSize = CONCH.hit.r * 2 * RENDER_SCALE;
-  conchButton.style.left = `${conchBox}px`;
-  conchButton.style.top = `${conchBoxY}px`;
-  conchButton.style.width = `${conchBoxSize}px`;
-  conchButton.style.height = `${conchBoxSize}px`;
+  const positionConchButton = (): void => {
+    const item = conchObject;
+    conchButton.hidden = !item?.enabled;
+    conchButton.style.pointerEvents = item?.enabled ? 'auto' : 'none';
+    if (!item?.enabled) return;
+    const centerX = item.x + CONCH.sprite.w / 2, centerY = item.y + CONCH.sprite.h / 2;
+    conchButton.style.left = `${(centerX - CONCH.hit.r) * RENDER_SCALE}px`;
+    conchButton.style.top = `${(centerY - CONCH.hit.r) * RENDER_SCALE}px`;
+    conchButton.style.width = `${CONCH.hit.r * 2 * RENDER_SCALE}px`;
+    conchButton.style.height = `${CONCH.hit.r * 2 * RENDER_SCALE}px`;
+  };
+  const conchAtLayout = (x: number, y: number): boolean => {
+    if (!conchObject?.enabled) return false;
+    const centerX = conchObject.x + CONCH.sprite.w / 2, centerY = conchObject.y + CONCH.sprite.h / 2;
+    return Math.abs(x - centerX) <= CONCH.hit.r && Math.abs(y - centerY) <= CONCH.hit.r;
+  };
+  positionConchButton();
   scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
@@ -265,7 +278,6 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let koi: KoiState = { seconds: 0, unlocked: false };
   let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
   let codex: CodexState | null = null;
-  let sceneryDesign: SceneryDesign | null = null;
   let codexPendingSeconds = 0;
   let codexFlushBusy = false;
   let sessionSeconds = 0, gateDrop = 0, gateAnimClock = 0, ticks = 0, lastTick = performance.now();
@@ -362,9 +374,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (sceneryDesign) {
       paintSceneryTheme(ctx, sceneryDesign);
       paintSceneryProps(ctx, sceneryDesign, time, 'back');
+      paintSceneryObjects(ctx, sceneryDesign, time, 'back');
     }
     pond.paintDragonBack(ctx);
-    paintPillars(ctx);
+    paintPillars(ctx, activePillars);
     pond.paintTucked(ctx);
     paintReefMotion(ctx, time, {
       tempo: tide(snapshot).stress, reduced: reduced(), night: nightMix, rustle: pond.rustle,
@@ -374,13 +387,17 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     });
     // Original golden conch on the foreground sand; its mouth glints only when configured.
     const connected = conchStatus.state === 'connected';
-    paintConch(ctx, {
+    if (conchObject?.enabled) paintConch(ctx, {
       frame: reduced() ? 0 : Math.floor(time * 0.45) % 2,
       glow: !connected ? 'off' : conchBusy ? 'steady' : 'blink',
       lit: reduced() || Math.floor(time) % 5 === 0,
+      x: conchObject.x, y: conchObject.y,
     });
     pond.paint(ctx);
-    if (sceneryDesign) paintSceneryProps(ctx, sceneryDesign, time, 'front');
+    if (sceneryDesign) {
+      paintSceneryObjects(ctx, sceneryDesign, time, 'front');
+      paintSceneryProps(ctx, sceneryDesign, time, 'front');
+    }
     if (nightMix > .02) {
       ctx.save(); ctx.globalCompositeOperation = 'source-atop';
       ctx.fillStyle = `rgba(24,30,92,${Math.round(nightMix * .40 * 100) / 100})`;
@@ -570,6 +587,17 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     pond.setExtraResidents(extras);
     shell.dataset['customResidents'] = String(extras.length);
     shell.dataset['codexRevision'] = String(next.revision);
+    nextFrame();
+  };
+  const applySceneryState = (next: SceneryDesign): void => {
+    sceneryDesign = next;
+    activePillars = sceneryPillars(next);
+    conchObject = sceneryConch(next) ?? null;
+    pond.setPillars(activePillars);
+    positionConchButton();
+    shell.dataset['scenery'] = next.id;
+    shell.dataset['sceneryConch'] = conchObject ? 'on' : 'off';
+    shell.dataset['sceneryPillars'] = activePillars.map(item => `${item.id}:${item.x}`).join(',');
     nextFrame();
   };
 
@@ -782,7 +810,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     const p = toLogical(event);
     const onReveal = (event.target as Element | null)?.closest?.('.topbar-reveal') !== null;
     if (!(topBarHidden && onReveal)) peekTopBar(p);
-    if (mode === 'float' && conchAt(p.x, p.y)) {
+    if (mode === 'float' && conchAtLayout(p.x, p.y)) {
       weatherTag.textContent = CONCH.tip;
       weatherTag.setAttribute('aria-label', CONCH.tip);
       weatherTag.dataset['tip'] = CONCH.tip;
@@ -802,7 +830,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   scene.addEventListener('pointerdown', event => {
     if (event.target !== canvas) return;
     const p = toLogical(event);
-    if (conchAt(p.x, p.y)) { void openConch(); return; }
+    if (conchAtLayout(p.x, p.y)) { void openConch(); return; }
     if (p.x < 8 || p.x > 312 || p.y > 264 || (p.y < 57 && !pond.gateVisible())) return;
     const outcome = pond.tap(p.x, p.y);
     if (outcome.kind === 'spot' || (outcome.kind === 'water' && outcome.hid)) recordTankCare('habitat');
@@ -865,7 +893,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   }));
   unlisten.push(await bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; pond.setKoiState(koi.seconds, koi.unlocked); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onCodexChanged(() => { void bridge.loadCodex().then(applyCodexState).catch(e => bridge.reportUiIssue('settings', e)); }));
-  unlisten.push(await bridge.onSceneryChanged(() => { void bridge.loadSceneryWorkspace().then(next => { sceneryDesign = activeScenery(next); shell.dataset['scenery'] = sceneryDesign.id; nextFrame(); }).catch(e => bridge.reportUiIssue('settings', e)); }));
+  unlisten.push(await bridge.onSceneryChanged(() => { void bridge.loadSceneryWorkspace().then(next => applySceneryState(activeScenery(next))).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
@@ -886,7 +914,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   applyResidents(settings.tankResidents, false);
   try { codex = await bridge.loadCodex(); await applyCodexState(codex); }
   catch (e) { bridge.reportUiIssue('settings', e); }
-  try { sceneryDesign = activeScenery(await bridge.loadSceneryWorkspace()); shell.dataset['scenery'] = sceneryDesign.id; }
+  try { applySceneryState(activeScenery(await bridge.loadSceneryWorkspace())); }
   catch (e) { bridge.reportUiIssue('settings', e); }
   pond.drainEvents();
   renderStats();

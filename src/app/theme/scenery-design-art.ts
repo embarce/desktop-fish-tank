@@ -1,5 +1,5 @@
 /** Runtime art for local scenery schemes: a quiet water tint plus fixed-grid pixel props. */
-import { SCENERY_THEMES, type SceneryDesign, type SceneryLayer, type SceneryProp } from '../domain/scenery-design';
+import { SCENERY_THEMES, type SceneryDesign, type SceneryLayer, type SceneryObject, type SceneryProp } from '../domain/scenery-design';
 import { LOGICAL_H, LOGICAL_W } from './art';
 
 function rect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string): void {
@@ -54,4 +54,31 @@ function paintProp(ctx: CanvasRenderingContext2D, item: SceneryProp, time: numbe
 export function paintSceneryProps(ctx: CanvasRenderingContext2D, design: SceneryDesign, time: number, layer: SceneryLayer): void {
   const palette = SCENERY_THEMES[design.theme];
   for (const item of design.props) if (item.layer === layer) paintProp(ctx, item, time, palette.accent);
+}
+
+function paintShipwreck(ctx: CanvasRenderingContext2D, item: SceneryObject, time: number): void {
+  ctx.save();
+  ctx.translate(Math.round(item.x), Math.round(item.y));
+  ctx.scale(item.flip ? -item.scale : item.scale, item.scale);
+  const rock = Math.round(Math.sin(time * .7 + item.x * .01));
+  // Hull and keel: a stepped, broken fishing skiff resting on its side.
+  rect(ctx, -35, 2 + rock, 70, 4, '#321f1c'); rect(ctx, -42, -2 + rock, 84, 5, '#523428');
+  rect(ctx, -34, -8 + rock, 68, 7, '#694434'); rect(ctx, -28, -12 + rock, 54, 5, '#80563e');
+  rect(ctx, -18, -15 + rock, 36, 4, '#93684a'); rect(ctx, -38, 6 + rock, 8, 5, '#321f1c'); rect(ctx, 30, 5 + rock, 10, 6, '#321f1c');
+  rect(ctx, -30, -4 + rock, 60, 1, '#ad7f66'); rect(ctx, -24, 0 + rock, 44, 1, '#3b231f');
+  // Broken mast and patched sail.
+  rect(ctx, 4, -44 + rock, 3, 34, '#3b231f'); rect(ctx, 6, -44 + rock, 1, 32, '#93684a');
+  rect(ctx, 7, -38 + rock, 18, 2, '#604033'); rect(ctx, 12, -36 + rock, 18, 13, '#d8c9a7'); rect(ctx, 10, -23 + rock, 22, 2, '#75513a');
+  rect(ctx, 17, -34 + rock, 13, 9, '#c8ae84'); rect(ctx, 14, -31 + rock, 4, 4, '#93684a'); rect(ctx, 17, -27 + rock, 3, 2, '#604033');
+  // Port holes, sea growth and a torn gap in the hull.
+  for (const px of [-23, -7, 12, 26]) { rect(ctx, px, -5 + rock, 5, 4, '#2a1a1b'); rect(ctx, px + 1, -4 + rock, 3, 2, '#6d8790'); }
+  rect(ctx, -12, -9 + rock, 10, 3, '#3c5960'); rect(ctx, -4, -8 + rock, 4, 6, '#1d1518');
+  rect(ctx, -29, -11 + rock, 4, 2, '#6fb457'); rect(ctx, 23, -10 + rock, 5, 2, '#468a4e'); rect(ctx, 31, -1 + rock, 4, 3, '#a8d77a');
+  // A little tide-mark beneath the wreck.
+  rect(ctx, -40, 11 + rock, 80, 1, '#0a2128');
+  ctx.restore();
+}
+
+export function paintSceneryObjects(ctx: CanvasRenderingContext2D, design: SceneryDesign, time: number, layer: SceneryLayer): void {
+  for (const item of design.objects) if (item.enabled && item.kind === 'shipwreck' && item.layer === layer) paintShipwreck(ctx, item, time);
 }
