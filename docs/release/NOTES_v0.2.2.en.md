@@ -6,6 +6,8 @@
 - Accepts local files dropped directly onto Tide Shelf; the native host validates and stores references only.
 - Adds Tide Palette: `C` for clipboard, `Ctrl/⌘ K` for actions, `T` for focus, `G` for Tide Shell, `S` for Tide Shelf and `?` for shortcuts.
 - Adds bilingual local daily fish whispers with no model call and no network request.
+- Adds optional clipboard quick actions: newly copied errors, English passages or long text can be sent to Tide Shell only after a click, with the result written back to the clipboard.
+- Adds optional Typing Plankton: after macOS Accessibility permission, about 500 ordinary input actions produce one milestone without storing keys or text.
 - Preserves the existing fish school, Dragon Gate, Species Codex, scenery studio and reduced-motion behavior.
 
-The anonymous social bottle concept remains a separate, deferred document and is not part of v0.2.2. Global typing activity and automatic paste still require separate system permissions and remain disabled.
+The anonymous social bottle concept remains a separate, deferred document and is not part of v0.2.2. System-wide global hotkeys and automatic paste remain disabled; Tide Palette shortcuts currently work while the tank window is active.
