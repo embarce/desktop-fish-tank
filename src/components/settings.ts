@@ -161,6 +161,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     switchFor('收起右侧照料竖栏', 'railCollapsed', '鱼缸右侧的喂食与设置按钮先收起来。'),
     switchFor('隐藏右上角工具栏', 'topBarHidden', '右上角按钮和拖拽点先收起；点右上角眼睛或移到附近即可显示。'),
     switchFor('随系统状态变化', 'hardwareMapping', '关闭后鱼缸恢复平静；真实读数仍然保留在下方系统状态里。'),
+    switchFor('剪贴板快捷处理', 'clipboardQuick', '开启后，新复制的报错、英文段落或长文会出现一个小气泡；只有点击后才会发给海螺。'),
   );
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['界面']), el('span', { class: 'kicker-count' }, ['INTERFACE'])]), interfaceCard]));
   // ---- Companion: how long the tank has been open, and on how many days ----

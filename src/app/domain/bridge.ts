@@ -23,7 +23,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
-  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(),
+  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
@@ -36,7 +36,7 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), tankResidents: residents };
+  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: merged.clipboardQuick === true, tankResidents: residents };
 }
 function clampLanguage(value: unknown): LanguagePreference { return value === 'zh-CN' || value === 'en' ? value : 'system'; }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
@@ -172,6 +172,15 @@ export async function copyClipboardEntry(id: number): Promise<void> {
   if (!entry) throw new Error('这条剪贴板记录已不存在');
   try { await navigator.clipboard?.writeText(entry.preview); } catch { /* preview only; clipboard permission may be denied */ }
 }
+export async function quickClipboardAction(id: number, task: 'translate' | 'explain' | 'summarize', locale: string): Promise<ConchAnswer> {
+  if (isTauri()) return invoke<ConchAnswer>('clipboard_quick_action', { id, task, locale });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const entry = mockClipboard.find(row => row.id === id);
+  const source = entry?.preview ?? 'A small demo passage from the clipboard.';
+  const result = task === 'translate' ? `[demo translation] ${source}` : task === 'explain' ? `[demo explanation] ${source}` : `[demo summary] ${source}`;
+  if (navigator.clipboard) { try { await navigator.clipboard.writeText(result); } catch { /* preview permission */ } }
+  return { text: result, truncated: false };
+}
 export async function deleteClipboardEntry(id: number): Promise<boolean> {
   if (isTauri()) return invoke<boolean>('clipboard_delete', { id });
   const before = mockClipboard.length; mockClipboard = mockClipboard.filter(row => row.id !== id); return mockClipboard.length !== before;
@@ -188,7 +197,10 @@ export async function setClipboardPaused(paused: boolean): Promise<ClipboardStat
   mockClipboardPaused = paused; return mockClipboardState();
 }
 export async function onClipboardHistory(callback: (rows: ClipboardEntry[]) => void): Promise<UnlistenFn> {
-  return isTauri() ? listen<ClipboardEntry[]>('clipboard-history', event => callback(event.payload)) : async () => {};
+  if (isTauri()) return listen<ClipboardEntry[]>('clipboard-history', event => callback(event.payload));
+  const handler = (event: Event) => callback((event as CustomEvent<ClipboardEntry[]>).detail ?? []);
+  window.addEventListener('lantern-clipboard-history', handler);
+  return () => window.removeEventListener('lantern-clipboard-history', handler);
 }
 export async function saveSettings(settings: Settings): Promise<void> {
   const next = normalizeSettings(settings);

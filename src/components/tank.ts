@@ -22,6 +22,7 @@ import { mountConch } from './conch';
 import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, FOCUS_DURATIONS, pauseFocus, resumeFocus, startFocus, tickFocus, type EchoState, type FocusDuration } from '../app/domain/focus';
 import { locale, onLocaleChange, t } from '../app/i18n';
 import { dailyFishEligible, pickDailyFish } from '../app/domain/daily-fish';
+import { classifyClipboard, type ClipboardTask } from '../app/domain/clipboard-quick';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
   root.innerHTML = `<style>${tankCSS}</style>`;
@@ -103,6 +104,10 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     el('strong', {}, [t('drop.prompt')]),
   ]);
   const fishWhisper = el('aside', { class: 'fish-whisper', role: 'status', 'aria-live': 'polite', hidden: true });
+  const clipQuickText = el('span', { class: 'clip-quick-text' });
+  const clipQuickAction = el('button', { type: 'button', class: 'clip-quick-action' });
+  const clipQuickClose = el('button', { type: 'button', class: 'clip-quick-close', 'aria-label': t('common.close') }, ['×']);
+  const clipQuick = el('aside', { class: 'clip-quick', role: 'status', 'aria-live': 'polite', hidden: true }, [clipQuickText, clipQuickAction, clipQuickClose]);
   // Transparent keyboard/screen-reader entry over the conch's generous hit square.
   const conchButton = el('button', { type: 'button', class: 'conch-hit', 'aria-label': CONCH.tip, 'data-tip': CONCH.tip, title: CONCH.tip });
   const positionConchButton = (): void => {
@@ -122,7 +127,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     return Math.abs(x - centerX) <= CONCH.hit.r && Math.abs(y - centerY) <= CONCH.hit.r;
   };
   positionConchButton();
-  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner, dropVeil, fishWhisper);
+  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner, dropVeil, fishWhisper, clipQuick);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -603,6 +608,31 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     try { localStorage.setItem('lantern-tide-daily-fish', today); } catch { /* no-op */ }
     window.setTimeout(() => { fishWhisper.hidden = true; }, 10_000);
   };
+  let lastQuickClipboardId = 0;
+  let clipQuickTimer = 0;
+  const hideClipQuick = (): void => { clipQuick.hidden = true; window.clearTimeout(clipQuickTimer); };
+  const offerClipboardQuick = (entry: ClipboardEntry | undefined): void => {
+    if (!entry || !settings.clipboardQuick || entry.id === lastQuickClipboardId || clipStateCache?.paused) return;
+    const task = classifyClipboard(entry.preview);
+    if (!task) return;
+    lastQuickClipboardId = entry.id;
+    const promptKey = task === 'translate' ? 'clipboardQuick.translate' : task === 'explain' ? 'clipboardQuick.explain' : 'clipboardQuick.summarize';
+    const actionKey = task === 'translate' ? 'clipboardQuick.actionTranslate' : task === 'explain' ? 'clipboardQuick.actionExplain' : 'clipboardQuick.actionSummarize';
+    clipQuickText.textContent = t(promptKey);
+    clipQuickAction.textContent = t(actionKey);
+    clipQuickAction.hidden = false; clipQuickAction.disabled = false;
+    clipQuick.hidden = false;
+    window.clearTimeout(clipQuickTimer);
+    clipQuickTimer = window.setTimeout(hideClipQuick, 12_000);
+    clipQuickAction.onclick = () => {
+      clipQuickAction.disabled = true;
+      clipQuickText.textContent = t('clipboardQuick.working');
+      void bridge.quickClipboardAction(entry.id, task as ClipboardTask, locale())
+        .then(answer => { clipQuickText.textContent = t('clipboardQuick.written', { text: answer.text.replace(/\s+/g, ' ').slice(0, 120) }); clipQuickAction.hidden = true; })
+        .catch(() => { clipQuickText.textContent = t('clipboardQuick.failed'); clipQuickAction.disabled = false; });
+    };
+  };
+  clipQuickClose.addEventListener('click', hideClipQuick);
   const renderStats = (): void => {
     const run = `已运行 ${formatClock(sessionSeconds)}`;
     const days = `陪伴 ${companion.openDays} 天`;
@@ -1158,6 +1188,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     clipStateCache = { paused: clipStateCache?.paused ?? false, watching: clipStateCache?.watching ?? true, count: Math.max(rows.length, previous) };
     setDrawerTab('clipboard');
     refreshClipboard(rows, clipStateCache);
+    offerClipboardQuick(rows[0]);
     if (rows.length) notify(mode === 'shelved' ? '新文字已加入剪贴板。' : '文字已复制，打开潮汐匣查看。');
   }));
   unlisten.push(await bridge.onTankScale(scale => {
@@ -1301,6 +1332,11 @@ const tankCSS = `
 .fish-whisper { position: absolute; right: 28px; top: 94px; z-index: 14; max-width: 178px; padding: 8px 11px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 10px/1.55 "Noto Serif SC Variable", serif; text-align: left; pointer-events: none; }
 .fish-whisper::after { content: ''; position: absolute; left: 18px; bottom: -7px; width: 10px; height: 10px; background: rgba(6, 25, 31, .96); border-right: 2px solid var(--mint-300, #93e6cd); border-bottom: 2px solid var(--mint-300, #93e6cd); transform: rotate(45deg); }
 .fish-whisper[hidden] { display: none; }
+.clip-quick { position: absolute; left: 50%; top: 90px; translate: -50% 0; z-index: 16; width: min(76%, 360px); padding: 10px 12px; display: flex; align-items: center; gap: 9px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84); box-shadow: 4px 4px 0 rgba(2, 13, 17, .65); font: 10px/1.45 "Noto Serif SC Variable", serif; pointer-events: auto; }
+.clip-quick[hidden] { display: none; }
+.clip-quick-text { flex: 1; min-width: 0; }
+.clip-quick-action { flex-shrink: 0; padding: 5px 8px; border: 2px solid var(--gold-200); background: var(--gold-300); color: var(--sea-900); border-radius: 0; font: 700 10px/1 "Noto Serif SC Variable", serif; }
+.clip-quick-close { flex-shrink: 0; width: 24px; height: 24px; border: 1px solid var(--sea-600); background: var(--sea-850); color: var(--mist-300); border-radius: 0; font: 13px/1 var(--font-pixel); }
 .tide-root[data-drop='on'] .drop-veil { animation: dropFloat .7s steps(3) infinite alternate; }
 @keyframes dropFloat { from { translate: -50% calc(-50% - 3px); } to { translate: -50% calc(-50% + 3px); } }
 .banner-title { font: 600 20px/1.2 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: 4px; color: var(--gold-200, #ffe6ab); }

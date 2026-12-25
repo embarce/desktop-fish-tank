@@ -67,6 +67,15 @@ const zh = {
   'palette.action.askConchHint': '打开或唤回神奇海螺',
   'palette.action.openSettingsHint': '界面、声音与模型设置',
   'palette.copied': '已写回剪贴板。',
+  'clipboardQuick.translate': '要翻译这段吗？',
+  'clipboardQuick.explain': '这段报错，要看看吗？',
+  'clipboardQuick.summarize': '要替你捞出重点吗？',
+  'clipboardQuick.actionTranslate': '翻译',
+  'clipboardQuick.actionExplain': '解释',
+  'clipboardQuick.actionSummarize': '总结',
+  'clipboardQuick.working': '海螺在看……',
+  'clipboardQuick.written': '已写回剪贴板：{text}',
+  'clipboardQuick.failed': '这次没有处理成功，剪贴板保持原样。',
 } as const;
 
 const en: Record<keyof typeof zh, string> = {
@@ -131,6 +140,15 @@ const en: Record<keyof typeof zh, string> = {
   'palette.action.askConchHint': 'Open or summon Tide Shell',
   'palette.action.openSettingsHint': 'Interface, sound and model settings',
   'palette.copied': 'Written back to the clipboard.',
+  'clipboardQuick.translate': 'Translate this passage?',
+  'clipboardQuick.explain': 'Want this error explained?',
+  'clipboardQuick.summarize': 'Shall I pull out the key points?',
+  'clipboardQuick.actionTranslate': 'Translate',
+  'clipboardQuick.actionExplain': 'Explain',
+  'clipboardQuick.actionSummarize': 'Summarize',
+  'clipboardQuick.working': 'Tide Shell is reading…',
+  'clipboardQuick.written': 'Written to clipboard: {text}',
+  'clipboardQuick.failed': 'That did not finish. The clipboard is unchanged.',
 };
 
 export type MessageKey = keyof typeof zh;

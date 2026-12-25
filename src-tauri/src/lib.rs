@@ -620,6 +620,28 @@ async fn conch_ask(app: AppHandle, messages: Vec<ConchMessage>) -> Result<ConchA
     result
 }
 
+/// One-shot clipboard task: the source and result stay in the native layer; the
+/// renderer receives only the bounded answer and a status code.
+#[tauri::command]
+async fn clipboard_quick_action(app: AppHandle, state: State<'_, AppState>, id: u64, task: String, locale: String) -> Result<ConchAnswer, ConchFailure> {
+    let content = state.db.with(|conn| db::clipboard_get(conn, id)).ok().flatten()
+        .ok_or_else(|| ConchFailure { code: "clipboard-missing".into(), message: "这条剪贴板记录已经不在了。".into(), retry_after: None })?;
+    let bounded: String = content.chars().take(6000).collect();
+    let en = locale == "en";
+    let instruction = match task.as_str() {
+        "translate" if en => "Translate the text below into English. Return only the translation.",
+        "translate" => "把下面的文本翻译成简体中文。只返回译文，不要解释。",
+        "explain" if en => "Explain the error or code below briefly. Return only the explanation.",
+        "explain" => "简要解释下面的报错或代码。只返回解释，不要重复原文。",
+        "summarize" if en => "Summarize the text below in a few concise bullets. Return only the summary.",
+        _ => "用几句话总结下面的文本。只返回总结，不要重复原文。",
+    };
+    let prompt = format!("{instruction}\n\n---\n{bounded}");
+    let answer = conch::ask(app, vec![ConchMessage { role: "user".into(), text: prompt, images: vec![] }]).await?;
+    clipboard::write_text(&state.clipboard, &answer.text).map_err(|message| ConchFailure { code: "clipboard-write-failed".into(), message, retry_after: None })?;
+    Ok(answer)
+}
+
 #[tauri::command]
 fn conch_cancel() {
     conch::cancel_inflight();
@@ -698,7 +720,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
