@@ -24,3 +24,11 @@ test('Tide Palette actions run from the keyboard and Escape closes the top layer
   await page.keyboard.press('Escape');
   await expect(page.locator('.focus-sheet')).toBeHidden();
 });
+
+test('tank size can be switched from Tide Palette without opening settings', async ({ page }) => {
+  await page.goto('/');
+  await page.keyboard.press('Control+k');
+  await page.locator('.palette-search').fill('切换鱼缸大小');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-settings') ?? '{}').tankScale)).toBe(1);
+});

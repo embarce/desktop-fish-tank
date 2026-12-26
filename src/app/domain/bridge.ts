@@ -492,6 +492,21 @@ export async function openSettingsSection(section: string): Promise<void> {
   if (isTauri()) { await invoke('open_settings_section', { section }); return; }
   window.dispatchEvent(new CustomEvent('lantern-settings-section', { detail: section }));
 }
+export async function openTankMixer(): Promise<void> {
+  if (isTauri()) { await invoke('open_tank_mixer'); return; }
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('lantern-tide-events');
+    channel.postMessage({ type: 'open-tank-mixer' }); channel.close();
+  }
+  window.dispatchEvent(new CustomEvent('lantern-open-tank-mixer'));
+}
+export async function onOpenTankMixer(callback: () => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen('open-tank-mixer', () => callback());
+  window.addEventListener('lantern-open-tank-mixer', callback);
+  const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lantern-tide-events') : null;
+  channel?.addEventListener('message', event => { if ((event.data as { type?: string })?.type === 'open-tank-mixer') callback(); });
+  return () => { window.removeEventListener('lantern-open-tank-mixer', callback); channel?.close(); };
+}
 export async function onConchFocus(callback: () => void): Promise<UnlistenFn> {
   if (isTauri()) return listen('conch-focus', () => callback());
   const handler = () => callback();

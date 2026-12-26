@@ -23,6 +23,7 @@ import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, FOCUS
 import { locale, onLocaleChange, t } from '../app/i18n';
 import { coarseFacts, createDailyFishState, pickDailyFish, reduceDailyFish, type DailyFishFacts, type DailyFishState } from '../app/domain/daily-fish';
 import { classifyClipboard, type ClipboardTask } from '../app/domain/clipboard-quick';
+import { applySoundPreset, SOUND_PRESETS, updateSoundChannel, type SoundMix } from '../app/domain/sound';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
   root.innerHTML = `<style>${tankCSS}</style>`;
@@ -186,6 +187,49 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     el('div', { class: 'focus-glow' }, [el('div', { class: 'focus-glow-copy' }, [focusGlowLabel]), focusGlowBar]),
     focusStatus,
   ]);
+  const mixerTitle = el('strong', { class: 'mixer-sheet-title' }, ['潮声']);
+  const mixerClose = el('button', { type: 'button', class: 'mixer-sheet-close', 'aria-label': '关闭潮声混音' }, ['×']);
+  const mixerToggle = el('button', { type: 'button', class: 'mixer-sheet-toggle' }, ['播放']);
+  const mixerPresets = el('div', { class: 'mixer-sheet-presets', role: 'radiogroup', 'aria-label': '潮声预设' });
+  const mixerPresetButtons: { id: SoundMix['preset']; button: HTMLButtonElement }[] = [];
+  for (const preset of SOUND_PRESETS) {
+    const button = el('button', { type: 'button', class: 'mixer-sheet-preset', 'aria-pressed': 'false' }, [preset.label]);
+    button.addEventListener('click', () => {
+      settings = { ...settings, soundMix: applySoundPreset(settings.soundMix, preset.id) };
+      audio.setMix(settings.soundMix); renderMixer(); void bridge.saveSettings(settings);
+    });
+    mixerPresetButtons.push({ id: preset.id, button }); mixerPresets.append(button);
+  }
+  const mixerDefs: readonly { key: keyof Pick<SoundMix, 'current' | 'rain' | 'bubbles' | 'warm' | 'piano' | 'master'>; label: string }[] = [
+    { key: 'current', label: '深海暗流' }, { key: 'rain', label: '水面雨滴' }, { key: 'bubbles', label: '气泡咕噜' },
+    { key: 'warm', label: '暖噪' }, { key: 'piano', label: '稀疏琴音' }, { key: 'master', label: '总音量' },
+  ];
+  const mixerRows = el('div', { class: 'mixer-sheet-channels' });
+  const mixerSliders: { key: typeof mixerDefs[number]['key']; input: HTMLInputElement; output: HTMLOutputElement; label: string }[] = [];
+  for (const def of mixerDefs) {
+    const input = el('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': def.label });
+    const output = el('output', {}, ['']);
+    input.addEventListener('input', () => {
+      settings = { ...settings, soundMix: updateSoundChannel(settings.soundMix, def.key, Number(input.value)) };
+      output.textContent = input.value; audio.setMix(settings.soundMix); renderMixer();
+    });
+    input.addEventListener('change', () => { void bridge.saveSettings(settings); });
+    mixerSliders.push({ key: def.key, input, output, label: def.label });
+    mixerRows.append(el('label', { class: 'mixer-sheet-row' }, [el('span', {}, [def.label]), input, output]));
+  }
+  const mixerWarm = el('select', { class: 'mixer-sheet-warm', 'aria-label': '暖噪材质' }, [el('option', { value: 'fire' }, ['篝火']), el('option', { value: 'tape' }, ['老式磁带'])]);
+  mixerWarm.addEventListener('change', () => { settings = { ...settings, soundMix: { ...settings.soundMix, warmSource: mixerWarm.value === 'tape' ? 'tape' : 'fire', preset: 'custom' } }; audio.setMix(settings.soundMix); renderMixer(); void bridge.saveSettings(settings); });
+  const mixerFeedback = el('input', { type: 'checkbox', 'aria-label': '交互轻响' });
+  mixerFeedback.addEventListener('change', () => { settings = { ...settings, soundMix: { ...settings.soundMix, feedback: mixerFeedback.checked } }; audio.setMix(settings.soundMix); void bridge.saveSettings(settings); });
+  const mixerSheet = el('section', { class: 'mixer-sheet', 'aria-label': '潮声混音', role: 'dialog' }, [
+    el('div', { class: 'mixer-sheet-head' }, [mixerTitle, mixerToggle, mixerClose]),
+    mixerPresets,
+    mixerRows,
+    el('div', { class: 'mixer-sheet-foot' }, [
+      el('label', { class: 'mixer-sheet-warm-row' }, ['暖噪材质', mixerWarm]),
+      el('label', { class: 'mixer-sheet-feedback' }, [mixerFeedback, el('span', {}, ['交互轻响'])]),
+    ]),
+  ]);
   const paletteTitle = el('strong', { class: 'palette-title' }, [t('palette.title')]);
   const paletteClose = el('button', { type: 'button', class: 'palette-close', 'aria-label': t('common.close') }, ['×']);
   const paletteInput = el('input', { class: 'palette-search', type: 'search', autocomplete: 'off', spellcheck: false, placeholder: t('palette.search'), 'aria-label': t('palette.search') });
@@ -206,7 +250,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     paletteList,
     paletteStatus,
   ]);
-  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-focus': 'off', 'data-palette': 'off' }, [scene, drawer, focusSheet, paletteSheet]));
+  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-focus': 'off', 'data-palette': 'off', 'data-mixer': 'off' }, [scene, drawer, focusSheet, paletteSheet, mixerSheet]));
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
 
@@ -342,6 +386,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let paletteTab: 'clipboard' | 'files' | 'actions' = 'clipboard';
   let paletteSelection = 0;
   let paletteClipboard: ClipboardEntry[] = [];
+  let mixerOpen = false;
   let dailyFishState: DailyFishState = createDailyFishState();
   let dailyFishToken = 0;
   let dailyFishTimer = 0;
@@ -1077,7 +1122,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     window.clearTimeout(feedTimer);
     feedTimer = window.setTimeout(syncFeedButton, FEED_COOLDOWN_MS + 20);
   };
-  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); void bridge.saveSettings(settings); };
+  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); if (mixerOpen) renderMixer(); void bridge.saveSettings(settings); };
   ampButton.addEventListener('dblclick', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   feedButton.addEventListener('click', feed); ampButton.addEventListener('click', amp); scoopButton.addEventListener('click', () => setMode(mode === 'float' ? 'shelved' : 'float'));
   speciesButton.addEventListener('click', () => void bridge.openSpeciesWindow().catch(e => notify(String(e))));
@@ -1087,6 +1132,8 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     { id: 'showTank', labelKey: 'palette.action.showTank' as const, hintKey: 'palette.action.showTankHint' as const, run: () => { setMode('float'); feed(); } },
     { id: 'openShelf', labelKey: 'palette.action.openShelf' as const, hintKey: 'palette.action.openShelfHint' as const, run: () => setMode('shelved') },
     { id: 'startFocus', labelKey: 'palette.action.startFocus' as const, hintKey: 'palette.action.startFocusHint' as const, run: () => { closePalette(false); openFocus(); } },
+    { id: 'openMixer', labelKey: 'palette.action.openMixer' as const, hintKey: 'palette.action.openMixerHint' as const, run: () => openMixer() },
+    { id: 'toggleSize', labelKey: 'palette.action.toggleSize' as const, hintKey: 'palette.action.toggleSizeHint' as const, run: () => { const next = settings.tankScale >= .75 ? .5 : 1; settings = { ...settings, tankScale: next }; void bridge.saveSettings(settings); void bridge.setTankScale(next).catch(e => notify(String(e))); } },
     { id: 'askConch', labelKey: 'palette.action.askConch' as const, hintKey: 'palette.action.askConchHint' as const, run: () => { closePalette(false); void openConch(); } },
     { id: 'openSettings', labelKey: 'palette.action.openSettings' as const, hintKey: 'palette.action.openSettingsHint' as const, run: () => { closePalette(false); void bridge.windowAction('openSettings').catch(e => notify(String(e))); } },
   ];
@@ -1174,6 +1221,42 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     else if (event.key === 'Escape') { event.preventDefault(); closePalette(); }
   });
   onLocaleChange(() => { if (paletteOpen) renderPalette(); });
+  const renderMixer = (): void => {
+    const en = locale() === 'en';
+    const presetNames: Record<string, string> = { 'fine-water': 'Fine water', 'deep-sea': 'Deep sea', 'rain-night': 'Rain night', 'writing': 'Writing', 'warm-light': 'Warm light' };
+    const channelNames = en ? ['Deep current', 'Rain on water', 'Bubble drift', 'Warm noise', 'Sparse keys', 'Master volume'] : ['深海暗流', '水面雨滴', '气泡咕噜', '暖噪', '稀疏琴音', '总音量'];
+    mixerTitle.textContent = en ? 'Tide Audio' : '潮声';
+    mixerClose.setAttribute('aria-label', en ? 'Close Tide Audio' : '关闭潮声混音');
+    mixerToggle.textContent = settings.sound ? (en ? 'Pause' : '暂停') : (en ? 'Play' : '播放');
+    mixerToggle.setAttribute('aria-pressed', String(settings.sound));
+    mixerPresets.setAttribute('aria-label', en ? 'Tide Audio presets' : '潮声预设');
+    mixerPresetButtons.forEach(({ id, button }, index) => { button.textContent = en ? presetNames[id]! : SOUND_PRESETS[index]!.label; button.setAttribute('aria-pressed', String(settings.soundMix.preset === id)); });
+    mixerSliders.forEach((slider, index) => {
+      const value = settings.soundMix[slider.key]; slider.input.value = String(value); slider.output.textContent = String(value);
+      slider.input.setAttribute('aria-label', channelNames[index]!);
+      slider.input.closest('.mixer-sheet-row')?.querySelector('span')?.replaceChildren(document.createTextNode(channelNames[index]!));
+    });
+    mixerWarm.value = settings.soundMix.warmSource;
+    mixerWarm.setAttribute('aria-label', en ? 'Warm noise source' : '暖噪材质');
+    mixerWarm.options[0]!.text = en ? 'Campfire' : '篝火'; mixerWarm.options[1]!.text = en ? 'Tape' : '老式磁带';
+    mixerFeedback.checked = settings.soundMix.feedback; mixerFeedback.setAttribute('aria-label', en ? 'Interaction accents' : '交互轻响');
+    mixerFeedback.nextElementSibling!.textContent = en ? 'Interaction accents' : '交互轻响';
+    const warmLabel = mixerWarm.parentElement?.firstChild; if (warmLabel?.nodeType === Node.TEXT_NODE) warmLabel.nodeValue = en ? 'Warm source' : '暖噪材质';
+  };
+  function openMixer(): void {
+    if (focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
+    if (paletteOpen) closePalette(false);
+    mixerOpen = true; shell.dataset['mixer'] = 'on'; renderMixer();
+    window.setTimeout(() => mixerSliders[0]?.input.focus({ preventScroll: true }), 0);
+  }
+  function closeMixer(): void {
+    if (!mixerOpen) return;
+    mixerOpen = false; shell.dataset['mixer'] = 'off'; ampButton.focus({ preventScroll: true });
+  }
+  mixerClose.addEventListener('click', closeMixer);
+  mixerToggle.addEventListener('click', () => { amp(); renderMixer(); });
+  mixerSheet.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMixer(); } });
+  onLocaleChange(() => { if (mixerOpen) renderMixer(); });
   let layer: LayerState = { effective: 'unknown', requested: true, detail: 'app' };
   let layerOperation = 0;
   const showLayer = (next: LayerState) => {
@@ -1278,14 +1361,14 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
     if (key === 'f') feed();
-    else if (key === 'm' && event.shiftKey) { event.preventDefault(); void bridge.windowAction('openSettings').catch(e => notify(String(e))); }
+    else if (key === 'm' && event.shiftKey) { event.preventDefault(); if (mixerOpen) closeMixer(); else openMixer(); }
     else if (key === 'm') amp();
     else if (key === 't') { event.preventDefault(); if (focusSheetOpen) closeFocus(); else openFocus(); }
     else if (key === 'c') { event.preventDefault(); void openPalette('clipboard'); }
     else if (key === 'g') { event.preventDefault(); void openConch(); }
     else if (key === 's') { event.preventDefault(); setMode(mode === 'float' ? 'shelved' : 'float'); }
     else if (key === '?' || (key === '/' && event.shiftKey)) { event.preventDefault(); void openPalette('actions'); }
-    else if (key === 'escape') { if (paletteOpen) closePalette(); else if (focusSheetOpen) closeFocus(); else setMode('float'); }
+    else if (key === 'escape') { if (mixerOpen) closeMixer(); else if (paletteOpen) closePalette(); else if (focusSheetOpen) closeFocus(); else setMode('float'); }
   };
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
@@ -1327,7 +1410,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (typeof next.hardwareMapping === 'boolean') settings.hardwareMapping = next.hardwareMapping;
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
     if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
-    if (next.soundMix) { settings.soundMix = next.soundMix; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: next.soundMix }); }
+    if (next.soundMix) { settings.soundMix = next.soundMix; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: next.soundMix }); if (mixerOpen) renderMixer(); }
     if (typeof next.typingCompanion === 'boolean') { settings.typingCompanion = next.typingCompanion; void syncTyping(); }
     if (typeof next.fishWhisper === 'boolean') settings.fishWhisper = next.fishWhisper;
     if (typeof next.fishWhisperModel === 'boolean') settings.fishWhisperModel = next.fishWhisperModel;
@@ -1348,6 +1431,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
   const applyConchStatus = (next: ConchStatus) => { conchStatus = next; window.setTimeout(maybeDailyFish, 0); };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
+  unlisten.push(await bridge.onOpenTankMixer(openMixer));
   unlisten.push(await bridge.onTypingMilestone(onTypingMilestone));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); void syncTyping(); } else { maybeDropGolden(); maybeDailyFish(); void syncTyping(); nextFrame(); } });
@@ -1364,6 +1448,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   applyRail(settings.railCollapsed);
   applyTopBar(settings.topBarHidden);
   audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix });
+  renderMixer();
   void syncTyping();
   applyResidents(settings.tankResidents, false);
   try { codex = await bridge.loadCodex(); await applyCodexState(codex); }
@@ -1560,6 +1645,27 @@ const tankCSS = `
 .palette-row small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 9px/1.25 "Noto Serif SC Variable", serif; color: var(--mist-300); }
 .palette-empty { margin: auto; padding: 20px 10px; text-align: center; font: 10px/1.6 "Noto Serif SC Variable", serif; color: var(--mist-400); }
 .palette-status { min-height: 14px; margin: 0; text-align: center; font: 9px/1.3 "Noto Serif SC Variable", serif; color: var(--gold-300); }
+.mixer-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 9; padding: 11px 13px; flex-direction: column; gap: 7px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--gold-300, #f2ca84); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
+.tide-root[data-mixer='on'] .mixer-sheet { display: flex; }
+.mixer-sheet-head { display: flex; align-items: center; gap: 7px; }
+.mixer-sheet-title { margin-right: auto; font: 600 17px/1.1 "Noto Serif SC Variable", serif; letter-spacing: 1.5px; color: var(--gold-200); }
+.mixer-sheet-toggle, .mixer-sheet-close { min-height: 25px; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-100); border-radius: 0; font: 9px/1 "Noto Serif SC Variable", serif; }
+.mixer-sheet-toggle { padding: 0 9px; }
+.mixer-sheet-toggle[aria-pressed='true'] { background: var(--gold-300); border-color: var(--gold-200); color: var(--sea-900); font-weight: 700; }
+.mixer-sheet-close { width: 25px; padding: 0; font: 14px/1 var(--font-pixel); }
+.mixer-sheet-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.mixer-sheet-preset { padding: 4px 7px; border: 2px solid var(--sea-700); background: var(--sea-950); color: var(--mist-300); border-radius: 0; font: 8.5px/1 "Noto Serif SC Variable", serif; }
+.mixer-sheet-preset[aria-pressed='true'] { color: var(--sea-900); background: var(--gold-300); border-color: var(--gold-200); font-weight: 700; }
+.mixer-sheet-channels { display: flex; flex-direction: column; gap: 2px; }
+.mixer-sheet-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 26px; gap: 6px; align-items: center; min-height: 21px; font: 9px/1 "Noto Serif SC Variable", serif; }
+.mixer-sheet-row input[type='range'] { width: 100%; height: 14px; accent-color: var(--gold-300); }
+.mixer-sheet-row output { text-align: right; font: 8px/1 var(--font-pixel); color: var(--mint-300); }
+.mixer-sheet-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 5px; border-top: 1px solid #245561; font: 8.5px/1.2 "Noto Serif SC Variable", serif; color: var(--mist-300); }
+.mixer-sheet-warm-row { display: flex; align-items: center; gap: 5px; }
+.mixer-sheet-warm { max-width: 82px; border: 1px solid var(--sea-600); background: var(--sea-950); color: var(--cream-100); font: 8.5px/1.2 "Noto Serif SC Variable", serif; }
+.mixer-sheet-feedback { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mixer-sheet-feedback input { accent-color: var(--gold-300); }
+html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0, 1fr) 26px; }
 .drawer-head { display: flex; align-items: center; gap: 9px; min-height: 32px; margin-bottom: 6px; padding-right: 42px; flex-shrink: 0; }
 .drawer-symbol { display: grid; place-items: center; align-content: center; width: 30px; height: 32px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 2px 2px 0 var(--sea-950, #04161b); font: 600 16px/1.05 "Noto Serif SC Variable", serif; }
 .drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
