@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and draft (for example v0.2.1)'
+        description: 'Release tag to build and draft (for example v0.2.2)'
         required: true
-        default: 'v0.2.1'
+        default: 'v0.2.2'
         type: string
       draft:
         description: 'Create the GitHub Release as a draft'
@@ -119,10 +119,30 @@ jobs:
     needs: [prepare, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist-release
           merge-multiple: true
+      - name: Assemble bilingual release notes
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          body="release-body.md"
+          zh="docs/release/NOTES_${RELEASE_TAG}.md"
+          en="docs/release/NOTES_${RELEASE_TAG}.en.md"
+          : > "$body"
+          if [ -f "$zh" ]; then cat "$zh" >> "$body"; fi
+          if [ -f "$en" ]; then
+            if [ -s "$body" ]; then printf '\n\n---\n\n' >> "$body"; fi
+            cat "$en" >> "$body"
+          fi
+          if [ -s "$body" ]; then
+            echo "Using bilingual release notes: $zh / $en"
+          else
+            echo "No version-specific notes found; GitHub generated notes will be used."
+          fi
       - name: Generate SHA256 checksums
         run: |
           cd dist-release
@@ -134,6 +154,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: 潮汐窗 ${{ needs.prepare.outputs.tag }}
           draft: ${{ needs.prepare.outputs.draft == 'true' }}
+          body_path: release-body.md
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
