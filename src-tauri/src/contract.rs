@@ -191,6 +191,41 @@ pub struct DbStats {
 #[serde(rename_all = "camelCase")]
 pub struct KoiState { pub seconds: u64, pub unlocked: bool }
 
+/// Local Tide Focus and the visual Tide Glow progression.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusState {
+    pub status: String,
+    pub duration_minutes: u32,
+    pub remaining_seconds: u64,
+    pub ends_at: Option<String>,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EchoState {
+    pub focus: FocusState,
+    pub tide_glow: u32,
+    pub gold_scale: bool,
+    pub pending_golden_feed: bool,
+    pub daily_feed_count: u32,
+    pub daily_feed_day: String,
+}
+
+impl Default for EchoState {
+    fn default() -> Self {
+        Self {
+            focus: FocusState { status: "idle".into(), duration_minutes: 25, remaining_seconds: 1500, ends_at: None, session_id: None },
+            tide_glow: 0,
+            gold_scale: false,
+            pending_golden_feed: false,
+            daily_feed_count: 0,
+            daily_feed_day: String::new(),
+        }
+    }
+}
+
 /// How long the tank has been open, and on how many days.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -248,6 +283,21 @@ pub struct ConchMessage {
 pub struct ConchAnswer {
     pub text: String,
     pub truncated: bool,
+}
+
+/// Coarse, allowlisted facts for the optional daily fish whisper model path.
+/// There is intentionally no field for user text, filenames, paths or identifiers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FishWhisperFacts {
+    pub locale: String,
+    pub open_minutes_band: String,
+    pub weather_kind: String,
+    pub hardware_band: String,
+    pub focus_band: String,
+    pub files_band: String,
+    pub koi_stage: String,
+    pub dragon_unlocked: bool,
 }
 
 /// Redacted, actionable failure. Never holds request bodies, headers, keys or provider text.

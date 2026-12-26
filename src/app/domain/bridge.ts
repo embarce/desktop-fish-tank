@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, getAllWindows } from '@tauri-apps/api/window';
 import { load } from '@tauri-apps/plugin-store';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, LanguagePreference, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
 import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
@@ -13,6 +13,9 @@ import {
   type CodexState,
 } from './species';
 import { defaultSceneryWorkspace, normalizeSceneryWorkspace, type SceneryWorkspace } from './scenery-design';
+import { defaultEchoState, normalizeEchoState, type EchoState } from './focus';
+import { defaultSoundMix, normalizeSoundMix } from './sound';
+import type { FishWhisperModelFacts } from './daily-fish';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
@@ -21,7 +24,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
-  topBarHidden: false,
+  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false, typingCompanion: false, fishWhisper: true, fishWhisperModel: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
@@ -34,8 +37,9 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, tankResidents: residents };
+  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: merged.clipboardQuick === true, typingCompanion: merged.typingCompanion === true, fishWhisper: merged.fishWhisper !== false, fishWhisperModel: merged.fishWhisperModel === true, tankResidents: residents };
 }
+function clampLanguage(value: unknown): LanguagePreference { return value === 'zh-CN' || value === 'en' ? value : 'system'; }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
  * and 1 (640×560); in-between persisted values snap to the nearest preset. */
@@ -99,6 +103,22 @@ export async function getSnapshot(): Promise<Snapshot> {
 export async function getEnvironment(): Promise<Environment> {
   return isTauri() ? invoke<Environment>('environment') : { weather: 'clear', hint: null, updatedAt: '' };
 }
+export async function getSystemLanguages(): Promise<string[]> {
+  if (isTauri()) { try { return await invoke<string[]>('system_locale'); } catch { return []; } }
+  return typeof navigator !== 'undefined' && navigator.languages?.length ? [...navigator.languages] : [typeof navigator !== 'undefined' ? navigator.language : 'en'];
+}
+
+export async function getEchoState(): Promise<EchoState> {
+  if (isTauri()) return normalizeEchoState(await invoke<EchoState>('echo_state'));
+  try { return normalizeEchoState(JSON.parse(localStorage.getItem('lantern-tide-echo') ?? 'null')); }
+  catch { return defaultEchoState(); }
+}
+
+export async function saveEchoState(echo: EchoState): Promise<void> {
+  const next = normalizeEchoState(echo);
+  if (isTauri()) { await invoke('echo_save', { echo: next }); return; }
+  try { localStorage.setItem('lantern-tide-echo', JSON.stringify(next)); } catch { /* preview only */ }
+}
 let mockMetricsCleared = false;
 /** Browser preview only: a deterministic rolling curve so the chart and labels can be checked. */
 export function mockMetricHistory(count = 48): MetricPoint[] {
@@ -153,6 +173,15 @@ export async function copyClipboardEntry(id: number): Promise<void> {
   if (!entry) throw new Error('这条剪贴板记录已不存在');
   try { await navigator.clipboard?.writeText(entry.preview); } catch { /* preview only; clipboard permission may be denied */ }
 }
+export async function quickClipboardAction(id: number, task: 'translate' | 'explain' | 'summarize', locale: string): Promise<ConchAnswer> {
+  if (isTauri()) return invoke<ConchAnswer>('clipboard_quick_action', { id, task, locale });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const entry = mockClipboard.find(row => row.id === id);
+  const source = entry?.preview ?? 'A small demo passage from the clipboard.';
+  const result = task === 'translate' ? `[demo translation] ${source}` : task === 'explain' ? `[demo explanation] ${source}` : `[demo summary] ${source}`;
+  if (navigator.clipboard) { try { await navigator.clipboard.writeText(result); } catch { /* preview permission */ } }
+  return { text: result, truncated: false };
+}
 export async function deleteClipboardEntry(id: number): Promise<boolean> {
   if (isTauri()) return invoke<boolean>('clipboard_delete', { id });
   const before = mockClipboard.length; mockClipboard = mockClipboard.filter(row => row.id !== id); return mockClipboard.length !== before;
@@ -169,7 +198,10 @@ export async function setClipboardPaused(paused: boolean): Promise<ClipboardStat
   mockClipboardPaused = paused; return mockClipboardState();
 }
 export async function onClipboardHistory(callback: (rows: ClipboardEntry[]) => void): Promise<UnlistenFn> {
-  return isTauri() ? listen<ClipboardEntry[]>('clipboard-history', event => callback(event.payload)) : async () => {};
+  if (isTauri()) return listen<ClipboardEntry[]>('clipboard-history', event => callback(event.payload));
+  const handler = (event: Event) => callback((event as CustomEvent<ClipboardEntry[]>).detail ?? []);
+  window.addEventListener('lantern-clipboard-history', handler);
+  return () => window.removeEventListener('lantern-clipboard-history', handler);
 }
 export async function saveSettings(settings: Settings): Promise<void> {
   const next = normalizeSettings(settings);
@@ -246,7 +278,10 @@ export async function onKoiLeapPrepared(callback: () => void): Promise<UnlistenF
 let mockCompanion: CompanionState = { firstLaunchAt: new Date(Date.now() - 11 * 86400_000).toISOString(), runSeconds: 86 * 3600 + 20 * 60, openDays: 9, todaySeconds: 0, lastOpenDay: '' };
 export async function companionState(): Promise<CompanionState> {
   if (isTauri()) return invoke<CompanionState>('companion_state');
-  return { ...mockCompanion, todaySeconds: previewMinutes('runMinutes') * 60 || mockCompanion.todaySeconds };
+  const minutes = previewMinutes('runMinutes');
+  return minutes > 0
+    ? { ...mockCompanion, todaySeconds: minutes * 60, lastOpenDay: new Date().toLocaleDateString('en-CA') }
+    : { ...mockCompanion };
 }
 export async function companionProgress(state: CompanionState): Promise<void> {
   const progress = { runSeconds: Math.floor(state.runSeconds), openDays: state.openDays, todaySeconds: Math.floor(state.todaySeconds), lastOpenDay: state.lastOpenDay };
@@ -278,6 +313,39 @@ export async function onTankLayer(callback: (state: LayerState) => void): Promis
 }
 export async function onShelf(callback: (s: ShelvedFile[]) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<ShelvedFile[]>('porter-shelf', event => callback(event.payload)) : async () => {};
+}
+export interface PorterDropNotice { accepted: boolean; count: number; skipped: number; }
+export async function onPorterDrag(callback: (active: boolean, count: number) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<{ active: boolean; count: number }>('porter-drag', event => callback(event.payload.active, event.payload.count));
+  const handler = (event: Event) => { const detail = (event as CustomEvent<{ active?: boolean; count?: number }>).detail; callback(detail?.active === true, Number(detail?.count) || 0); };
+  window.addEventListener('lantern-porter-drag', handler);
+  return () => window.removeEventListener('lantern-porter-drag', handler);
+}
+export async function onPorterDrop(callback: (notice: PorterDropNotice) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<PorterDropNotice>('porter-drop', event => callback(event.payload));
+  const handler = (event: Event) => { const detail = (event as CustomEvent<PorterDropNotice>).detail; callback({ accepted: detail?.accepted === true, count: Number(detail?.count) || 0, skipped: Number(detail?.skipped) || 0 }); };
+  window.addEventListener('lantern-porter-drop', handler);
+  return () => window.removeEventListener('lantern-porter-drop', handler);
+}
+
+export interface TypingStatus { supported: boolean; trusted: boolean; enabled: boolean; active: boolean; }
+export async function typingStatus(): Promise<TypingStatus> {
+  if (isTauri()) return invoke<TypingStatus>('typing_status');
+  return { supported: false, trusted: false, enabled: false, active: false };
+}
+export async function setTypingEnabled(enabled: boolean): Promise<TypingStatus> {
+  if (isTauri()) return invoke<TypingStatus>('typing_set_enabled', { enabled });
+  if (enabled) throw new Error('浏览器预览不模拟系统级输入监听');
+  return typingStatus();
+}
+export async function setTypingActive(active: boolean): Promise<void> {
+  if (isTauri()) await invoke('typing_set_active', { active });
+}
+export async function onTypingMilestone(callback: () => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen('typing-milestone', () => callback());
+  const handler = () => callback();
+  window.addEventListener('lantern-typing-milestone', handler);
+  return () => window.removeEventListener('lantern-typing-milestone', handler);
 }
 export async function onProgress(callback: (p: TransferProgress) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<TransferProgress>('porter-progress', event => callback(event.payload)) : async () => {};
@@ -406,6 +474,10 @@ export async function askConch(messages: ConchMessage[]): Promise<ConchAnswer> {
   }
   return invoke<ConchAnswer>('conch_ask', { messages });
 }
+export async function fishWhisperModel(facts: FishWhisperModelFacts): Promise<ConchAnswer> {
+  if (!isTauri()) throw { code: 'demo-local-fallback', message: '浏览器预览只使用本地鱼语。' } as ConchFailure;
+  return invoke<ConchAnswer>('fish_whisper_model', { facts });
+}
 export async function cancelConch(): Promise<void> {
   if (isTauri()) await invoke('conch_cancel');
 }
@@ -419,6 +491,21 @@ export async function hideConchWindow(): Promise<void> {
 export async function openSettingsSection(section: string): Promise<void> {
   if (isTauri()) { await invoke('open_settings_section', { section }); return; }
   window.dispatchEvent(new CustomEvent('lantern-settings-section', { detail: section }));
+}
+export async function openTankMixer(): Promise<void> {
+  if (isTauri()) { await invoke('open_tank_mixer'); return; }
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('lantern-tide-events');
+    channel.postMessage({ type: 'open-tank-mixer' }); channel.close();
+  }
+  window.dispatchEvent(new CustomEvent('lantern-open-tank-mixer'));
+}
+export async function onOpenTankMixer(callback: () => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen('open-tank-mixer', () => callback());
+  window.addEventListener('lantern-open-tank-mixer', callback);
+  const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lantern-tide-events') : null;
+  channel?.addEventListener('message', event => { if ((event.data as { type?: string })?.type === 'open-tank-mixer') callback(); });
+  return () => { window.removeEventListener('lantern-open-tank-mixer', callback); channel?.close(); };
 }
 export async function onConchFocus(callback: () => void): Promise<UnlistenFn> {
   if (isTauri()) return listen('conch-focus', () => callback());
@@ -583,6 +670,32 @@ export async function resetPreviewCodex(): Promise<void> {
 export async function generateSpeciesConcept(prompt: string, model: string): Promise<string[]> {
   if (!isTauri()) throw new Error('浏览器预览不直连外部图像模型；请在桌面版配置服务后使用。');
   return invoke<string[]>('species_generate_image', { prompt, model });
+}
+
+export interface EvolutionCinematicEvent {
+  id: string;
+  name: string;
+  fromName: string;
+  toName: string;
+  index: number;
+  total: number;
+}
+
+/** Broadcast one ordered evolution beat to the tank window. */
+export async function broadcastEvolutionCinematic(event: EvolutionCinematicEvent): Promise<void> {
+  if (isTauri()) { await invoke('evolution_broadcast', { payload: event }); return; }
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('lantern-tide-events'); channel.postMessage({ type: 'evolution-cinematic', event }); channel.close();
+  } else window.dispatchEvent(new CustomEvent('lantern-evolution-cinematic', { detail: event }));
+}
+
+export async function onEvolutionCinematic(callback: (event: EvolutionCinematicEvent) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<EvolutionCinematicEvent>('evolution-cinematic', event => callback(event.payload));
+  const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lantern-tide-events') : null;
+  const onMessage = (message: MessageEvent) => { if (message.data?.type === 'evolution-cinematic') callback(message.data.event as EvolutionCinematicEvent); };
+  const onLocal = (event: Event) => callback((event as CustomEvent<EvolutionCinematicEvent>).detail);
+  channel?.addEventListener('message', onMessage); window.addEventListener('lantern-evolution-cinematic', onLocal);
+  return () => { channel?.removeEventListener('message', onMessage); channel?.close(); window.removeEventListener('lantern-evolution-cinematic', onLocal); };
 }
 
 /* ---- Local scenery schemes ---- */

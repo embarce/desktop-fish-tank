@@ -15,10 +15,15 @@ import { clipTime, formatBytes } from '../app/domain/status';
 import { ACHIEVEMENT_BY_ID, SYSTEM_SPECIES, activeCreature, compiledVisual, completeKoiAscension, formOf, speciesById, type CodexState } from '../app/domain/species';
 import { activeScenery, sceneryConch, sceneryPillars, type SceneryDesign, type SceneryObject } from '../app/domain/scenery-design';
 import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
-import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme } from '../app/theme/scenery-design-art';
+import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme, registerSceneryAssets } from '../app/theme/scenery-design-art';
 import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
+import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, FOCUS_DURATIONS, pauseFocus, resumeFocus, startFocus, tickFocus, type EchoState, type FocusDuration } from '../app/domain/focus';
+import { locale, onLocaleChange, t } from '../app/i18n';
+import { coarseFacts, createDailyFishState, pickDailyFish, reduceDailyFish, type DailyFishFacts, type DailyFishState } from '../app/domain/daily-fish';
+import { classifyClipboard, type ClipboardTask } from '../app/domain/clipboard-quick';
+import { applySoundPreset, SOUND_PRESETS, updateSoundChannel, type SoundMix } from '../app/domain/sound';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
   root.innerHTML = `<style>${tankCSS}</style>`;
@@ -51,7 +56,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const petRun = el('span', { class: 'pet-run' }), petDays = el('span', { class: 'pet-days' });
   // The companion readout hangs off the clock plate in pet mode like a footer on the same plaque.
   const petStats = el('button', { type: 'button', class: 'pet-stats', 'aria-label': '陪伴记录' }, [petRun, petDays]);
-  const clockFace = el('div', { class: 'clock-face', role: 'timer', 'aria-label': '当前时间' }, [clockTime, clockDate]);
+  const clockFace = el('button', { type: 'button', class: 'clock-face', 'aria-label': '当前时间，点击打开潮汐专注' }, [clockTime, clockDate]);
   const gatePrompt = el('button', { type: 'button', class: 'gate-prompt', 'aria-label': '鱼跃龙门：请下龙门，让阿鲤跃过去', title: '点击请下龙门，让阿鲤跃过去' }, [
     el('span', { class: 'gate-prompt-title' }, ['鱼跃龙门']),
     el('span', { class: 'gate-prompt-hint' }, ['点击迎门']),
@@ -83,7 +88,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const weatherTag = el('button', { class: 'weather-tag', type: 'button', title: '查看天气与水中伙伴的状态', 'aria-label': '抬头看水' }, ['抬头看水']);
   const rail = el('nav', { class: 'tank-rail', 'aria-label': '照料小鱼' });
   const feedButton = button('撒一小撮鱼食（F）', 'feed', 'feed-btn'); feedButton.setAttribute('aria-keyshortcuts', 'F');
-  const ampButton = button('开启水声（M）', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M');
+  const ampButton = button('开启水声（M）· Shift M 打开混音', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M'); ampButton.title = '开启水声（M）· Shift M 打开潮声混音';
   const scoopButton = button('打开潮汐匣', 'scoop', 'scoop-btn'); scoopButton.innerHTML = ICON('scoop'); scoopButton.setAttribute('aria-label', '打开潮汐匣'); scoopButton.setAttribute('aria-expanded', 'false'); scoopButton.title = '打开潮汐匣，暂放片刻'; scoopButton.setAttribute('aria-controls', 'shelf');
   const pinButton = button('显示窗口层级', 'pin', 'pin-btn'); pinButton.setAttribute('aria-pressed', 'false');
   const speciesButton = button('物种志', 'species', 'species-btn');
@@ -95,6 +100,20 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const bannerLine = el('span', { class: 'banner-line' });
   const bannerSub = el('small', { class: 'banner-sub' }, ['守护龙「阿曜」已解锁']);
   const banner = el('section', { class: 'gate-banner', role: 'status', 'aria-live': 'polite' }, [bannerTitle, bannerLine, bannerSub]);
+  const dropVeil = el('section', { class: 'drop-veil', hidden: true, role: 'status', 'aria-live': 'polite' }, [
+    el('span', { class: 'drop-bottle', 'aria-hidden': 'true' }, ['▣']),
+    el('strong', {}, [t('drop.prompt')]),
+  ]);
+  const fishWhisperIcon = el('span', { class: 'fish-whisper-icon', 'aria-hidden': 'true' });
+  fishWhisperIcon.innerHTML = '<svg viewBox="0 0 16 12" shape-rendering="crispEdges"><path fill="#93e6cd" d="M1 5h2V3h2v2h6V3h2v2h2v2h-2v2h-2V7H5v2H3V7H1z"/><path fill="#e8fff7" d="M10 5h1v1h-1z"/><path fill="#f2ca84" d="M13 4h1v4h-1z"/></svg>';
+  const fishWhisperCopy = el('span', { class: 'fish-whisper-copy' });
+  const fishWhisperDots = el('span', { class: 'fish-whisper-dots', 'aria-hidden': 'true' }, [el('i'), el('i'), el('i')]);
+  const fishWhisperClose = el('button', { type: 'button', class: 'fish-whisper-close', 'aria-label': t('common.close') }, ['×']);
+  const fishWhisper = el('aside', { class: 'fish-whisper', role: 'status', 'aria-live': 'polite', hidden: true }, [fishWhisperIcon, fishWhisperCopy, fishWhisperDots, fishWhisperClose]);
+  const clipQuickText = el('span', { class: 'clip-quick-text' });
+  const clipQuickAction = el('button', { type: 'button', class: 'clip-quick-action' });
+  const clipQuickClose = el('button', { type: 'button', class: 'clip-quick-close', 'aria-label': t('common.close') }, ['×']);
+  const clipQuick = el('aside', { class: 'clip-quick', role: 'status', 'aria-live': 'polite', hidden: true }, [clipQuickText, clipQuickAction, clipQuickClose]);
   // Transparent keyboard/screen-reader entry over the conch's generous hit square.
   const conchButton = el('button', { type: 'button', class: 'conch-hit', 'aria-label': CONCH.tip, 'data-tip': CONCH.tip, title: CONCH.tip });
   const positionConchButton = (): void => {
@@ -114,7 +133,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     return Math.abs(x - centerX) <= CONCH.hit.r && Math.abs(y - centerY) <= CONCH.hit.r;
   };
   positionConchButton();
-  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner);
+  scene.append(canvas, top, caption, weatherTag, conchButton, rail, tip, banner, dropVeil, fishWhisper, clipQuick);
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -141,7 +160,97 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const drawerStatus = el('p', { class: 'drawer-status', role: 'status', 'aria-live': 'polite' });
   shelfActions.append(pasteButton, stageButton);
   drawer.append(el('div', { class: 'drawer-head' }, [el('span', { class: 'drawer-symbol' }, ['潮', el('small', {}, ['COLLECT'])]), el('div', { class: 'drawer-heading' }, [el('div', { class: 'drawer-title-line' }, [shelfTitle, count]), el('span', { class: 'drawer-english' }, [el('b', {}, ['PORTER']), ' / 拾起的片刻'])])]), drawerTabs, el('div', { class: 'drawer-panels' }, [clipboardPanel, filePanel]), drawerStatus, el('div', { class: 'drawer-foot' }, [shelfActions, allCopy, clipFoot]), back);
-  root.append(el('main', { class: 'tide-root', 'data-mode': 'float' }, [scene, drawer]));
+
+  const focusTitle = el('strong', { class: 'focus-title' }, [t('focus.title')]);
+  const focusSub = el('p', { class: 'focus-sub' }, [t('focus.subtitle')]);
+  const focusClose = el('button', { type: 'button', class: 'focus-close', 'aria-label': t('focus.close'), title: t('focus.close') }, ['×']);
+  const focusTime = el('output', { class: 'focus-time', 'aria-live': 'polite' }, ['25:00']);
+  const focusDurations = el('div', { class: 'focus-durations', role: 'radiogroup', 'aria-label': t('focus.duration') });
+  const focusDurationInputs: { minutes: FocusDuration; input: HTMLInputElement; label: HTMLSpanElement }[] = [];
+  for (const minutes of FOCUS_DURATIONS) {
+    const input = el('input', { type: 'radio', name: 'focus-duration', value: String(minutes) });
+    const label = el('span', {}, [`${minutes} min`]);
+    focusDurationInputs.push({ minutes, input, label });
+    focusDurations.append(el('label', { class: 'focus-duration' }, [input, label]));
+  }
+  const focusPrimary = el('button', { type: 'button', class: 'focus-primary' }, [t('focus.start')]);
+  const focusCancel = el('button', { type: 'button', class: 'focus-cancel', hidden: true }, [t('focus.cancel')]);
+  const focusGlowLabel = el('span', { class: 'focus-glow-label' });
+  const focusGlowFill = el('i');
+  const focusGlowBar = el('div', { class: 'focus-glow-bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, [focusGlowFill]);
+  const focusStatus = el('p', { class: 'focus-status', role: 'status', 'aria-live': 'polite' });
+  const focusSheet = el('section', { class: 'focus-sheet', 'aria-label': t('focus.title') }, [
+    el('div', { class: 'focus-head' }, [el('div', {}, [focusTitle, focusSub]), focusClose]),
+    focusDurations,
+    focusTime,
+    el('div', { class: 'focus-actions' }, [focusPrimary, focusCancel]),
+    el('div', { class: 'focus-glow' }, [el('div', { class: 'focus-glow-copy' }, [focusGlowLabel]), focusGlowBar]),
+    focusStatus,
+  ]);
+  const mixerTitle = el('strong', { class: 'mixer-sheet-title' }, ['潮声']);
+  const mixerClose = el('button', { type: 'button', class: 'mixer-sheet-close', 'aria-label': '关闭潮声混音' }, ['×']);
+  const mixerToggle = el('button', { type: 'button', class: 'mixer-sheet-toggle' }, ['播放']);
+  const mixerPresets = el('div', { class: 'mixer-sheet-presets', role: 'radiogroup', 'aria-label': '潮声预设' });
+  const mixerPresetButtons: { id: SoundMix['preset']; button: HTMLButtonElement }[] = [];
+  for (const preset of SOUND_PRESETS) {
+    const button = el('button', { type: 'button', class: 'mixer-sheet-preset', 'aria-pressed': 'false' }, [preset.label]);
+    button.addEventListener('click', () => {
+      settings = { ...settings, soundMix: applySoundPreset(settings.soundMix, preset.id) };
+      audio.setMix(settings.soundMix); renderMixer(); void bridge.saveSettings(settings);
+    });
+    mixerPresetButtons.push({ id: preset.id, button }); mixerPresets.append(button);
+  }
+  const mixerDefs: readonly { key: keyof Pick<SoundMix, 'current' | 'rain' | 'bubbles' | 'warm' | 'piano' | 'master'>; label: string }[] = [
+    { key: 'current', label: '深海暗流' }, { key: 'rain', label: '水面雨滴' }, { key: 'bubbles', label: '气泡咕噜' },
+    { key: 'warm', label: '暖噪' }, { key: 'piano', label: '稀疏琴音' }, { key: 'master', label: '总音量' },
+  ];
+  const mixerRows = el('div', { class: 'mixer-sheet-channels' });
+  const mixerSliders: { key: typeof mixerDefs[number]['key']; input: HTMLInputElement; output: HTMLOutputElement; label: string }[] = [];
+  for (const def of mixerDefs) {
+    const input = el('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': def.label });
+    const output = el('output', {}, ['']);
+    input.addEventListener('input', () => {
+      settings = { ...settings, soundMix: updateSoundChannel(settings.soundMix, def.key, Number(input.value)) };
+      output.textContent = input.value; audio.setMix(settings.soundMix); renderMixer();
+    });
+    input.addEventListener('change', () => { void bridge.saveSettings(settings); });
+    mixerSliders.push({ key: def.key, input, output, label: def.label });
+    mixerRows.append(el('label', { class: 'mixer-sheet-row' }, [el('span', {}, [def.label]), input, output]));
+  }
+  const mixerWarm = el('select', { class: 'mixer-sheet-warm', 'aria-label': '暖噪材质' }, [el('option', { value: 'fire' }, ['篝火']), el('option', { value: 'tape' }, ['老式磁带'])]);
+  mixerWarm.addEventListener('change', () => { settings = { ...settings, soundMix: { ...settings.soundMix, warmSource: mixerWarm.value === 'tape' ? 'tape' : 'fire', preset: 'custom' } }; audio.setMix(settings.soundMix); renderMixer(); void bridge.saveSettings(settings); });
+  const mixerFeedback = el('input', { type: 'checkbox', 'aria-label': '交互轻响' });
+  mixerFeedback.addEventListener('change', () => { settings = { ...settings, soundMix: { ...settings.soundMix, feedback: mixerFeedback.checked } }; audio.setMix(settings.soundMix); void bridge.saveSettings(settings); });
+  const mixerSheet = el('section', { class: 'mixer-sheet', 'aria-label': '潮声混音', role: 'dialog' }, [
+    el('div', { class: 'mixer-sheet-head' }, [mixerTitle, mixerToggle, mixerClose]),
+    mixerPresets,
+    mixerRows,
+    el('div', { class: 'mixer-sheet-foot' }, [
+      el('label', { class: 'mixer-sheet-warm-row' }, ['暖噪材质', mixerWarm]),
+      el('label', { class: 'mixer-sheet-feedback' }, [mixerFeedback, el('span', {}, ['交互轻响'])]),
+    ]),
+  ]);
+  const paletteTitle = el('strong', { class: 'palette-title' }, [t('palette.title')]);
+  const paletteClose = el('button', { type: 'button', class: 'palette-close', 'aria-label': t('common.close') }, ['×']);
+  const paletteInput = el('input', { class: 'palette-search', type: 'search', autocomplete: 'off', spellcheck: false, placeholder: t('palette.search'), 'aria-label': t('palette.search') });
+  const paletteTabs = el('div', { class: 'palette-tabs', role: 'tablist', 'aria-label': t('palette.title') });
+  const paletteList = el('div', { class: 'palette-list', role: 'listbox', 'aria-label': t('palette.title') });
+  const paletteStatus = el('p', { class: 'palette-status', role: 'status', 'aria-live': 'polite' });
+  const paletteTabButtons: { tab: 'clipboard' | 'files' | 'actions'; button: HTMLButtonElement }[] = [];
+  for (const tab of ['clipboard', 'files', 'actions'] as const) {
+    const button = el('button', { type: 'button', class: 'palette-tab', role: 'tab', 'data-tab': tab });
+    button.addEventListener('click', () => openPalette(tab));
+    paletteTabButtons.push({ tab, button });
+    paletteTabs.append(button);
+  }
+  const paletteSheet = el('section', { class: 'palette-sheet', 'aria-label': t('palette.title'), role: 'dialog' }, [
+    el('div', { class: 'palette-head' }, [paletteTitle, paletteClose]),
+    paletteTabs,
+    paletteInput,
+    paletteList,
+    paletteStatus,
+  ]);
+  root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-focus': 'off', 'data-palette': 'off', 'data-mixer': 'off' }, [scene, drawer, focusSheet, paletteSheet, mixerSheet]));
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
 
@@ -273,20 +382,91 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     notify('右上角工具栏已隐藏；点右上角眼睛，或把鼠标移到附近即可再显示。');
   });
   let selected = new Set<number>();
+  let paletteOpen = false;
+  let paletteTab: 'clipboard' | 'files' | 'actions' = 'clipboard';
+  let paletteSelection = 0;
+  let paletteClipboard: ClipboardEntry[] = [];
+  let mixerOpen = false;
+  let dailyFishState: DailyFishState = createDailyFishState();
+  let dailyFishToken = 0;
+  let dailyFishTimer = 0;
   const pond = new Pond(); const audio = new PondAudio();
+  audio.set({ enabled: false, mix: settings.soundMix });
   // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
   let koi: KoiState = { seconds: 0, unlocked: false };
+  let echo: EchoState = defaultEchoState();
+  let echoSaveChain: Promise<void> = Promise.resolve();
+  let focusSheetOpen = false;
   let companion: CompanionState = { firstLaunchAt: '', runSeconds: 0, openDays: 0, todaySeconds: 0, lastOpenDay: '' };
   let codex: CodexState | null = null;
   let codexPendingSeconds = 0;
   let codexFlushBusy = false;
   let sessionSeconds = 0, gateDrop = 0, gateAnimClock = 0, ticks = 0, lastTick = performance.now();
   let topBarHidden = false, peekTimer = 0, bannerTimer = 0;
+  let goldenDrop = false, goldenSpawned = false;
   let habitat: HabitatState = createHabitatState(Date.now());
   const quoteDirector = new HardwareQuoteDirector(Date.now());
   let hardwareLine = '', lastStateKey = '', nextHeatSoundAt = 0;
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
   let raf = 0; let lastFrame = 0; let nightMix = 0;
+  const focusFmt = (seconds: number): string => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(Math.max(0, seconds % 60)).padStart(2, '0')}`;
+  const safeSaveEcho = (): void => {
+    const snapshot = echo;
+    echoSaveChain = echoSaveChain.catch(() => {}).then(() => bridge.saveEchoState(snapshot)).catch(e => bridge.reportUiIssue('settings', e));
+  };
+  const setFocusStatus = (message: string): void => { focusStatus.textContent = message; };
+  const renderFocus = (): void => {
+    const remaining = focusRemaining(echo);
+    const status = echo.focus.status;
+    focusTime.textContent = focusFmt(remaining);
+    focusTime.setAttribute('datetime', `PT${remaining}S`);
+    focusTitle.textContent = t('focus.title');
+    focusSub.textContent = t('focus.subtitle');
+    focusStatus.setAttribute('aria-live', 'polite');
+    focusPrimary.textContent = status === 'running' ? t('focus.pause') : status === 'paused' ? t('focus.resume') : t('focus.start');
+    focusCancel.hidden = status === 'idle';
+    focusGlowLabel.textContent = `${t('focus.tideGlow')} ${echo.tideGlow}% · ${echo.goldScale ? t('focus.goldScale') : ''}`.replace(' · ', echo.goldScale ? ' · ' : '');
+    focusGlowBar.setAttribute('aria-valuenow', String(echo.tideGlow));
+    focusGlowFill.style.transform = `scaleX(${Math.max(0, Math.min(1, echo.tideGlow / 100))})`;
+    focusClose.setAttribute('aria-label', t('focus.close'));
+    focusDurations.setAttribute('aria-label', t('focus.duration'));
+    for (const item of focusDurationInputs) {
+      item.input.disabled = status !== 'idle';
+      item.input.checked = echo.focus.durationMinutes === item.minutes;
+      item.label.textContent = `${item.minutes} min`;
+    }
+    clockFace.dataset['focus'] = status;
+    clockFace.classList.toggle('on', status === 'running');
+    clockFace.dataset['tip'] = status === 'idle' ? `${t('focus.title')} · ${echo.focus.durationMinutes} min` : `${t('focus.title')} · ${focusFmt(remaining)}`;
+    clockFace.setAttribute('aria-label', `${t('focus.title')} · ${focusFmt(remaining)}`);
+    shell.dataset['focus'] = focusSheetOpen ? 'on' : 'off';
+  };
+  const openFocus = (): void => { focusSheetOpen = true; renderFocus(); window.setTimeout(() => focusPrimary.focus({ preventScroll: true }), 0); };
+  const closeFocus = (): void => { focusSheetOpen = false; renderFocus(); clockFace.focus({ preventScroll: true }); };
+  const applyFocus = (next: EchoState): void => { echo = next; renderFocus(); shell.dataset['tideGlow'] = String(echo.tideGlow); shell.dataset['goldScale'] = String(echo.goldScale); };
+  const updateFocusAction = (action: 'primary' | 'cancel'): void => {
+    const status = echo.focus.status;
+    if (action === 'primary') {
+      if (status === 'idle') { applyFocus(startFocus(echo, echo.focus.durationMinutes)); setFocusStatus(t('focus.started')); }
+      else if (status === 'running') { applyFocus(pauseFocus(echo)); setFocusStatus(t('focus.paused')); }
+      else { applyFocus(resumeFocus(echo)); setFocusStatus(t('focus.resumed')); }
+    } else if (status !== 'idle') {
+      applyFocus(cancelFocus(echo)); setFocusStatus(t('focus.cancelled'));
+    }
+    safeSaveEcho();
+  };
+  focusPrimary.addEventListener('click', () => updateFocusAction('primary'));
+  focusCancel.addEventListener('click', () => updateFocusAction('cancel'));
+  focusClose.addEventListener('click', closeFocus);
+  clockFace.addEventListener('click', () => { if (focusSheetOpen) closeFocus(); else openFocus(); });
+  for (const item of focusDurationInputs) item.input.addEventListener('change', () => {
+    if (!item.input.checked || echo.focus.status !== 'idle') return;
+    applyFocus({ ...echo, focus: { ...echo.focus, durationMinutes: item.minutes, remainingSeconds: item.minutes * 60 } });
+    safeSaveEcho();
+  });
+  void bridge.getEchoState().then(initial => { applyFocus(initial); renderFocus(); window.setTimeout(() => maybeDropGolden(), 0); }).catch(e => bridge.reportUiIssue('settings', e));
+  renderFocus();
+  onLocaleChange(() => renderFocus());
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
   const asleepHour = () => { const h = new Date().getHours(); return h >= 23 || h < 6; };
   const clock = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -348,7 +528,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
     // The Dragon Gate is the farthest layer: it descends only when the koi is
     // qualified and the dragon slot is free, then stays up through the landing.
-    const gate = pond.gateVisible();
+    const gate = pond.gateVisible() || (goldenDrop && !pond.ceremony());
     const gateGoal = gate ? 1 : 0;
     const gateDt = gateAnimClock > 0 ? Math.min(.1, Math.max(0, time - gateAnimClock)) : 0;
     gateAnimClock = time;
@@ -364,7 +544,11 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (shell.dataset['gate'] !== shown) shell.dataset['gate'] = shown;
     const promptShown = pond.gateReady() && !pond.ceremony() && gateDrop <= .001 ? 'on' : 'off';
     if (shell.dataset['gateReady'] !== promptShown) shell.dataset['gateReady'] = promptShown;
-    paintDragonGate(ctx, time, { drop: easedDrop, lit: gate ? 1 : 0 });
+    if (goldenDrop && !goldenSpawned && gateDrop > .55 && !pond.ceremony()) {
+      goldenSpawned = pond.feedGolden();
+      if (goldenSpawned) { echo = consumeGoldenFeed(echo); safeSaveEcho(); }
+    }
+    paintDragonGate(ctx, time, { drop: easedDrop, lit: gate ? 1 : 0, golden: goldenDrop });
     const visual = viewHabitat();
     // Draw order: static reef → water behind the residents → the dragon's far side → pillars →
     // residents tucked behind scenery → swaying plants & clam → conch → free swimmers, food,
@@ -453,8 +637,170 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     tip.textContent = message; tip.classList.add('show');
     window.clearTimeout(noticeTimer); noticeTimer = window.setTimeout(() => tip.classList.remove('show'), 3900);
   };
+  let evolutionOverlay: HTMLElement | null = null, evolutionOverlayTimer = 0;
+  const playEvolutionCinematic = (event: bridge.EvolutionCinematicEvent): void => {
+    if (reduced()) { notify(`${event.name} 进化为${event.toName}（${event.index}/${event.total}）。`); return; }
+    evolutionOverlay?.remove(); window.clearTimeout(evolutionOverlayTimer);
+    const layer = el('div', { class: 'evolution-cinematic', role: 'status', 'aria-live': 'polite' });
+    const bolt = el('span', { class: 'evo-bolt', 'aria-hidden': 'true' });
+    bolt.innerHTML = '<svg viewBox="0 0 320 280" shape-rendering="crispEdges"><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffe6ab" stroke-width="5"/><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M192 22 177 108 204 103 166 196" fill="none" stroke="#f2ca84" stroke-width="2"/></svg>';
+    const flash = el('span', { class: 'evo-flash', 'aria-hidden': 'true' });
+    const label = el('div', { class: 'evo-label' });
+    label.append(el('strong', {}, [`${event.name} 进化！`]), el('span', {}, [`${event.fromName} → ${event.toName} · 第 ${event.index} / ${event.total} 位`]));
+    const sparks = el('span', { class: 'evo-sparks', 'aria-hidden': 'true' });
+    const colors = ['#ffe6ab', '#f07a86', '#93e6cd', '#f2ca84', '#d6b4e6'];
+    for (let i = 0; i < 24; i++) {
+      const angle = (i / 24) * Math.PI * 2, distance = 48 + (i % 4) * 20;
+      const spark = el('i'); spark.style.setProperty('--dx', `${Math.round(Math.cos(angle) * distance)}px`); spark.style.setProperty('--dy', `${Math.round(Math.sin(angle) * distance)}px`); spark.style.setProperty('--delay', `${(i % 6) * 45}ms`); spark.style.background = colors[i % colors.length]!; sparks.append(spark);
+    }
+    layer.append(flash, bolt, sparks, label); scene.append(layer); evolutionOverlay = layer;
+    requestAnimationFrame(() => layer.classList.add('strike'));
+    evolutionOverlayTimer = window.setTimeout(() => { layer.remove(); if (evolutionOverlay === layer) evolutionOverlay = null; }, 1750);
+  };
   petStats.addEventListener('click', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   const nextFrame = () => { if (mode === 'float') startDraw(); };
+  const maybeDropGolden = (): void => {
+    if (!echo.pendingGoldenFeed || mode !== 'float' || document.hidden || pond.ceremony() || goldenDrop || pond.pellets.some(p => p.kind === 'golden')) return;
+    if (reduced()) {
+      echo = consumeGoldenFeed(echo); safeSaveEcho();
+      goldenSpawned = pond.feedGolden(); goldenDrop = false;
+      notify(t('focus.completed')); void audio.tone('soft'); nextFrame();
+      return;
+    }
+    goldenDrop = true; goldenSpawned = false;
+    notify(t('focus.completed')); void audio.tone('soft'); nextFrame();
+  };
+  const hideDailyFishBubble = (): void => {
+    fishWhisper.classList.remove('show');
+    fishWhisper.hidden = true;
+    fishWhisper.removeAttribute('data-phase');
+    fishWhisper.removeAttribute('data-source');
+  };
+  const renderDailyFish = (state: DailyFishState): void => {
+    if (state.phase === 'thinking') {
+      fishWhisper.hidden = false;
+      fishWhisper.dataset['phase'] = 'thinking';
+      fishWhisper.dataset['source'] = 'pending';
+      fishWhisperCopy.textContent = t('dailyFish.thinking');
+      fishWhisperDots.hidden = false;
+      fishWhisper.classList.remove('show');
+      requestAnimationFrame(() => fishWhisper.classList.add('show'));
+      return;
+    }
+    if (state.phase === 'showing') {
+      fishWhisper.hidden = false;
+      fishWhisper.dataset['phase'] = 'showing';
+      fishWhisper.dataset['source'] = state.source ?? 'local';
+      fishWhisperCopy.textContent = state.message;
+      fishWhisperDots.hidden = true;
+      fishWhisper.classList.remove('show');
+      requestAnimationFrame(() => fishWhisper.classList.add('show'));
+      try { localStorage.setItem('lantern-tide-daily-fish', state.day); } catch { /* no-op */ }
+      window.clearTimeout(dailyFishTimer);
+      dailyFishTimer = window.setTimeout(dismissDailyFish, 12_000);
+      return;
+    }
+    hideDailyFishBubble();
+  };
+  const applyDailyFishState = (next: DailyFishState): void => {
+    dailyFishState = next;
+    renderDailyFish(next);
+  };
+  const dismissDailyFish = (): void => {
+    const result = reduceDailyFish(dailyFishState, { type: 'dismissed' });
+    dailyFishToken++;
+    applyDailyFishState(result.state);
+  };
+  const dailyFishFacts = (): DailyFishFacts => ({
+    locale: locale(), openMinutes: companion.todaySeconds / 60, weather: settings.weather ?? environment.weather,
+    focusDone: echo.dailyFeedCount, hardwareBand: tide(snapshot).stress, fileDrops: 0,
+  });
+  const maybeDailyFish = (): void => {
+    const now = new Date(), today = localDay(now);
+    if (dailyFishState.day !== today) {
+      dailyFishState = createDailyFishState(today);
+      try { if (localStorage.getItem('lantern-tide-daily-fish') === today) dailyFishState = { ...dailyFishState, phase: 'done' }; } catch { /* storage can be unavailable */ }
+    }
+    if (!settings.fishWhisper) {
+      const stopped = reduceDailyFish(dailyFishState, { type: 'tick', input: { enabled: false, hour: now.getHours(), day: today, facts: dailyFishFacts(), modelAllowed: false } });
+      dailyFishToken++;
+      applyDailyFishState(stopped.state);
+      return;
+    }
+    if (dailyFishState.phase === 'thinking' && !(settings.fishWhisperModel && conchStatus.configured)) {
+      dailyFishToken++;
+      const fallback = pickDailyFish(dailyFishFacts(), Math.floor(Date.now() / 86_400_000));
+      const next = reduceDailyFish(dailyFishState, { type: 'model-failed', fallback });
+      applyDailyFishState(next.state);
+      return;
+    }
+    if (mode !== 'float' || document.hidden || focusSheetOpen || paletteOpen || banner.classList.contains('show') || !fishWhisper.hidden) return;
+    const facts = dailyFishFacts();
+    const result = reduceDailyFish(dailyFishState, {
+      type: 'tick',
+      input: { enabled: true, hour: now.getHours(), day: today, facts, modelAllowed: settings.fishWhisperModel && conchStatus.configured },
+    });
+    applyDailyFishState(result.state);
+    if (result.effect !== 'request-model') return;
+    const token = ++dailyFishToken;
+    const fallback = pickDailyFish(facts, Math.floor(Date.now() / 86_400_000));
+    const stage = pond.koiInfo()?.stage ?? 'none';
+    void bridge.fishWhisperModel(coarseFacts(facts, stage, koi.unlocked))
+      .then(answer => {
+        if (token !== dailyFishToken || dailyFishState.phase !== 'thinking') return;
+        const next = reduceDailyFish(dailyFishState, { type: 'model-ready', text: answer.text, locale: locale(), fallback });
+        applyDailyFishState(next.state);
+      })
+      .catch(() => {
+        if (token !== dailyFishToken || dailyFishState.phase !== 'thinking') return;
+        const next = reduceDailyFish(dailyFishState, { type: 'model-failed', fallback });
+        applyDailyFishState(next.state);
+      });
+  };
+  fishWhisperClose.addEventListener('click', dismissDailyFish);
+  let lastQuickClipboardId = 0;
+  let clipQuickTimer = 0;
+  const hideClipQuick = (): void => { clipQuick.hidden = true; window.clearTimeout(clipQuickTimer); };
+  const offerClipboardQuick = (entry: ClipboardEntry | undefined): void => {
+    if (!entry || !settings.clipboardQuick || entry.id === lastQuickClipboardId || clipStateCache?.paused) return;
+    const task = classifyClipboard(entry.preview);
+    if (!task) return;
+    lastQuickClipboardId = entry.id;
+    const promptKey = task === 'translate' ? 'clipboardQuick.translate' : task === 'explain' ? 'clipboardQuick.explain' : 'clipboardQuick.summarize';
+    const actionKey = task === 'translate' ? 'clipboardQuick.actionTranslate' : task === 'explain' ? 'clipboardQuick.actionExplain' : 'clipboardQuick.actionSummarize';
+    clipQuickText.textContent = t(promptKey);
+    clipQuickAction.textContent = t(actionKey);
+    clipQuickAction.hidden = false; clipQuickAction.disabled = false;
+    clipQuick.hidden = false;
+    window.clearTimeout(clipQuickTimer);
+    clipQuickTimer = window.setTimeout(hideClipQuick, 12_000);
+    clipQuickAction.onclick = () => {
+      clipQuickAction.disabled = true;
+      clipQuickText.textContent = t('clipboardQuick.working');
+      void bridge.quickClipboardAction(entry.id, task as ClipboardTask, locale())
+        .then(answer => { clipQuickText.textContent = t('clipboardQuick.written', { text: answer.text.replace(/\s+/g, ' ').slice(0, 120) }); clipQuickAction.hidden = true; })
+        .catch(() => { clipQuickText.textContent = t('clipboardQuick.failed'); clipQuickAction.disabled = false; });
+    };
+  };
+  clipQuickClose.addEventListener('click', hideClipQuick);
+  let typingReadyAt = 0;
+  const syncTyping = async (): Promise<void> => {
+    if (!settings.typingCompanion) { await bridge.setTypingEnabled(false).catch(() => {}); await bridge.setTypingActive(false).catch(() => {}); return; }
+    try {
+      await bridge.setTypingEnabled(true);
+      await bridge.setTypingActive(mode === 'float' && !document.hidden);
+    } catch (error) {
+      settings = { ...settings, typingCompanion: false };
+      void bridge.saveSettings(settings);
+      notify(String(error));
+    }
+  };
+  const onTypingMilestone = (): void => {
+    const now = performance.now();
+    if (!settings.typingCompanion || now < typingReadyAt) return;
+    typingReadyAt = now + 90_000;
+    if (pond.feedPlankton()) { notify('水面落下了一粒文字浮游生物。'); nextFrame(); recordTankCare('novelty'); }
+  };
   const renderStats = (): void => {
     const run = `已运行 ${formatClock(sessionSeconds)}`;
     const days = `陪伴 ${companion.openDays} 天`;
@@ -481,6 +827,18 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   /** One second of open tank: the koi grows, the companion counters tick, and every 30 s both are written back. */
   const tickClock = (): void => {
     const now = performance.now(); const dt = Math.min(2, Math.max(0, (now - lastTick) / 1000)); lastTick = now;
+    if (echo.focus.status === 'running') {
+      const outcome = tickFocus(echo, Date.now(), localDay(new Date()));
+      if (outcome.completed) {
+        applyFocus(outcome.state);
+        safeSaveEcho();
+        if (mode === 'float' && !document.hidden) { notify(t('focus.completed')); maybeDropGolden(); }
+        else if (mode === 'shelved') announceDrawer(t('focus.completedLater'));
+      } else if (outcome.state.focus.remainingSeconds !== echo.focus.remainingSeconds) {
+        echo = outcome.state;
+        if (focusSheetOpen) renderFocus();
+      }
+    }
     if (mode !== 'float' || document.hidden) return;
     sessionSeconds += dt;
     codexPendingSeconds += dt;
@@ -525,6 +883,9 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (event.kind === 'koi-stage') notify(koiStageUpText(event.stage));
     else if (event.kind === 'koi-ready') notify(GATE_READY_NOTICE);
     else if (event.kind === 'leap-cancelled') notify('阿鲤被叫了回来，跃龙门改天再试。');
+    else if (event.kind === 'golden-eaten') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenEaten')); void audio.tone('food'); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
+    else if (event.kind === 'golden-expired') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenExpired')); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
+    else if (event.kind === 'plankton-eaten') { void audio.tone('soft'); }
     else void onAscended();
   };
   const drainPond = (): void => { for (const event of pond.drainEvents()) onPondEvent(event); };
@@ -598,6 +959,8 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     shell.dataset['scenery'] = next.id;
     shell.dataset['sceneryConch'] = conchObject ? 'on' : 'off';
     shell.dataset['sceneryPillars'] = activePillars.map(item => `${item.id}:${item.x}`).join(',');
+    shell.dataset['sceneryCustomProps'] = String(next.props.filter(item => item.kind === 'custom').length);
+    void registerSceneryAssets(next).then(() => { if (sceneryDesign?.id === next.id) nextFrame(); }).catch(e => bridge.reportUiIssue('settings', e));
     nextFrame();
   };
 
@@ -717,14 +1080,17 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   const setShelf = (next: ShelvedFile[]) => { shelf = next; selected = new Set(shelf.filter(file => !file.needsPermission).map(file => file.id)); refreshShelf(); };
   const setMode = (next: Mode) => {
     if (mode === 'float' && next !== 'float') { pond.cancelLeap(); flushProgress(); }
+    if (next === 'shelved' && focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
+    if (next === 'shelved' && paletteOpen) closePalette(false);
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
     if (mode === 'float') { window.clearTimeout(drawerNoticeTimer); drawerStatus.classList.remove('show'); }
     syncScale(true);
     void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
     if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); motionTick = 0; lastFrame = 0; }
-    else nextFrame();
+    else { nextFrame(); maybeDropGolden(); }
     if (mode === 'shelved') { void bridge.readShelf().then(setShelf).catch(e => notify(String(e))); void loadClipboard(); }
     if (mode === 'float') void bridge.clipboardKind().then(kind => { if (kind === 'files') refreshDrawer(); }).catch(() => {});
+    void syncTyping();
   };
   const syncFeedButton = (): void => {
     const cooling = performance.now() < feedReadyAt;
@@ -756,10 +1122,141 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     window.clearTimeout(feedTimer);
     feedTimer = window.setTimeout(syncFeedButton, FEED_COOLDOWN_MS + 20);
   };
-  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); void bridge.saveSettings(settings); };
+  const amp = () => { if (typeof AudioContext === 'undefined') { settings = { ...settings, sound: false }; notify('当前环境不提供水声。'); return; } settings = { ...settings, sound: !settings.sound, ambient: settings.sound ? settings.ambient : true }; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix }); ampButton.innerHTML = ICON(settings.sound ? 'sound' : 'quiet'); ampButton.dataset['tip'] = settings.sound ? '关闭水声（M）' : '开启水声（M）'; ampButton.setAttribute('aria-label', ampButton.dataset['tip']!); ampButton.classList.toggle('on', settings.sound); if (mixerOpen) renderMixer(); void bridge.saveSettings(settings); };
+  ampButton.addEventListener('dblclick', () => { void bridge.windowAction('openSettings').catch(e => notify(String(e))); });
   feedButton.addEventListener('click', feed); ampButton.addEventListener('click', amp); scoopButton.addEventListener('click', () => setMode(mode === 'float' ? 'shelved' : 'float'));
   speciesButton.addEventListener('click', () => void bridge.openSpeciesWindow().catch(e => notify(String(e))));
   back.addEventListener('click', () => setMode('float')); gearButton.addEventListener('click', () => void bridge.windowAction('openSettings').catch(e => notify(String(e)))); closeButton.addEventListener('click', () => void bridge.windowAction('close').catch(e => notify(String(e))));
+
+  const paletteActionDefs = [
+    { id: 'showTank', labelKey: 'palette.action.showTank' as const, hintKey: 'palette.action.showTankHint' as const, run: () => { setMode('float'); feed(); } },
+    { id: 'openShelf', labelKey: 'palette.action.openShelf' as const, hintKey: 'palette.action.openShelfHint' as const, run: () => setMode('shelved') },
+    { id: 'startFocus', labelKey: 'palette.action.startFocus' as const, hintKey: 'palette.action.startFocusHint' as const, run: () => { closePalette(false); openFocus(); } },
+    { id: 'openMixer', labelKey: 'palette.action.openMixer' as const, hintKey: 'palette.action.openMixerHint' as const, run: () => openMixer() },
+    { id: 'toggleSize', labelKey: 'palette.action.toggleSize' as const, hintKey: 'palette.action.toggleSizeHint' as const, run: () => { const next = settings.tankScale >= .75 ? .5 : 1; settings = { ...settings, tankScale: next }; void bridge.saveSettings(settings); void bridge.setTankScale(next).catch(e => notify(String(e))); } },
+    { id: 'askConch', labelKey: 'palette.action.askConch' as const, hintKey: 'palette.action.askConchHint' as const, run: () => { closePalette(false); void openConch(); } },
+    { id: 'openSettings', labelKey: 'palette.action.openSettings' as const, hintKey: 'palette.action.openSettingsHint' as const, run: () => { closePalette(false); void bridge.windowAction('openSettings').catch(e => notify(String(e))); } },
+  ];
+  const closePalette = (restoreFocus = true): void => {
+    if (!paletteOpen) return;
+    paletteOpen = false;
+    shell.dataset['palette'] = 'off';
+    if (restoreFocus) clockFace.focus({ preventScroll: true });
+    else if (document.activeElement === paletteInput) paletteInput.blur();
+  };
+  const setPaletteSelection = (next: number): void => {
+    const rows = [...paletteList.querySelectorAll<HTMLButtonElement>('.palette-row')];
+    if (!rows.length) { paletteSelection = 0; return; }
+    paletteSelection = Math.max(0, Math.min(rows.length - 1, next));
+    rows.forEach((row, index) => { row.setAttribute('aria-selected', String(index === paletteSelection)); if (index === paletteSelection) row.scrollIntoView({ block: 'nearest' }); });
+  };
+  const renderPalette = (): void => {
+    paletteTitle.textContent = t('palette.title');
+    paletteInput.placeholder = t('palette.search');
+    paletteInput.setAttribute('aria-label', t('palette.search'));
+    paletteClose.setAttribute('aria-label', t('common.close'));
+    for (const item of paletteTabButtons) {
+      item.button.textContent = t(item.tab === 'clipboard' ? 'palette.clipboard' : item.tab === 'files' ? 'palette.files' : 'palette.actions');
+      item.button.setAttribute('aria-selected', String(item.tab === paletteTab));
+      item.button.tabIndex = item.tab === paletteTab ? 0 : -1;
+    }
+    paletteList.replaceChildren();
+    const query = paletteInput.value.trim().toLowerCase();
+    const rows: { label: string; hint: string; run: () => void }[] = [];
+    if (paletteTab === 'clipboard') {
+      for (const entry of paletteClipboard) {
+        const text = entry.preview.replace(/\s+/g, ' ').trim();
+        if (query && !text.toLowerCase().includes(query)) continue;
+        rows.push({ label: text || '—', hint: `${formatBytes(entry.byteLen)} · ${clipTime(entry.createdAt)}`, run: () => { closePalette(); void bridge.copyClipboardEntry(entry.id).then(() => notify(t('palette.copied'))).catch(e => notify(String(e))); } });
+      }
+    } else if (paletteTab === 'files') {
+      for (const file of shelf) {
+        if (query && !file.name.toLowerCase().includes(query)) continue;
+        rows.push({ label: file.name, hint: `${file.needsPermission ? '已暂存副本' : '仅引用 · 等待存入'} · ${fixed(file.size ?? -1)}`, run: () => {
+          closePalette();
+          if (file.needsPermission) void bridge.copyShelfFiles([file.id]).then(() => notify(`已复制文件「${file.name}」。`)).catch(e => notify(String(e)));
+          else { selected.add(file.id); setMode('shelved'); refreshShelf(); }
+        } });
+      }
+    } else {
+      for (const action of paletteActionDefs) {
+        const label = t(action.labelKey), hint = t(action.hintKey);
+        if (query && !`${label} ${hint}`.toLowerCase().includes(query)) continue;
+        rows.push({ label, hint, run: () => { closePalette(false); action.run(); } });
+      }
+    }
+    if (!rows.length) paletteList.append(el('p', { class: 'palette-empty' }, [t(paletteTab === 'clipboard' ? 'palette.emptyClipboard' : paletteTab === 'files' ? 'palette.emptyFiles' : 'palette.emptyActions')]));
+    else rows.forEach((row, index) => {
+      const button = el('button', { type: 'button', class: 'palette-row', role: 'option', 'aria-selected': String(index === paletteSelection), 'data-index': index }, [el('strong', {}, [row.label]), el('small', {}, [row.hint])]);
+      button.addEventListener('mouseenter', () => setPaletteSelection(index));
+      button.addEventListener('click', row.run);
+      paletteList.append(button);
+    });
+    setPaletteSelection(Math.min(paletteSelection, Math.max(0, rows.length - 1)));
+    paletteStatus.textContent = paletteTab === 'clipboard' && clipStateCache?.paused ? '记录已暂停；仍可查看已有历史。' : '';
+  };
+  async function openPalette(tab: 'clipboard' | 'files' | 'actions' = 'actions'): Promise<void> {
+    if (focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
+    paletteOpen = true; paletteTab = tab; paletteSelection = 0; paletteInput.value = '';
+    shell.dataset['palette'] = 'on';
+    renderPalette();
+    window.setTimeout(() => paletteInput.focus({ preventScroll: true }), 0);
+    if (tab === 'clipboard') {
+      try { paletteClipboard = await bridge.getClipboardHistory(100); renderPalette(); }
+      catch { paletteClipboard = []; renderPalette(); }
+    }
+  }
+  paletteClose.addEventListener('click', () => closePalette());
+  paletteInput.addEventListener('input', () => { paletteSelection = 0; renderPalette(); });
+  paletteInput.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); setPaletteSelection(paletteSelection + 1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); setPaletteSelection(paletteSelection - 1); }
+    else if (event.key === 'Tab') {
+      event.preventDefault();
+      const order: ('clipboard' | 'files' | 'actions')[] = ['clipboard', 'files', 'actions'];
+      paletteTab = order[(order.indexOf(paletteTab) + (event.shiftKey ? order.length - 1 : 1)) % order.length]!;
+      paletteSelection = 0; renderPalette(); paletteInput.focus();
+    } else if (event.key === 'Enter') { event.preventDefault(); paletteList.querySelector<HTMLButtonElement>(`.palette-row[data-index="${paletteSelection}"]`)?.click(); }
+    else if (event.key === 'Escape') { event.preventDefault(); closePalette(); }
+  });
+  onLocaleChange(() => { if (paletteOpen) renderPalette(); });
+  const renderMixer = (): void => {
+    const en = locale() === 'en';
+    const presetNames: Record<string, string> = { 'fine-water': 'Fine water', 'deep-sea': 'Deep sea', 'rain-night': 'Rain night', 'writing': 'Writing', 'warm-light': 'Warm light' };
+    const channelNames = en ? ['Deep current', 'Rain on water', 'Bubble drift', 'Warm noise', 'Sparse keys', 'Master volume'] : ['深海暗流', '水面雨滴', '气泡咕噜', '暖噪', '稀疏琴音', '总音量'];
+    mixerTitle.textContent = en ? 'Tide Audio' : '潮声';
+    mixerClose.setAttribute('aria-label', en ? 'Close Tide Audio' : '关闭潮声混音');
+    mixerToggle.textContent = settings.sound ? (en ? 'Pause' : '暂停') : (en ? 'Play' : '播放');
+    mixerToggle.setAttribute('aria-pressed', String(settings.sound));
+    mixerPresets.setAttribute('aria-label', en ? 'Tide Audio presets' : '潮声预设');
+    mixerPresetButtons.forEach(({ id, button }, index) => { button.textContent = en ? presetNames[id]! : SOUND_PRESETS[index]!.label; button.setAttribute('aria-pressed', String(settings.soundMix.preset === id)); });
+    mixerSliders.forEach((slider, index) => {
+      const value = settings.soundMix[slider.key]; slider.input.value = String(value); slider.output.textContent = String(value);
+      slider.input.setAttribute('aria-label', channelNames[index]!);
+      slider.input.closest('.mixer-sheet-row')?.querySelector('span')?.replaceChildren(document.createTextNode(channelNames[index]!));
+    });
+    mixerWarm.value = settings.soundMix.warmSource;
+    mixerWarm.setAttribute('aria-label', en ? 'Warm noise source' : '暖噪材质');
+    mixerWarm.options[0]!.text = en ? 'Campfire' : '篝火'; mixerWarm.options[1]!.text = en ? 'Tape' : '老式磁带';
+    mixerFeedback.checked = settings.soundMix.feedback; mixerFeedback.setAttribute('aria-label', en ? 'Interaction accents' : '交互轻响');
+    mixerFeedback.nextElementSibling!.textContent = en ? 'Interaction accents' : '交互轻响';
+    const warmLabel = mixerWarm.parentElement?.firstChild; if (warmLabel?.nodeType === Node.TEXT_NODE) warmLabel.nodeValue = en ? 'Warm source' : '暖噪材质';
+  };
+  function openMixer(): void {
+    if (focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
+    if (paletteOpen) closePalette(false);
+    mixerOpen = true; shell.dataset['mixer'] = 'on'; renderMixer();
+    window.setTimeout(() => mixerSliders[0]?.input.focus({ preventScroll: true }), 0);
+  }
+  function closeMixer(): void {
+    if (!mixerOpen) return;
+    mixerOpen = false; shell.dataset['mixer'] = 'off'; ampButton.focus({ preventScroll: true });
+  }
+  mixerClose.addEventListener('click', closeMixer);
+  mixerToggle.addEventListener('click', () => { amp(); renderMixer(); });
+  mixerSheet.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMixer(); } });
+  onLocaleChange(() => { if (mixerOpen) renderMixer(); });
   let layer: LayerState = { effective: 'unknown', requested: true, detail: 'app' };
   let layerOperation = 0;
   const showLayer = (next: LayerState) => {
@@ -857,20 +1354,51 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     drainPond();
     void audio.tone('ripple'); nextFrame();
   });
-  const keyHandle = (event: KeyboardEvent) => { if (event.metaKey || event.ctrlKey || event.altKey || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return; if (event.key.toLowerCase() === 'f') feed(); else if (event.key.toLowerCase() === 'm') amp(); else if (event.key === 'Escape') setMode('float'); };
+  const keyHandle = (event: KeyboardEvent) => {
+    if (event.repeat || event.isComposing) return;
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && key === 'k') { event.preventDefault(); void openPalette('actions'); return; }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+    if (key === 'f') feed();
+    else if (key === 'm' && event.shiftKey) { event.preventDefault(); if (mixerOpen) closeMixer(); else openMixer(); }
+    else if (key === 'm') amp();
+    else if (key === 't') { event.preventDefault(); if (focusSheetOpen) closeFocus(); else openFocus(); }
+    else if (key === 'c') { event.preventDefault(); void openPalette('clipboard'); }
+    else if (key === 'g') { event.preventDefault(); void openConch(); }
+    else if (key === 's') { event.preventDefault(); setMode(mode === 'float' ? 'shelved' : 'float'); }
+    else if (key === '?' || (key === '/' && event.shiftKey)) { event.preventDefault(); void openPalette('actions'); }
+    else if (key === 'escape') { if (mixerOpen) closeMixer(); else if (paletteOpen) closePalette(); else if (focusSheetOpen) closeFocus(); else setMode('float'); }
+  };
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
   window.addEventListener('pointermove', pointerIdle, { passive: true });
-  const tema = window.setInterval(() => updateHeader(), 20000);
+  const tema = window.setInterval(() => { updateHeader(); maybeDailyFish(); }, 20000);
   const clockTick = window.setInterval(tickClock, 1000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; applyHabitat(true); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
+  unlisten.push(await bridge.onPorterDrag((active, count) => {
+    shell.dataset['drop'] = active ? 'on' : 'off';
+    dropVeil.hidden = !active;
+    dropVeil.querySelector('strong')!.textContent = count > 1 ? `${t('drop.prompt')} (${count})` : t('drop.prompt');
+  }), await bridge.onPorterDrop(notice => {
+    shell.dataset['drop'] = 'off';
+    dropVeil.hidden = true;
+    if (notice.accepted) {
+      setMode('shelved');
+      notify(t('drop.accepted', { count: notice.count }));
+      if (notice.skipped) window.setTimeout(() => announceDrawer(t('drop.skipped', { count: notice.skipped })), 300);
+    } else {
+      notify(t('drop.failed'));
+    }
+  }));
   // A copy lands in the drawer live; the tank stays in whatever view it was in.
   unlisten.push(await bridge.onClipboardHistory(rows => {
     const previous = clipStateCache?.count ?? 0;
     clipStateCache = { paused: clipStateCache?.paused ?? false, watching: clipStateCache?.watching ?? true, count: Math.max(rows.length, previous) };
     setDrawerTab('clipboard');
     refreshClipboard(rows, clipStateCache);
+    offerClipboardQuick(rows[0]);
     if (rows.length) notify(mode === 'shelved' ? '新文字已加入剪贴板。' : '文字已复制，打开潮汐匣查看。');
   }));
   unlisten.push(await bridge.onTankScale(scale => {
@@ -882,8 +1410,13 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (typeof next.hardwareMapping === 'boolean') settings.hardwareMapping = next.hardwareMapping;
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(next.railCollapsed); }
     if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
+    if (next.soundMix) { settings.soundMix = next.soundMix; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: next.soundMix }); if (mixerOpen) renderMixer(); }
+    if (typeof next.typingCompanion === 'boolean') { settings.typingCompanion = next.typingCompanion; void syncTyping(); }
+    if (typeof next.fishWhisper === 'boolean') settings.fishWhisper = next.fishWhisper;
+    if (typeof next.fishWhisperModel === 'boolean') settings.fishWhisperModel = next.fishWhisperModel;
     applyResidents(selection);
     updateHeader();
+    window.setTimeout(maybeDailyFish, 0);
     nextFrame();
   }));
   unlisten.push(await bridge.onKoiLeapPrepared(() => {
@@ -893,14 +1426,17 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   }));
   unlisten.push(await bridge.onKoiChanged(() => { void bridge.koiState().then(state => { koi = state; pond.setKoiState(koi.seconds, koi.unlocked); }).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onCodexChanged(() => { void bridge.loadCodex().then(applyCodexState).catch(e => bridge.reportUiIssue('settings', e)); }));
+  unlisten.push(await bridge.onEvolutionCinematic(playEvolutionCinematic));
   unlisten.push(await bridge.onSceneryChanged(() => { void bridge.loadSceneryWorkspace().then(next => applySceneryState(activeScenery(next))).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
-  const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
+  const applyConchStatus = (next: ConchStatus) => { conchStatus = next; window.setTimeout(maybeDailyFish, 0); };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
+  unlisten.push(await bridge.onOpenTankMixer(openMixer));
+  unlisten.push(await bridge.onTypingMilestone(onTypingMilestone));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); } nextFrame(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); void syncTyping(); } else { maybeDropGolden(); maybeDailyFish(); void syncTyping(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { flushProgress(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
+  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); window.clearTimeout(dailyFishTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
     snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
     conchStatus = await bridge.getConchStatus();
@@ -911,12 +1447,16 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   petScale = bridge.clampTankScale(settings.tankScale);
   applyRail(settings.railCollapsed);
   applyTopBar(settings.topBarHidden);
+  audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix });
+  renderMixer();
+  void syncTyping();
   applyResidents(settings.tankResidents, false);
   try { codex = await bridge.loadCodex(); await applyCodexState(codex); }
   catch (e) { bridge.reportUiIssue('settings', e); }
   try { applySceneryState(activeScenery(await bridge.loadSceneryWorkspace())); }
   catch (e) { bridge.reportUiIssue('settings', e); }
   pond.drainEvents();
+  window.setTimeout(maybeDailyFish, 5000);
   renderStats();
   if (pond.gateReady()) notify(GATE_READY_NOTICE);
   // The native window is already sized and placed by configure(); startup only
@@ -944,7 +1484,9 @@ const tankCSS = `
 .brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
 .brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
 .clock-plate { position: relative; grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; }
-.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; padding: 0; background: transparent; color: inherit; pointer-events: auto; cursor: pointer; }
+.clock-face:hover .clock-time, .clock-face:focus-visible .clock-time { color: var(--gold-200, #ffe6ab); }
+.clock-face[data-focus='running']::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -4px; height: 2px; background: var(--gold-300); box-shadow: 0 0 0 1px #7d5a2755; }
 .clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
 .clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
 .gate-prompt { display: none; position: absolute; left: 50%; top: calc(100% + 6px); translate: -50% 0; z-index: 4; min-height: 28px; padding: 5px 10px; align-items: center; justify-content: center; gap: 7px; color: var(--gold-200, #ffe6ab); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84) !important; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); white-space: nowrap; pointer-events: auto; cursor: pointer; transition: background .1s, color .1s, translate .1s; }
@@ -1002,6 +1544,37 @@ const tankCSS = `
 .top-controls button:focus-visible, .topbar-reveal:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200, #ffe6ab); outline-offset: calc(-4px / var(--tank-scale)); }
 .gate-banner { position: absolute; left: 50%; top: 124px; translate: -50% 0; z-index: 8; display: none; flex-direction: column; align-items: center; gap: 4px; padding: 8px 16px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); text-align: center; cursor: pointer; }
 .gate-banner.show { display: flex; }
+.drop-veil { position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 18; width: min(62%, 330px); padding: 15px 18px; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--cream-100, #f7efd9); background: rgba(4, 22, 27, .96); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 5px 5px 0 rgba(2, 13, 17, .72); text-align: left; pointer-events: none; }
+.drop-veil[hidden] { display: none; }
+.drop-veil strong { font: 600 11px/1.5 "Noto Serif SC Variable", serif; letter-spacing: .4px; }
+.drop-bottle { display: grid; place-items: center; width: 28px; height: 36px; flex-shrink: 0; color: var(--gold-200); background: #93e6cd1f; border: 2px solid var(--mint-300); font: 16px/1 var(--font-pixel); }
+.fish-whisper { position: absolute; right: 24px; top: 78px; z-index: 15; display: flex; align-items: center; gap: 8px; max-width: 226px; padding: 8px 7px 8px 8px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .97); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 10px/1.5 "Noto Serif SC Variable", serif; text-align: left; pointer-events: auto; opacity: 0; transform: translate3d(10px, 6px, 0) scale(.94); transform-origin: 18% 100%; transition: opacity .22s steps(3), transform .42s cubic-bezier(.16, 1, .3, 1); }
+.fish-whisper.show { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+.fish-whisper::after { content: ''; position: absolute; left: 22px; bottom: -7px; width: 10px; height: 10px; background: rgba(6, 25, 31, .97); border-right: 2px solid var(--mint-300, #93e6cd); border-bottom: 2px solid var(--mint-300, #93e6cd); transform: rotate(45deg); }
+.fish-whisper::before { content: ''; position: absolute; right: 9px; top: -10px; width: 3px; height: 3px; background: var(--gold-200, #ffe6ab); box-shadow: 5px 3px 0 #93e6cd, -3px 5px 0 #ffe6ab; opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); }
+.fish-whisper.show[data-source='model']::before { animation: whisperSpark 1.1s steps(3) 2 .3s forwards; }
+.fish-whisper[hidden] { display: none; }
+.fish-whisper-icon { width: 18px; height: 14px; flex-shrink: 0; transform-origin: 50% 50%; }
+.fish-whisper-icon svg { display: block; width: 18px; height: 14px; }
+.fish-whisper.show[data-phase='showing'] .fish-whisper-icon { animation: whisperFish 1.7s steps(3) 2; }
+.fish-whisper-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.fish-whisper-dots { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.fish-whisper-dots[hidden] { display: none; }
+.fish-whisper-dots i { width: 3px; height: 3px; background: var(--mint-300, #93e6cd); opacity: .35; animation: whisperDot 1.2s steps(2) infinite; }
+.fish-whisper-dots i:nth-child(2) { animation-delay: .18s; }
+.fish-whisper-dots i:nth-child(3) { animation-delay: .36s; }
+.fish-whisper-close { width: 20px; height: 20px; flex-shrink: 0; border: 1px solid var(--sea-600); background: var(--sea-850); color: var(--mist-300); border-radius: 0; font: 11px/1 var(--font-pixel); }
+.fish-whisper-close:hover { color: var(--gold-200); border-color: var(--gold-300); }
+@keyframes whisperFish { 0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); } 35% { transform: translate3d(2px, -2px, 0) rotate(-5deg); } 68% { transform: translate3d(-1px, 1px, 0) rotate(3deg); } }
+@keyframes whisperDot { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
+@keyframes whisperSpark { 0% { opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); } 45% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } 100% { opacity: 0; transform: translate3d(0, -4px, 0) scale(.7); } }
+.clip-quick { position: absolute; left: 50%; top: 90px; translate: -50% 0; z-index: 16; width: min(76%, 360px); padding: 10px 12px; display: flex; align-items: center; gap: 9px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84); box-shadow: 4px 4px 0 rgba(2, 13, 17, .65); font: 10px/1.45 "Noto Serif SC Variable", serif; pointer-events: auto; }
+.clip-quick[hidden] { display: none; }
+.clip-quick-text { flex: 1; min-width: 0; }
+.clip-quick-action { flex-shrink: 0; padding: 5px 8px; border: 2px solid var(--gold-200); background: var(--gold-300); color: var(--sea-900); border-radius: 0; font: 700 10px/1 "Noto Serif SC Variable", serif; }
+.clip-quick-close { flex-shrink: 0; width: 24px; height: 24px; border: 1px solid var(--sea-600); background: var(--sea-850); color: var(--mist-300); border-radius: 0; font: 13px/1 var(--font-pixel); }
+.tide-root[data-drop='on'] .drop-veil { animation: dropFloat .7s steps(3) infinite alternate; }
+@keyframes dropFloat { from { translate: -50% calc(-50% - 3px); } to { translate: -50% calc(-50% + 3px); } }
 .banner-title { font: 600 20px/1.2 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: 4px; color: var(--gold-200, #ffe6ab); }
 .banner-line { font: 12px/1.4 "Noto Serif SC Variable", "Songti SC", serif; }
 .banner-sub { font: 10px/1.4 "Noto Serif SC Variable", "Songti SC", serif; color: #b9d8cf; }
@@ -1031,6 +1604,68 @@ const tankCSS = `
 /* ---- Tide shelf drawer: counter-scaled so 320×280 still gets 1:1 readable UI ---- */
 .shelf-drawer { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px; flex-direction: column; overflow: hidden; }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
+.focus-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 6; padding: 16px; flex-direction: column; align-items: center; justify-content: center; gap: 11px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--gold-300, #f2ca84); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
+.tide-root[data-focus='on'] .focus-sheet { display: flex; }
+.focus-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%; }
+.focus-title { display: block; font: 600 18px/1.2 "Noto Serif SC Variable", serif; letter-spacing: 2px; color: var(--gold-200); }
+.focus-sub { margin: 5px 0 0; max-width: 205px; font: 10px/1.55 "Noto Serif SC Variable", serif; color: var(--mist-300); }
+.focus-close { width: 26px; height: 26px; flex-shrink: 0; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; font: 16px/1 var(--font-pixel); }
+.focus-durations { display: inline-flex; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: 2px 2px 0 var(--sea-950); }
+.focus-duration { position: relative; cursor: pointer; }
+.focus-duration input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.focus-duration span { display: block; min-width: 56px; padding: 7px 9px; text-align: center; font: 10px/1 "Noto Serif SC Variable", serif; color: var(--mist-300); pointer-events: none; }
+.focus-duration + .focus-duration span { border-left: 1px solid #245561; }
+.focus-duration input:checked + span { color: var(--sea-900); background: var(--gold-300); font-weight: 700; }
+.focus-duration input:focus-visible + span { outline: 2px solid var(--gold-200); outline-offset: -3px; }
+.focus-duration input:disabled + span { opacity: .45; }
+.focus-time { font: 400 36px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -1px; color: var(--cream-100); text-shadow: 2px 2px 0 #04161b; font-variant-numeric: tabular-nums; }
+.focus-actions { display: flex; gap: 8px; align-items: center; }
+.focus-primary, .focus-cancel { min-height: 32px; padding: 7px 12px; border: 2px solid var(--gold-200); border-radius: 0; background: var(--gold-300); color: var(--sea-900); box-shadow: 2px 2px 0 var(--gold-700); font: 700 11px/1 "Noto Serif SC Variable", serif; }
+.focus-cancel { background: var(--sea-850); color: var(--mist-300); border-color: var(--sea-600); box-shadow: 2px 2px 0 var(--sea-950); }
+.focus-glow { width: 100%; max-width: 240px; }
+.focus-glow-label { display: block; margin-bottom: 5px; font: 10px/1.3 "Noto Serif SC Variable", serif; color: var(--mint-300); text-align: center; }
+.focus-glow-bar { height: 6px; border: 1px solid #4b919a; background: var(--sea-950); overflow: hidden; }
+.focus-glow-bar i { display: block; height: 100%; width: 100%; background: var(--gold-300); transform: scaleX(0); transform-origin: left center; transition: transform .25s steps(4); }
+.focus-status { min-height: 16px; margin: 0; font: 9.5px/1.45 "Noto Serif SC Variable", serif; color: var(--mist-300); text-align: center; }
+.palette-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 8; padding: 14px; flex-direction: column; gap: 8px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--mint-300, #93e6cd); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
+.tide-root[data-palette='on'] .palette-sheet { display: flex; }
+.palette-head { display: flex; align-items: center; justify-content: space-between; }
+.palette-title { font: 600 18px/1.2 "Noto Serif SC Variable", serif; letter-spacing: 2px; color: var(--gold-200); }
+.palette-close { width: 26px; height: 26px; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; font: 16px/1 var(--font-pixel); }
+.palette-tabs { display: flex; border: 2px solid var(--sea-600); background: var(--sea-950); }
+.palette-tab { flex: 1; min-height: 28px; border: 0; background: transparent; color: var(--mist-300); font: 600 10px/1 "Noto Serif SC Variable", serif; }
+.palette-tab + .palette-tab { border-left: 1px solid #245561; }
+.palette-tab[aria-selected='true'] { color: var(--sea-900); background: var(--gold-300); }
+.palette-search { width: 100%; min-height: 34px; padding: 7px 10px; border: 2px solid var(--sea-600); background: var(--sea-950); color: var(--cream-100); border-radius: 0; font: 11px/1.3 "Noto Serif SC Variable", serif; outline: none; }
+.palette-search:focus { border-color: var(--gold-300); }
+.palette-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+.palette-row { width: 100%; min-height: 44px; padding: 7px 9px; border: 2px solid var(--sea-700); background: var(--sea-850); color: var(--cream-100); border-radius: 0; text-align: left; }
+.palette-row[aria-selected='true'], .palette-row:hover { border-color: var(--gold-300); background: var(--sea-800); }
+.palette-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px/1.35 "Noto Serif SC Variable", serif; }
+.palette-row small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 9px/1.25 "Noto Serif SC Variable", serif; color: var(--mist-300); }
+.palette-empty { margin: auto; padding: 20px 10px; text-align: center; font: 10px/1.6 "Noto Serif SC Variable", serif; color: var(--mist-400); }
+.palette-status { min-height: 14px; margin: 0; text-align: center; font: 9px/1.3 "Noto Serif SC Variable", serif; color: var(--gold-300); }
+.mixer-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 9; padding: 11px 13px; flex-direction: column; gap: 7px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--gold-300, #f2ca84); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
+.tide-root[data-mixer='on'] .mixer-sheet { display: flex; }
+.mixer-sheet-head { display: flex; align-items: center; gap: 7px; }
+.mixer-sheet-title { margin-right: auto; font: 600 17px/1.1 "Noto Serif SC Variable", serif; letter-spacing: 1.5px; color: var(--gold-200); }
+.mixer-sheet-toggle, .mixer-sheet-close { min-height: 25px; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-100); border-radius: 0; font: 9px/1 "Noto Serif SC Variable", serif; }
+.mixer-sheet-toggle { padding: 0 9px; }
+.mixer-sheet-toggle[aria-pressed='true'] { background: var(--gold-300); border-color: var(--gold-200); color: var(--sea-900); font-weight: 700; }
+.mixer-sheet-close { width: 25px; padding: 0; font: 14px/1 var(--font-pixel); }
+.mixer-sheet-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.mixer-sheet-preset { padding: 4px 7px; border: 2px solid var(--sea-700); background: var(--sea-950); color: var(--mist-300); border-radius: 0; font: 8.5px/1 "Noto Serif SC Variable", serif; }
+.mixer-sheet-preset[aria-pressed='true'] { color: var(--sea-900); background: var(--gold-300); border-color: var(--gold-200); font-weight: 700; }
+.mixer-sheet-channels { display: flex; flex-direction: column; gap: 2px; }
+.mixer-sheet-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 26px; gap: 6px; align-items: center; min-height: 21px; font: 9px/1 "Noto Serif SC Variable", serif; }
+.mixer-sheet-row input[type='range'] { width: 100%; height: 14px; accent-color: var(--gold-300); }
+.mixer-sheet-row output { text-align: right; font: 8px/1 var(--font-pixel); color: var(--mint-300); }
+.mixer-sheet-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 5px; border-top: 1px solid #245561; font: 8.5px/1.2 "Noto Serif SC Variable", serif; color: var(--mist-300); }
+.mixer-sheet-warm-row { display: flex; align-items: center; gap: 5px; }
+.mixer-sheet-warm { max-width: 82px; border: 1px solid var(--sea-600); background: var(--sea-950); color: var(--cream-100); font: 8.5px/1.2 "Noto Serif SC Variable", serif; }
+.mixer-sheet-feedback { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mixer-sheet-feedback input { accent-color: var(--gold-300); }
+html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0, 1fr) 26px; }
 .drawer-head { display: flex; align-items: center; gap: 9px; min-height: 32px; margin-bottom: 6px; padding-right: 42px; flex-shrink: 0; }
 .drawer-symbol { display: grid; place-items: center; align-content: center; width: 30px; height: 32px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 2px 2px 0 var(--sea-950, #04161b); font: 600 16px/1.05 "Noto Serif SC Variable", serif; }
 .drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
@@ -1137,5 +1772,26 @@ const tankCSS = `
 .tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; border-top-width: calc(2px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } }
+/* Generic evolution beat: lightning strike, white flash, masked sparks and a short name card. */
+.evolution-cinematic { position:absolute; inset:0; z-index:9; display:grid; place-items:center; overflow:hidden; pointer-events:none; }
+.evo-flash { position:absolute; inset:0; background:#fff6d8; opacity:0; }
+.evo-bolt { position:absolute; inset:0; opacity:0; }
+.evo-bolt svg { display:block; width:100%; height:100%; }
+.evo-sparks { position:absolute; left:50%; top:48%; width:0; height:0; }
+.evo-sparks i { position:absolute; left:0; top:0; width:4px; height:4px; opacity:0; }
+.evo-label { position:absolute; left:50%; top:62%; translate:-50% 0; min-width:190px; max-width:280px; display:grid; gap:3px; padding:8px 14px; text-align:center; background:rgba(4,22,27,.97); border:2px solid var(--gold-300, #f2ca84); box-shadow:3px 3px 0 rgba(2,13,17,.65); opacity:0; }
+.evo-label strong { color:var(--gold-200, #ffe6ab); font-size:15px; letter-spacing:1px; }
+.evo-label span { color:var(--mist-300, #a9c8be); font-size:10px; }
+.evolution-cinematic.strike .evo-flash { animation:evo-flash .62s steps(5) both; }
+.evolution-cinematic.strike .evo-bolt { animation:evo-bolt 1.08s steps(1) both; }
+.evolution-cinematic.strike .evo-sparks i { animation:evo-spark .82s steps(8) both; animation-delay:calc(.34s + var(--delay, 0ms)); }
+.evolution-cinematic.strike .evo-label { animation:evo-label 1.32s steps(6) .35s both; }
+.tide-root[data-size='pet'] .evo-label { min-width:calc(190px / var(--tank-scale)); max-width:calc(280px / var(--tank-scale)); gap:calc(3px / var(--tank-scale)); padding:calc(8px / var(--tank-scale)) calc(14px / var(--tank-scale)); border-width:calc(2px / var(--tank-scale)); box-shadow:calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2,13,17,.65); }
+.tide-root[data-size='pet'] .evo-label strong { font-size:calc(15px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .evo-label span { font-size:calc(10px / var(--tank-scale)); }
+@keyframes evo-flash { 0% { opacity:0; } 8% { opacity:.8; } 18% { opacity:.08; } 30% { opacity:.42; } 44%,100% { opacity:0; } }
+@keyframes evo-bolt { 0% { opacity:0; } 5% { opacity:1; } 11% { opacity:.1; } 16% { opacity:1; } 36% { opacity:.78; } 55%,100% { opacity:0; } }
+@keyframes evo-spark { 0% { opacity:0; transform:translate(0,0) scale(1); } 16% { opacity:1; } 100% { opacity:0; transform:translate(var(--dx,0),var(--dy,0)) scale(.4); } }
+@keyframes evo-label { 0% { opacity:0; transform:translateY(8px); } 16%,78% { opacity:1; transform:translateY(0); } 100% { opacity:0; transform:translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } .fish-whisper { transform: none; transition: opacity .16s linear; } .fish-whisper.show { transform: none; } .fish-whisper-icon, .fish-whisper::before, .fish-whisper-dots i { animation: none !important; } .fish-whisper::before { display: none; } .fish-whisper-dots i { opacity: .7; transform: none; } }
 `;

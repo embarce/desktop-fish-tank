@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "潮汐窗",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "identifier": "studio.lanterntide.aquarium",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,7 +23,7 @@
         "alwaysOnTop": true,
         "decorations": false,
         "skipTaskbar": true,
-        "dragDropEnabled": false,
+        "dragDropEnabled": true,
         "backgroundColor": "#00000000",
         "visible": false
       },
@@ -31,9 +31,11 @@
         "label": "settings",
         "title": "潮汐窗 · 日常与设置",
         "url": "index.html?view=settings",
-        "width": 520,
-        "height": 640,
-        "resizable": false,
+        "width": 760,
+        "height": 680,
+        "minWidth": 640,
+        "minHeight": 560,
+        "resizable": true,
         "transparent": false,
         "alwaysOnTop": false,
         "decorations": false,

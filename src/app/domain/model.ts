@@ -1,4 +1,5 @@
 /** UI-facing models. Backend models mirror these across serde camelCase. */
+import type { SoundMix } from './sound';
 export type MetricKey = 'cpu' | 'memory' | 'disk' | 'battery';
 export interface MetricReading { value: number | null; known: boolean; }
 export interface Platform { os: string; capabilities: string[]; }
@@ -25,6 +26,8 @@ export interface TransferProgress { id: number; done: number; total: number; sta
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'fog' | 'snow' | 'wind' | 'storm';
 export interface Environment { weather: WeatherKind | null; hint: string | null; updatedAt: string; }
 export type Mode = 'float' | 'shelved';
+export type LanguagePreference = 'system' | 'zh-CN' | 'en';
+export type ResolvedLocale = 'zh-CN' | 'en';
 /** Resident species available for the tank, grouped for the settings picker. The dragon-seed koi is the
  *  one resident that can ascend; the guardian dragon is selectable once a koi has unlocked it (at most one per tank). */
 export const RESIDENT_CATEGORIES = ['fish', 'turtle', 'octopus', 'swimmer', 'koi', 'dragon'] as const;
@@ -51,12 +54,12 @@ export const SPECIES_GROUPS: readonly SpeciesGroup[] = [
 export type ResidentMode = 'single' | 'school';
 /** The koi is the one extra resident that does not count toward the mixed cap. */
 export const MAX_MIXED_SPECIES = 6;
-export const SCHOOL_SIZE = 6;
-export const MIXED_SCHOOL_SIZE = 9;
+export const SCHOOL_SIZE = 4;
+export const MIXED_SCHOOL_SIZE = 6;
 export interface ResidentSelection { mode: ResidentMode; species: ResidentSpecies[]; }
-/** Default nine-fish reef school (clown ×3, blue tang ×2, yellow tang ×2, puffer, angelfish). */
-export const DEFAULT_FISH_ROSTER: readonly ResidentSpecies[] = ['clown', 'clown', 'clown', 'tangblue', 'tangblue', 'tangyellow', 'tangyellow', 'puffer', 'angel'];
-/** Default full roster: the nine-fish school plus the dragon-seed koi. */
+/** Default six-fish reef school (clown ×2, blue tang, yellow tang, puffer, angelfish). */
+export const DEFAULT_FISH_ROSTER: readonly ResidentSpecies[] = ['clown', 'clown', 'tangblue', 'tangyellow', 'puffer', 'angel'];
+/** Default full roster: the six-fish school plus the dragon-seed koi. */
 export const DEFAULT_RESIDENT_ROSTER: readonly ResidentSpecies[] = [...DEFAULT_FISH_ROSTER, 'koi'];
 /** Default selection: five fish species plus the koi. The guardian dragon starts locked. */
 export const DEFAULT_RESIDENT_SELECTION: ResidentSelection = { mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'koi'] };
@@ -93,9 +96,9 @@ export function residentSelectionFromTheme(value: unknown, dragon = true): Resid
 /** Complete species rosters when a whole group is chosen, keeping the original reef compositions. */
 const CURATED_ROSTERS: readonly (readonly ResidentSpecies[])[] = [
   DEFAULT_FISH_ROSTER,
-  ['turtle-green', 'turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber', 'turtle-amber'],
-  ['octo-coral', 'octo-coral', 'octo-coral', 'octo-violet', 'octo-violet', 'octo-jade', 'octo-jade'],
-  ['swimmer-blue', 'swimmer-blue', 'swimmer-sun', 'swimmer-sun', 'swimmer-rose', 'swimmer-rose'],
+  ['turtle-green', 'turtle-green', 'turtle-amber', 'turtle-amber'],
+  ['octo-coral', 'octo-coral', 'octo-violet', 'octo-jade'],
+  ['swimmer-blue', 'swimmer-blue', 'swimmer-sun', 'swimmer-rose'],
 ];
 function sameSpeciesSet(a: readonly ResidentSpecies[], b: readonly ResidentSpecies[]): boolean {
   const set = new Set(a);
@@ -145,6 +148,15 @@ export interface Settings {
   railCollapsed: boolean;
   /** Whether the top-right toolbar (rail toggle + drag grip) is hidden until the pointer reaches its corner. */
   topBarHidden: boolean;
+  /** UI language preference. `system` follows the OS preferred-language list. */
+  language: LanguagePreference;
+  /** Local five-track Tide Audio mix; never synced. */
+  soundMix: SoundMix;
+  clipboardQuick: boolean;
+  typingCompanion: boolean;
+  /** Daily fish whispers: local sentence, optionally polished by a coarse-fact-only model path. */
+  fishWhisper: boolean;
+  fishWhisperModel: boolean;
   /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
   tankResidents: ResidentSelection;
 }

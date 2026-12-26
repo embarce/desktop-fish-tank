@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+const settingsSection = (page: import('@playwright/test').Page, label: string) => page.locator('.set-nav-btn').filter({ hasText: label }).click();
+
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('canvas')).toBeVisible();
@@ -176,30 +178,32 @@ test('the compact drawer keeps clipboard text readable and gives each item local
   await expect(page.locator('.drawer-status')).toContainText('已删除这条剪贴板记录');
   await page.screenshot({ path: '.qa/clipboard-drawer.png' });
 });
-test('settings persist only explicit local preferences, with unsupported features marked unavailable', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 520, height: 640 }, deviceScaleFactor: 2 });
+test('settings use a compact section navigator and persist only explicit local preferences', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 760, height: 680 }, deviceScaleFactor: 2 });
   const page = await context.newPage(); await page.goto('/?view=settings'); await page.evaluate(() => document.fonts.ready);
   const sound = page.getByRole('switch', { name: '细小的水声' }); await expect(sound).not.toBeChecked(); await sound.check();
-  for (const name of ['知道我在认真工作（即将开放）', '让屏幕多亮一会儿（即将开放）', '开机时想起这片水（即将开放）']) await expect(page.getByRole('switch', { name })).toBeDisabled();
+  await expect(page.locator('.set-nav-btn')).toHaveCount(6);
+  await expect(page.locator('.future-card')).toHaveCount(0);
+  await settingsSection(page, '天气');
   await page.getByLabel('天气查询城市').fill('杭州'); await page.getByRole('button', { name: '看看窗外' }).click();
   await expect(page.locator('.forecast-result')).toContainText('杭州 · 22°C');
-  await page.reload(); await expect(page.getByRole('switch', { name: '细小的水声' })).toBeChecked(); await expect(page.getByLabel('天气查询城市')).toHaveValue('杭州');
+  await page.reload(); await expect(page.getByRole('switch', { name: '细小的水声' })).toBeChecked(); await settingsSection(page, '天气'); await expect(page.getByLabel('天气查询城市')).toHaveValue('杭州');
   const overflow = await page.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
   expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
   await page.screenshot({ path: '.qa/settings.png' }); await context.close();
 });
 
-test('settings window scrolls with the wheel inside its 520×640 body', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 520, height: 640 }, deviceScaleFactor: 2 });
+test('settings content scrolls inside the compact pane', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 760, height: 560 }, deviceScaleFactor: 2 });
   const page = await context.newPage(); await page.goto('/?view=settings'); await page.evaluate(() => document.fonts.ready);
   const body = page.locator('.set-body');
   const dims = await body.evaluate(node => ({ client: node.clientHeight, scroll: node.scrollHeight, overflow: getComputedStyle(node).overflowY }));
   expect(dims.overflow).toBe('auto');
-  expect(dims.scroll).toBeGreaterThan(dims.client + 600);
+  expect(dims.scroll).toBeGreaterThan(dims.client);
   const box = await body.boundingBox(); expect(box).not.toBeNull();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.mouse.wheel(0, 900);
-  await expect.poll(() => body.evaluate(node => node.scrollTop)).toBeGreaterThan(200);
+  await expect.poll(() => body.evaluate(node => node.scrollTop)).toBeGreaterThan(40);
   await context.close();
 });
 
@@ -220,7 +224,7 @@ test('uses the pixel fish emblem as the brand mark in the tank and settings titl
   const setMark = settings.locator('.set-titlebar .set-mark .brand-mark');
   await expect(setMark).toBeVisible();
   await expect(setMark).toHaveAttribute('shape-rendering', 'crispEdges');
-  expect(await setMark.boundingBox()).toMatchObject({ width: 48, height: 48 });
+  expect(await setMark.boundingBox()).toMatchObject({ width: 40, height: 40 });
   const favicon = await context.request.get('/icon.svg'); expect(favicon.ok()).toBe(true);
   expect(await favicon.text()).toContain('shape-rendering="crispEdges"');
 });
@@ -228,26 +232,27 @@ test('uses the pixel fish emblem as the brand mark in the tank and settings titl
 test('picks single fish or a school (single species or mixed) live; the koi comes along and the dragon stays locked', async ({ context }) => {
   const tank = await context.newPage(); await tank.goto('/');
   const settings = await context.newPage(); await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
+  await settingsSection(settings, '缸里');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
   await expect(tank.locator('.gate-prompt')).toBeHidden();
   await expect(tank.locator('.clock-time')).toBeVisible();
   await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
-  await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 7 条');
   await expect(settings.locator('.resident-preview')).toContainText('龙鲤 ×1');
   await expect(settings.locator('.resident-preview')).toContainText('混合鱼种');
   // The guardian dragon is locked until a koi leaps the gate: its chip cannot be ticked.
   const dragonBox = settings.getByRole('checkbox', { name: /守护龙/ });
   await expect(dragonBox).toBeDisabled();
   await expect(settings.locator('.species-note').last()).toContainText('未解锁');
-  // The koi is a species like any other: unchecking it leaves the nine-fish school,
+  // The koi is a species like any other: unchecking it leaves the six-fish school,
   // and adding it back still keeps the gate hidden until the one-hour mark.
   const koiBox = settings.getByRole('checkbox', { name: /龙鲤/ });
   await koiBox.uncheck();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 6 条');
   await koiBox.check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'clown,tangblue,tangyellow,puffer,angel,koi');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
@@ -267,26 +272,27 @@ test('picks single fish or a school (single species or mixed) live; the koi come
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
   await expect(tank.locator('.tank-tip')).toContainText('蓝吊');
   await expect(settings.locator('.resident-preview')).toContainText('单条「涟漪」蓝吊');
-  // School of a single species: six blue tangs, no koi, no dragon.
+  // School of a single species: four blue tangs, no koi, no dragon.
   await settings.getByRole('radio', { name: '多条' }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue');
-  await expect(settings.locator('.resident-preview')).toContainText('6 条蓝吊');
+  await expect(settings.locator('.resident-preview')).toContainText('4 条蓝吊');
   await expect(settings.locator('.resident-preview')).toContainText('单鱼种');
-  // Mixed species: adding the puffer yields nine fish, then the koi makes ten (it does not count toward the cap).
+  // Mixed species: adding the puffer yields six fish, then the koi makes seven (it does not count toward the cap).
   await settings.getByRole('checkbox', { name: /河豚/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
-  await expect(settings.locator('.resident-preview')).toContainText('河豚 ×4');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 6 条');
+  await expect(settings.locator('.resident-preview')).toContainText('河豚 ×3');
   await settings.getByRole('checkbox', { name: /龙鲤/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,koi');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 10 条');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 7 条');
   await expect(settings.locator('.resident-preview')).toContainText('龙鲤 ×1');
   // Persisted through reload of both windows.
   await tank.reload();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-residents', 'school');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'tangblue,puffer,koi');
   await settings.reload(); await settings.evaluate(() => document.fonts.ready);
+  await settingsSection(settings, '缸里');
   await expect(settings.getByRole('radio', { name: '多条' })).toBeChecked();
   await expect(settings.getByRole('checkbox', { name: /蓝吊/ })).toBeChecked();
   await expect(settings.getByRole('checkbox', { name: /河豚/ })).toBeChecked();
@@ -357,6 +363,7 @@ test('an unlocked koi can be prepared for a permanent replay from settings while
   const settings = await context.newPage();
   await tank.goto('/');
   await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
+  await settingsSection(settings, '缸里');
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'dragon');
   const prepare = settings.getByRole('button', { name: '准备鱼跃龙门' });
   await expect(prepare).toBeVisible();
@@ -432,6 +439,7 @@ test('pin switches both ways and a failed toggle does not leave a fake on state'
 test('settings show SQLite-backed system status, memory tidy, clipboard history, and storage stats', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 520, height: 640 }, deviceScaleFactor: 2 });
   const page = await context.newPage(); await page.goto('/?view=settings'); await page.evaluate(() => document.fonts.ready);
+  await settingsSection(page, '系统');
   // Live readings and sparkline come from the browser preview data, never a fake zero.
   for (const key of ['cpu', 'memory', 'disk']) await expect(page.locator(`.metric-value[data-metric="${key}"]`)).toHaveText(/%$/);
   await expect(page.locator('.spark-cpu')).toHaveAttribute('d', /M/);
@@ -442,6 +450,7 @@ test('settings show SQLite-backed system status, memory tidy, clipboard history,
   await expect(page.locator('.system-section .result-line').first()).toContainText('实测可用内存增加约');
   await expect(page.getByRole('button', { name: '整理内存' })).toBeEnabled();
   // Clipboard preview: copy, pause, delete, clear history, clear system clipboard.
+  await settingsSection(page, '数据');
   await expect(page.getByRole('switch', { name: '暂停记录剪贴板' })).not.toBeChecked();
   await expect(page.locator('.clip-row')).toHaveCount(3);
   await page.locator('.clip-row').first().getByRole('button', { name: /复制到剪贴板/ }).click();
@@ -509,6 +518,7 @@ test('scenery spots answer hover and taps: invite, wait, poke out, then free aga
 test('whale-maid swimmer 小鲸 is selectable in settings and lives in the tank', async ({ context }) => {
   const tank = await context.newPage(); await tank.goto('/');
   const settings = await context.newPage(); await settings.goto('/?view=settings'); await settings.evaluate(() => document.fonts.ready);
+  await settingsSection(settings, '缸里');
   // The swimmer group now offers the whale maid alongside the three original swimmers.
   const swimmerGroup = settings.getByRole('group', { name: '泳者' });
   await expect(swimmerGroup.locator('.species-chip')).toHaveCount(4);
@@ -521,14 +531,14 @@ test('whale-maid swimmer 小鲸 is selectable in settings and lives in the tank'
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale');
   await expect(tank.locator('.tank-tip')).toContainText('单条「小鲸」鲸鱼女仆');
   await expect(settings.locator('.resident-preview')).toContainText('单条「小鲸」鲸鱼女仆');
-  // A school of six whale maids, then a mixed school with clownfish.
+  // A school of four whale maids, then a six-fish mixed school with clownfish.
   await settings.getByRole('radio', { name: '多条' }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale');
-  await expect(settings.locator('.resident-preview')).toContainText('6 条鲸鱼女仆');
+  await expect(settings.locator('.resident-preview')).toContainText('4 条鲸鱼女仆');
   await settings.getByRole('checkbox', { name: /小丑鱼/ }).check();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-species', 'swimmer-whale,clown');
-  await expect(settings.locator('.resident-preview')).toContainText('混合 9 条');
-  await expect(settings.locator('.resident-preview')).toContainText('鲸鱼女仆 ×5');
+  await expect(settings.locator('.resident-preview')).toContainText('混合 6 条');
+  await expect(settings.locator('.resident-preview')).toContainText('鲸鱼女仆 ×3');
   // The taller 48×36 sprite does not push the settings page or the preview strip sideways.
   const overflow = await settings.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
   expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);

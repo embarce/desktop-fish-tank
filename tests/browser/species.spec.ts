@@ -88,7 +88,7 @@ test('previews requirements and commits an evolution only after explicit confirm
   const evolve = page.getByRole('button', { name: '准备进化' });
   await expect(evolve).toBeEnabled();
   await evolve.click();
-  await expect(page.locator('.sp-status')).toContainText('完成了蜕变');
+  await expect(page.locator('.sp-status')).toContainText('承受闪电，进化为礁栖小丑鱼');
   const after = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
   const changed = after.creatures.find((creature: { id: string }) => creature.id === clown.id);
   expect(changed.formId).toBe('reef');
@@ -111,7 +111,7 @@ test('uses level and body size to separate compact and heavy evolution branches'
   await heavy.getByRole('button', { name: '选择这条路线', exact: true }).click();
   await expect(heavy.getByRole('button', { name: '准备进化', exact: true })).toBeEnabled();
   await heavy.getByRole('button', { name: '准备进化', exact: true }).click();
-  await expect(page.locator('.sp-status')).toContainText('完成了蜕变');
+  await expect(page.locator('.sp-status')).toContainText('承受闪电，进化为重甲豚');
   const after = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
   expect(after.creatures.find((creature: { speciesId: string }) => creature.speciesId === 'puffer').formId).toBe('armor');
 });
@@ -137,4 +137,26 @@ test('keeps the species workshop complete at both the narrow minimum and wide de
     expect(layout.clipped).toBe(0);
     expect(layout.closeRight).toBeLessThan(40);
   }
+});
+
+test('plays mixed-school evolutions one by one with lightning and fireworks in roster order', async ({ page, context }) => {
+  const state = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
+  for (const creature of state.creatures) {
+    if (creature.speciesId === 'clown' || creature.speciesId === 'tangblue') Object.assign(creature, { openSeconds: 900, growth: 40, level: 2, levelProgress: 0, bodySize: 40 });
+  }
+  await page.evaluate(next => localStorage.setItem('lantern-tide-codex-v1', JSON.stringify(next)), state);
+  await page.reload();
+  const tank = await context.newPage(); await tank.goto('/'); await expect(tank.locator('.tide-root')).toBeVisible();
+  await page.getByRole('button', { name: /我的水域/ }).click();
+  await page.getByRole('button', { name: '连续进化 2 位' }).click();
+  const label = tank.locator('.evolution-cinematic .evo-label');
+  await expect(label).toContainText('第 1 / 2 位', { timeout: 3500 });
+  await expect(tank.locator('.evo-bolt')).toBeVisible();
+  await expect(tank.locator('.evo-sparks i')).toHaveCount(24);
+  await expect(label).toContainText('第 2 / 2 位', { timeout: 4500 });
+  await expect(page.locator('.sp-status')).toContainText('连续进化完成：2 / 2', { timeout: 7000 });
+  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-codex-v1') ?? 'null'));
+  const evolved = after.creatures.filter((creature: { history: unknown[] }) => creature.history.length > 0).map((creature: { speciesId: string; history: unknown[] }) => creature.speciesId);
+  expect(evolved.slice(0, 2)).toEqual(['clown', 'tangblue']);
+  await tank.close();
 });

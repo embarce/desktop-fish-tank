@@ -2068,12 +2068,20 @@ export interface GatePaintOptions {
   drop?: number;
   /** 0..1 readiness glow: the plaque and the gold band light up once the koi may leap. */
   lit?: number;
+  /** Golden Morsel drop: a warm vertical glint under the gate. */
+  golden?: boolean;
 }
 /** Paint the gate at the top of the tank. Call before the reef so it reads as the farthest layer. */
 export function paintDragonGate(ctx: CanvasRenderingContext2D, t: number, opts: GatePaintOptions = {}): void {
   const drop = opts.drop ?? 1; if (drop <= 0) return;
   const y = Math.round(GATE_SPRITE.y - (1 - Math.min(1, drop)) * 30);
   drawSprite(ctx, pixCanvas('gate', gatePix), GATE_SPRITE.x, y);
+  if (opts.golden) {
+    const pulse = .45 + .25 * (Math.sin(t * 4) * .5 + .5);
+    ctx.fillStyle = `rgba(255,226,138,${pulse})`;
+    ctx.fillRect(GATE_SPRITE.x + 23, y + 12, 2, 34);
+    ctx.fillRect(GATE_SPRITE.x + 21, y + 28, 6, 2);
+  }
   if ((opts.lit ?? 0) <= 0) return;
   // Two-step blink with no alpha: the plaque characters and the gold band swap between two golds.
   const on = Math.floor(t * 2.4) % 2 === 0;
@@ -2376,7 +2384,23 @@ export function paintNightLights(ctx: CanvasRenderingContext2D, t: number, night
 /* ------------------------------------------------------------------ *
  * Misc helpers used by the tank/pond painters
  * ------------------------------------------------------------------ */
-export function drawPellet(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+export function drawPellet(ctx: CanvasRenderingContext2D, x: number, y: number, kind: 'normal' | 'golden' | 'plankton' = 'normal'): void {
+  if (kind === 'golden') {
+    const px = Math.round(x - 3), py = Math.round(y - 3);
+    ctx.fillStyle = 'rgba(255,226,138,.20)';
+    ctx.fillRect(px - 2, py + 1, 10, 6); ctx.fillRect(px + 1, py - 2, 4, 10);
+    ctx.fillStyle = '#fff0ad'; ctx.fillRect(px + 1, py, 5, 6); ctx.fillRect(px, py + 1, 7, 4);
+    ctx.fillStyle = '#f2ca84'; ctx.fillRect(px + 1, py + 1, 5, 4); ctx.fillRect(px + 2, py, 3, 6);
+    ctx.fillStyle = '#fffbe2'; ctx.fillRect(px + 2, py + 1, 2, 2);
+    return;
+  }
+  if (kind === 'plankton') {
+    const px = Math.round(x - 2), py = Math.round(y - 2);
+    ctx.fillStyle = 'rgba(147,230,205,.22)'; ctx.fillRect(px, py + 1, 5, 3);
+    ctx.fillStyle = '#93e6cd'; ctx.fillRect(px + 1, py, 3, 4); ctx.fillRect(px, py + 1, 5, 2);
+    ctx.fillStyle = '#e8fff7'; ctx.fillRect(px + 2, py + 1, 1, 1);
+    return;
+  }
   const px = Math.round(x - 2), py = Math.round(y - 2);
   ctx.fillStyle = '#6b3d18'; ctx.fillRect(px + 1, py, 3, 4); ctx.fillRect(px, py + 1, 5, 2);
   ctx.fillStyle = '#e8a24a'; ctx.fillRect(px + 1, py + 1, 3, 2);

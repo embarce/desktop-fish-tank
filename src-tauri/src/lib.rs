@@ -10,6 +10,7 @@ mod metrics;
 mod native;
 mod porter;
 mod window;
+mod typing;
 
 use contract::{ConchFailure, ConchMessage, ConchStatus, *};
 use std::fs;
@@ -18,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::DragDropEvent;
 use tauri_plugin_store::StoreExt;
 
 const MAX_SHELF: usize = 24;
@@ -33,6 +35,7 @@ pub struct AppState {
     db: Arc<db::Database>, db_path: std::path::PathBuf,
     clipboard: Arc<clipboard::Runtime>,
     memory_busy: Arc<AtomicBool>,
+    typing: Arc<typing::Runtime>,
     sampler_stop: Arc<AtomicBool>,
 }
 fn now() -> String { chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }
@@ -289,6 +292,52 @@ fn build_store(app: &AppHandle) -> Result<Arc<tauri_plugin_store::Store<tauri::W
 #[tauri::command]
 fn web_diagnostics(level: &str, message: String) { eprintln!("[web {level}] {}", message.chars().take(1600).collect::<String>()); }
 
+/// Preferred operating-system language(s), most preferred first. The UI does
+/// the supported-language fallback so native commands never return translated copy.
+#[tauri::command]
+fn system_locale() -> Vec<String> {
+    sys_locale::get_locale().into_iter().collect()
+}
+
+#[tauri::command]
+fn typing_status(state: State<'_, AppState>) -> typing::TypingStatus { state.typing.status() }
+
+#[tauri::command]
+fn typing_set_enabled(state: State<'_, AppState>, enabled: bool) -> Result<typing::TypingStatus, String> {
+    typing::set_enabled(&state.typing, enabled)
+}
+
+#[tauri::command]
+fn typing_set_active(state: State<'_, AppState>, active: bool) { typing::set_active(&state.typing, active); }
+
+const ECHO_STATE_KEY: &str = "echo_state";
+
+#[tauri::command]
+fn echo_state(state: State<'_, AppState>) -> Result<EchoState, String> {
+    let raw = state.db.with(|conn| db::meta_get(conn, ECHO_STATE_KEY))?;
+    let mut echo: EchoState = raw.as_deref().and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
+    if ![15, 25, 50].contains(&echo.focus.duration_minutes) { echo.focus.duration_minutes = 25; }
+    echo.focus.remaining_seconds = echo.focus.remaining_seconds.min(echo.focus.duration_minutes as u64 * 60);
+    echo.tide_glow = echo.tide_glow.min(100);
+    echo.gold_scale = echo.tide_glow >= 100;
+    echo.daily_feed_count = echo.daily_feed_count.min(99);
+    echo.daily_feed_day.truncate(echo.daily_feed_day.len().min(10));
+    Ok(echo)
+}
+
+#[tauri::command]
+fn echo_save(state: State<'_, AppState>, echo: EchoState) -> Result<(), String> {
+    let mut echo = echo;
+    if ![15, 25, 50].contains(&echo.focus.duration_minutes) { echo.focus.duration_minutes = 25; }
+    echo.focus.remaining_seconds = echo.focus.remaining_seconds.min(echo.focus.duration_minutes as u64 * 60);
+    echo.tide_glow = echo.tide_glow.min(100);
+    echo.gold_scale = echo.tide_glow >= 100;
+    echo.daily_feed_count = echo.daily_feed_count.min(99);
+    echo.daily_feed_day.truncate(echo.daily_feed_day.len().min(10));
+    let json = serde_json::to_string(&echo).map_err(|_| "无法保存专注状态".to_string())?;
+    state.db.with(|conn| db::meta_set(conn, ECHO_STATE_KEY, &json))
+}
+
 /// Browsers don't know when they've received a copy, so the tank nudges the
 /// native host after the user copies text. `has_file_url` is cheap and read-only.
 #[tauri::command]
@@ -299,10 +348,9 @@ fn shelf(state: State<'_, AppState>) -> Vec<ShelvedFile> { state.worker.inner.lo
 
 /// Add file references to the shelf. Shared by the explicit "pick from clipboard"
 /// command and the background watcher so both populate the same ledger/DB rows.
-fn take_shelf_entries(app: &AppHandle, state: &AppState, origin: ShelfOrigin) -> Result<(Vec<ShelvedFile>, u32), String> {
-    let entries = if origin == ShelfOrigin::Bulk { native::pasted(origin)? } else { Vec::new() };
+fn ingest_shelf_entries(app: &AppHandle, state: &AppState, entries: Vec<native::RawFile>, _origin: ShelfOrigin) -> Result<(Vec<ShelvedFile>, u32), String> {
     let mut ledger = state.worker.inner.lock().unwrap_or_else(|p| p.into_inner());
-    let mut skipped = if origin == ShelfOrigin::Bulk { 0 } else { 1 };
+    let mut skipped = 0;
     let timestamp = now();
     let mut added = 0u32;
     for entry in entries {
@@ -329,6 +377,11 @@ fn take_shelf_entries(app: &AppHandle, state: &AppState, origin: ShelfOrigin) ->
     let shelf = ledger.public();
     if added > 0 { let _ = app.emit("porter-shelf", &shelf); }
     Ok((shelf, skipped))
+}
+
+fn take_shelf_entries(app: &AppHandle, state: &AppState, origin: ShelfOrigin) -> Result<(Vec<ShelvedFile>, u32), String> {
+    let entries = if origin == ShelfOrigin::Bulk { native::pasted(origin)? } else { return Ok((Vec::new(), 1)) };
+    ingest_shelf_entries(app, state, entries, origin)
 }
 
 #[tauri::command]
@@ -544,6 +597,11 @@ async fn species_generate_image(app: AppHandle, prompt: String, model: String) -
 }
 
 #[tauri::command]
+fn evolution_broadcast(app: AppHandle, payload: serde_json::Value) {
+    let _ = app.emit("evolution-cinematic", payload);
+}
+
+#[tauri::command]
 fn pick_art(state: State<'_, AppState>) -> ArtManifest { state.art_manifest.lock().unwrap().clone() }
 
 // --- Magic conch: local credentials, fixed persona, official OpenAI Responses API ---
@@ -578,6 +636,54 @@ async fn conch_ask(app: AppHandle, messages: Vec<ConchMessage>) -> Result<ConchA
     let result = conch::ask(app.clone(), messages).await;
     let _ = app.emit("conch-busy", false);
     result
+}
+
+/// One-shot clipboard task: the source and result stay in the native layer; the
+/// renderer receives only the bounded answer and a status code.
+#[tauri::command]
+async fn clipboard_quick_action(app: AppHandle, state: State<'_, AppState>, id: u64, task: String, locale: String) -> Result<ConchAnswer, ConchFailure> {
+    let content = state.db.with(|conn| db::clipboard_get(conn, id)).ok().flatten()
+        .ok_or_else(|| ConchFailure { code: "clipboard-missing".into(), message: "这条剪贴板记录已经不在了。".into(), retry_after: None })?;
+    let bounded: String = content.chars().take(6000).collect();
+    let en = locale == "en";
+    let instruction = match task.as_str() {
+        "translate" if en => "Translate the text below into English. Return only the translation.",
+        "translate" => "把下面的文本翻译成简体中文。只返回译文，不要解释。",
+        "explain" if en => "Explain the error or code below briefly. Return only the explanation.",
+        "explain" => "简要解释下面的报错或代码。只返回解释，不要重复原文。",
+        "summarize" if en => "Summarize the text below in a few concise bullets. Return only the summary.",
+        _ => "用几句话总结下面的文本。只返回总结，不要重复原文。",
+    };
+    let prompt = format!("{instruction}\n\n---\n{bounded}");
+    let answer = conch::ask(app, vec![ConchMessage { role: "user".into(), text: prompt, images: vec![] }]).await?;
+    clipboard::write_text(&state.clipboard, &answer.text).map_err(|message| ConchFailure { code: "clipboard-write-failed".into(), message, retry_after: None })?;
+    Ok(answer)
+}
+
+fn fish_whisper_prompt(facts: &FishWhisperFacts) -> Result<String, ConchFailure> {
+    let allowed = |value: &str, values: &[&str]| values.contains(&value);
+    if !allowed(&facts.locale, &["zh-CN", "en"])
+        || !allowed(&facts.open_minutes_band, &["lt10", "10-30", "30-60", "60plus"])
+        || !allowed(&facts.weather_kind, &["clear", "cloudy", "rain", "fog", "snow", "wind", "storm", "unknown"])
+        || !allowed(&facts.hardware_band, &["calm", "busy", "surge", "unknown"])
+        || !allowed(&facts.focus_band, &["0", "1", "2", "3plus"])
+        || !allowed(&facts.files_band, &["0", "1-3", "4plus"])
+        || !allowed(&facts.koi_stage, &["none", "fry", "carp", "gold", "dragon"]) {
+        return Err(ConchFailure { code: "invalid-facts".into(), message: "鱼语输入不在白名单内。".into(), retry_after: None });
+    }
+    let encoded = serde_json::to_string(facts).unwrap_or_default();
+    let instruction = if facts.locale == "en" {
+        "Write exactly one gentle, playful English sentence for a tiny fish in a desktop aquarium. Use only the coarse categories in this JSON. Do not ask questions, do not mention exact counts, numbers, clipboard content, filenames, paths, applications, locations, personal data or the fact that data was sent. Keep it under 18 words."
+    } else {
+        "给桌面鱼缸里的一条小鱼写一句温和、俏皮的中文短句。只能使用下面 JSON 中的粗粒度类别；不要提问，不要提精确次数、数字、剪贴板内容、文件名、路径、应用、地点、个人信息，也不要提及数据被发送。控制在 36 个汉字以内。"
+    };
+    Ok(format!("{instruction}\n{encoded}"))
+}
+
+#[tauri::command]
+async fn fish_whisper_model(app: AppHandle, facts: FishWhisperFacts) -> Result<ConchAnswer, ConchFailure> {
+    let prompt = fish_whisper_prompt(&facts)?;
+    conch::ask(app, vec![ConchMessage { role: "user".into(), text: prompt, images: vec![] }]).await
 }
 
 #[tauri::command]
@@ -628,13 +734,46 @@ fn open_settings_section(app: AppHandle, section: String) -> Result<(), String> 
     Ok(())
 }
 
+#[tauri::command]
+fn open_tank_mixer(app: AppHandle) -> Result<(), String> {
+    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
+    if tank.is_minimized().unwrap_or(false) { let _ = tank.unminimize(); }
+    tank.show().map_err(|_| "无法显示鱼缸窗口")?;
+    tank.set_focus().map_err(|_| "无法聚焦鱼缸窗口")?;
+    app.emit("open-tank-mixer", ()).map_err(|_| "无法打开潮声混音".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default();
     builder = builder
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .on_webview_event(|webview, event| {
+            if webview.label() != "tank" { return; }
+            let handle = webview.app_handle();
+            match event {
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
+                    let _ = handle.emit("porter-drag", serde_json::json!({ "active": true, "count": paths.len() }));
+                }
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Leave) => { let _ = handle.emit("porter-drag", serde_json::json!({ "active": false, "count": 0 })); }
+                tauri::WebviewEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                    if let Some(state) = handle.try_state::<AppState>() {
+                        let entries: Vec<native::RawFile> = paths.iter().cloned().map(|path| native::RawFile { path, origin: ShelfOrigin::Bulk }).collect();
+                        match ingest_shelf_entries(handle, &state, entries, ShelfOrigin::Bulk) {
+                            Ok((shelf, skipped)) => {
+                                let added = shelf.len();
+                                let _ = handle.emit("porter-drop", serde_json::json!({ "accepted": true, "count": added, "skipped": skipped }));
+                            }
+                            Err(_) => { let _ = handle.emit("porter-drop", serde_json::json!({ "accepted": false, "count": 0, "skipped": paths.len() })); }
+                        }
+                    }
+                    let _ = handle.emit("porter-drag", serde_json::json!({ "active": false, "count": 0 }));
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, fish_whisper_model, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, evolution_broadcast, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section, open_tank_mixer])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
@@ -646,6 +785,8 @@ pub fn run() {
             let db_path = data_dir.join("lantern-tide.sqlite3");
             let database = Arc::new(db::Database::open(&db_path)?);
             let clipboard_runtime = clipboard::Runtime::new(&database);
+            let typing_runtime = typing::Runtime::new();
+            typing::install(app.handle().clone(), typing_runtime.clone());
             let ledger = porter::Ledger::load(&database, &cache_dir);
             let manifest: ArtManifest = serde_json::from_str(include_str!("../../src/assets/art/manifest.json")).map_err(|e| e.to_string())?;
             let _ = ArtSlot::parse(serde_json::to_value(&manifest)?)?;
@@ -657,6 +798,7 @@ pub fn run() {
                 layer_op: Mutex::new(()), _settings: build_store(app.handle())?,
                 db: database.clone(), db_path, clipboard: clipboard_runtime.clone(),
                 memory_busy: Arc::new(AtomicBool::new(false)), sampler_stop: sampler_stop.clone(),
+                typing: typing_runtime,
             });
             clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime);
             spawn_sampler(app.handle().clone(), sampler_stop);

@@ -7,6 +7,7 @@ import { clipTime, describeRelief, formatBytes, percentText, sparklinePath } fro
 import { KOI_STAGE_LABELS, koiCountdownText, koiQualified, koiStage, type KoiStage } from '../app/domain/ascension';
 import { formatDuration, localDay, type CompanionState } from '../app/domain/companion';
 import { knownReadings, THERMAL_LABELS } from '../app/domain/habitat';
+import { getSystemLanguages, localeLabel, onLocaleChange, resolveLocale, setLanguagePreference, t } from '../app/i18n';
 
 const copy = {
   sound: ['细小的水声', '喂食时的一粒气泡，和一点轻轻的水流。', '仅在开启后播放，默认静音。'],
@@ -16,6 +17,8 @@ const copy = {
   autoStart: ['开机时想起这片水', '登录后在桌面右下角留一盏窗。', '由系统的登录项目管理。'],
   wear: ['窗外穿过的天气', '下雨或有风的时候，水面也换一种呼吸。', '仅作用于视觉，不同步系统位置。'],
 } as const;
+
+type SettingsSection = 'daily' | 'tank' | 'weather' | 'conch' | 'system' | 'data';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -47,49 +50,119 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   document.documentElement.dataset['residents'] = settings.tankResidents.mode;
   document.documentElement.dataset['species'] = settings.tankResidents.species.join(',');
   const env = await bridge.getEnvironment();
+  const saveState = el('span', { class: 'save-state', role: 'status' }, ['偏好只保存在这台电脑。']);
   const titlebar = el('header', { class: 'set-titlebar' });
   const mark = el('span', { class: 'set-mark', 'aria-hidden': 'true' }); mark.innerHTML = emblemSvg(48);
-  titlebar.append(el('div', { class: 'set-lockup' }, [mark, el('div', {}, [el('span', { class: 'eyebrow' }, ['LANTERN TIDE  /  YOUR LITTLE TIDE']), el('strong', {}, ['日常与设置'])])]), el('span', { class: 'layers' }));
+  titlebar.append(el('div', { class: 'set-lockup' }, [mark, el('div', {}, [el('span', { class: 'eyebrow' }, ['LANTERN TIDE  /  TIDE SETTINGS']), el('strong', {}, ['日常与设置'])])]), el('span', { class: 'set-header-note' }, ['本机设置 · 即时生效']));
   const close = el('button', { class: 'set-x', type: 'button', 'aria-label': '保存在本次变更并关闭设置' }); close.innerHTML = ICON('close'); close.title = '关闭设置'; close.addEventListener('click', () => void bridge.windowAction('close')); titlebar.append(close);
+  const nav = el('aside', { class: 'set-nav', 'aria-label': '设置分区' });
   const content = el('div', { class: 'set-body' });
-  const intro = el('section', { class: 'set-intro' }, [el('span', { class: 'intro-index' }, [el('b', {}, ['01']), ' / 呼吸之间']), el('h1', {}, ['给水里的伙伴留个位置，', el('br'), '也给自己的注意力留一点。']), el('p', {}, ['一片放在窗角的桌面水域。养一条鱼，或养一小群同种、混养的伙伴；龙鲤养满 1 小时跃过龙门，守护龙「阿曜」才会来。然后看看窗外今天的样子。'])]);
-  content.append(intro);
-  const saveState = el('span', { class: 'save-state', role: 'status' }, ['偏好只保存在这台电脑。']);
   const commit = (change?: () => void) => { change?.(); saveState.textContent = '已记下，下一次打开时仍在这里。'; void bridge.saveSettings(settings); };
+  const sectionSpecs: readonly { id: SettingsSection; label: string; caption: string }[] = [
+    { id: 'daily', label: '日常', caption: '声音 · 界面' },
+    { id: 'tank', label: '缸里', caption: '居民 · 陪伴' },
+    { id: 'weather', label: '天气', caption: '窗外' },
+    { id: 'conch', label: '海螺', caption: '连接与模型' },
+    { id: 'system', label: '系统', caption: '读数与历史' },
+    { id: 'data', label: '数据', caption: '剪贴板 · 本机' },
+  ];
+  let activeSection: SettingsSection = 'daily';
+  const navButtons = new Map<SettingsSection, HTMLButtonElement>();
+  const sectionNodes = new Map<SettingsSection, HTMLElement[]>();
+  const selectSection = (id: SettingsSection): void => {
+    activeSection = id;
+    for (const [key, nodes] of sectionNodes) for (const node of nodes) node.hidden = key !== id;
+    for (const [key, button] of navButtons) button.setAttribute('aria-current', key === id ? 'page' : 'false');
+    content.scrollTop = 0;
+  };
+  for (const spec of sectionSpecs) {
+    const button = el('button', { type: 'button', class: 'set-nav-btn', 'aria-current': 'false' }, [
+      el('strong', {}, [spec.label]), el('small', {}, [spec.caption]),
+    ]);
+    button.addEventListener('click', () => selectSection(spec.id));
+    navButtons.set(spec.id, button); nav.append(button);
+  }
+  const addSection = (id: SettingsSection, node: HTMLElement): void => {
+    node.dataset['settingsSection'] = id;
+    const nodes = sectionNodes.get(id) ?? [];
+    nodes.push(node); sectionNodes.set(id, nodes);
+    content.append(node);
+    selectSection(activeSection);
+  };
   const switchFor = (label: string, key: keyof Settings, subtitle: string) => {
     const input = el('input', { type: 'checkbox', role: 'switch', checked: settings[key] === true, 'aria-label': label });
     input.addEventListener('change', () => commit(() => { Object.assign(settings, { [key]: input.checked }); }));
     return el('div', { class: 'set-line' }, [el('div', {}, [el('span', { class: 'set-label' }, [label]), el('small', {}, [subtitle])]), el('label', { class: 'switch' }, [input, el('span')])]);
   };
   const rowGroup = el('div', { class: 'set-card' });
-  rowGroup.append(switchFor(copy.sound[0], 'sound', copy.sound[1]), switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]));
-  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['水声与动作']), el('span', { class: 'kicker-count' }, ['AQUARIUM'])]), rowGroup]));
-  // Size is a radio group rather than a switch: two integer-pixel presets, applied at once.
-  const sizes: readonly (readonly [string, number])[] = [['桌宠', 0.5], ['标准', 1]];
-  const sizeChoices = el('div', { class: 'size-choices', role: 'radiogroup', 'aria-label': '鱼缸大小' });
-  for (const [label, value] of sizes) {
-    const input = el('input', { type: 'radio', name: 'tank-scale', value: String(value), checked: Math.abs(settings.tankScale - value) < .01 });
-    input.addEventListener('change', () => {
-      if (!input.checked) return;
-      commit(() => { Object.assign(settings, { tankScale: value }); });
-      void bridge.setTankScale(value).catch(e => { saveState.textContent = `没能调整窗口：${String(e)}`; });
-    });
-    sizeChoices.append(el('label', { class: 'size-choice' }, [input, el('span', {}, [label])]));
-  }
-  const sizeCard = el('div', { class: 'set-card' }, [el('div', { class: 'set-line' }, [
-    el('div', {}, [el('span', { class: 'set-label' }, ['放在桌角的大小']), el('small', {}, ['桌宠最省地方；标准是完整的一扇窗。'])]), sizeChoices])]);
-  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['鱼缸大小']), el('span', { class: 'kicker-count' }, ['SIZE'])]), sizeCard]));
+  rowGroup.append(switchFor(copy.sound[0], 'sound', copy.sound[1]));
+  const mixerShortcut = el('button', { type: 'button', class: 'set-btn ghost mixer-shortcut-btn' }, ['在鱼缸中调音 (Shift M)']);
+  mixerShortcut.addEventListener('click', () => void bridge.openTankMixer().catch(e => { saveState.textContent = String(e); }));
+  rowGroup.append(
+    switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]),
+    el('div', { class: 'set-line set-inline-action' }, [
+      el('div', {}, [el('span', { class: 'set-label' }, ['潮声混音']), el('small', {}, ['五轨滑块、预设、暖噪材质与交互轻响移到鱼缸窗口；按 Shift M 或从引潮台打开。'])]),
+      mixerShortcut,
+    ]),
+  );
+  addSection('daily', el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['水声与动作']), el('span', { class: 'kicker-count' }, ['AQUARIUM'])]), rowGroup]));
   // ---- Interface: what stays out of the way in the tank window ----
   const interfaceCard = el('div', { class: 'set-card' });
+  const fishWhisperRow = switchFor('鱼鱼的内心戏', 'fishWhisper', '每天最多一次，在你安静下来时让一条小鱼说一句。关闭后完全安静。');
+  const fishModelRow = switchFor('允许海螺模型润色', 'fishWhisperModel', '仅发送粗粒度聚合档位：天气类别、忙碌档位、专注档位和开缸时长档位；不发送剪贴板、文件名、路径、窗口名、进程名或聊天内容。未配置海螺或失败时自动使用本地句子。');
+  const fishWhisperInput = fishWhisperRow.querySelector<HTMLInputElement>('input')!;
+  const fishModelInput = fishModelRow.querySelector<HTMLInputElement>('input')!;
+  const syncFishModel = (): void => { fishModelInput.disabled = !settings.fishWhisper; };
+  fishWhisperInput.addEventListener('change', syncFishModel);
+  syncFishModel();
+  const languageRow = el('div', { class: 'set-line language-row' });
+  const languageCopy = el('div', {});
+  const languageTitle = el('span', { class: 'set-label' });
+  const languageStatus = el('small', {});
+  const languageChoices = el('div', { class: 'size-choices language-choices', role: 'radiogroup' });
+  const languageInputs: { value: 'system' | 'zh-CN' | 'en'; input: HTMLInputElement; text: HTMLSpanElement }[] = [];
+  for (const value of ['system', 'zh-CN', 'en'] as const) {
+    const input = el('input', { type: 'radio', name: 'ui-language', value });
+    const text = el('span', {});
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      settings = { ...settings, language: value };
+      setLanguagePreference(value);
+      commit();
+    });
+    languageInputs.push({ value, input, text });
+    languageChoices.append(el('label', { class: 'size-choice' }, [input, text]));
+  }
+  const refreshLanguageRow = (): void => {
+    languageTitle.textContent = t('language.title');
+    languageChoices.setAttribute('aria-label', t('language.title'));
+    const system = resolveLocale('system', getSystemLanguages());
+    const using = resolveLocale(settings.language, getSystemLanguages());
+    languageStatus.textContent = `${t('language.systemCurrent', { system: localeLabel(system) })} · ${t('language.using', { using: localeLabel(using) })}`;
+    for (const item of languageInputs) {
+      item.input.checked = settings.language === item.value;
+      item.input.setAttribute('aria-label', item.value === 'system' ? t('language.system') : item.value === 'zh-CN' ? t('language.zh') : t('language.en'));
+      item.text.textContent = item.value === 'system' ? t('language.system') : item.value === 'zh-CN' ? t('language.zh') : t('language.en');
+    }
+  };
+  languageRow.append(languageCopy, languageChoices);
+  languageCopy.append(languageTitle, languageStatus);
+  refreshLanguageRow();
+  onLocaleChange(refreshLanguageRow);
   interfaceCard.append(
+    languageRow,
     switchFor('收起右侧照料竖栏', 'railCollapsed', '鱼缸右侧的喂食与设置按钮先收起来。'),
     switchFor('隐藏右上角工具栏', 'topBarHidden', '右上角按钮和拖拽点先收起；点右上角眼睛或移到附近即可显示。'),
     switchFor('随系统状态变化', 'hardwareMapping', '关闭后鱼缸恢复平静；真实读数仍然保留在下方系统状态里。'),
+    switchFor('剪贴板快捷处理', 'clipboardQuick', '开启后，新复制的报错、英文段落或长文会出现一个小气泡；只有点击后才会发给海螺。'),
+    switchFor('文字浮游生物', 'typingCompanion', '需要系统辅助功能权限；只累计约 500 次普通输入动作，不读取字符、不保存键值、不联网。'),
+    fishWhisperRow,
+    fishModelRow,
   );
-  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['界面']), el('span', { class: 'kicker-count' }, ['INTERFACE'])]), interfaceCard]));
+  addSection('daily', el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['界面']), el('span', { class: 'kicker-count' }, ['INTERFACE'])]), interfaceCard]));
   // ---- Companion: how long the tank has been open, and on how many days ----
   const companionLine = el('p', { class: 'companion-line', role: 'status' }, ['正在读取陪伴记录……']);
-  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['陪伴']), el('span', { class: 'kicker-count' }, ['COMPANION'])]), el('div', { class: 'set-card' }, [companionLine, el('p', { class: 'micro' }, ['只统计鱼缸开着、看得见水面的时候。'])])]));
+  addSection('tank', el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['陪伴']), el('span', { class: 'kicker-count' }, ['COMPANION'])]), el('div', { class: 'set-card' }, [companionLine, el('p', { class: 'micro' }, ['只统计鱼缸开着、看得见水面的时候。'])])]));
   void bridge.companionState().then((state: CompanionState) => {
     const first = new Date(state.firstLaunchAt);
     const span = (seconds: number): string => seconds < 60 ? '不足 1 分钟' : ` ${formatDuration(seconds)}`;
@@ -233,7 +306,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     commit();
   };
   syncResidentPicker();
-  content.append(el('section', { class: 'set-section species-section' }, [
+  addSection('tank', el('section', { class: 'set-section species-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['缸里的居民']), el('span', { class: 'kicker-count' }, ['RESIDENTS'])]),
     residentsCard,
     el('div', { class: 'species-manage-row' }, [
@@ -242,17 +315,11 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     ]),
     el('p', { class: 'micro' }, ['单条与多条会立刻重建缸里的居民，喂食、点水和夜间作息照常。守护龙「阿曜」要先靠龙鲤跃龙门解锁；龙鲤不占混养名额。']),
   ]));
-  const future = el('div', { class: 'future-card' });
-  for (const key of ['contextHint', 'keepAwake', 'autoStart'] as const) {
-    const check = el('input', { type: 'checkbox', role: 'switch', checked: settings[key], disabled: true, 'aria-label': copy[key][0] + '（即将开放）' });
-    future.append(el('div', { class: 'future-line' }, [el('div', {}, [el('span', { class: 'set-label' }, [copy[key][0], el('em', {}, ['待接入'])]), el('small', {}, [copy[key][1]])]), el('label', { class: 'switch' }, [check, el('span')])]));
-  }
-  content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['与电脑的默契']), el('span', { class: 'kicker-count' }, ['CAPABILITIES'])]), future, el('p', { class: 'micro' }, ['这些开关暂未生效，不会被悄悄打开。']) ]));
   const city = el('input', { class: 'city-input', name: 'city', type: 'text', maxlength: 48, autocomplete: 'off', placeholder: '城市，如 Hangzhou / 杭州', value: settings.forecastCity, 'aria-label': '天气查询城市' });
   const button = el('button', { type: 'submit', class: 'forecast-button' }, ['看看窗外']);
   const result = el('p', { class: 'forecast-result', role: 'status' }, [env.hint ?? '联网查询一次风雨；不保存位置。']);
   const form = el('form', { class: 'forecast-form' }, [city, button]); form.addEventListener('submit', event => { event.preventDefault(); button.disabled = true; result.textContent = '在听那边的天气……'; void bridge.getWeather(city.value.trim() || null).then(async e => { settings = { ...settings, forecastCity: city.value.trim() }; result.textContent = e.hint ? `${e.hint} · 水面的天气已经换了。` : '窗外回到此刻的天空。'; await bridge.saveSettings(settings); }).catch(e => result.textContent = String(e)).finally(() => { button.disabled = false; }); });
-  content.append(el('section', { class: 'set-section weather-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['窗外的天气']), el('span', { class: 'kicker-count' }, ['WEATHER'])]), el('p', { class: 'micro' }, ['手动选择城市并查询。出门时带上伞，回家时看看鱼。']), form, result]));
+  addSection('weather', el('section', { class: 'set-section weather-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['窗外的天气']), el('span', { class: 'kicker-count' }, ['WEATHER'])]), el('p', { class: 'micro' }, ['手动选择城市并查询。出门时带上伞，回家时看看鱼。']), form, result]));
 
   // ---- Magic conch: user-chosen endpoint, local credential store, optional model ----
   const conchBadge = el('span', { class: 'conch-state-badge', role: 'status' }, ['尚未配置']);
@@ -301,7 +368,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     el('div', { class: 'set-kicker' }, [el('span', {}, ['海螺与模型']), el('span', { class: 'kicker-count' }, ['CONCH'])]),
     conchCard,
   ]);
-  content.append(conchSection);
+  addSection('conch', conchSection);
 
   let conchLastStatus: ConchStatus = { configured: false, baseUrl: null, model: null, maxTokens: bridge.CONCH_DEFAULT_MAX_TOKENS, temperature: null, state: 'unconfigured', note: null };
   const renderConchStatus = (next: ConchStatus): void => {
@@ -384,7 +451,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   void bridge.getConchStatus().then(renderConchStatus).catch(() => renderConchStatus(conchLastStatus));
   void bridge.onConchStatusChanged(renderConchStatus);
   const jumpToConch = (): void => {
-    conchSection.scrollIntoView({ block: 'start' });
+    selectSection('conch');
     conchBase.focus({ preventScroll: true });
   };
   void bridge.onSettingsSection(section => { if (section === 'conch') window.setTimeout(jumpToConch, 60); });
@@ -423,7 +490,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const reliefLine = el('p', { class: 'result-line', role: 'status' });
   const metricsLine = el('p', { class: 'result-line', role: 'status' });
   const snapshotLine = el('p', { class: 'result-line snapshot-line', role: 'status' });
-  content.append(el('section', { class: 'set-section system-section' }, [
+  addSection('system', el('section', { class: 'set-section system-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['系统状态']), el('span', { class: 'kicker-count' }, ['SYSTEM'])]),
     metricsCard,
     el('div', { class: 'set-actions' }, [tidyButton, clearMetricsButton]),
@@ -442,7 +509,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const clipClearButton = el('button', { type: 'button', class: 'set-btn ghost' }, ['清空历史']);
   const clipClearSystemButton = el('button', { type: 'button', class: 'set-btn ghost' }, ['清空系统剪贴板']);
   const clipLine = el('p', { class: 'result-line clip-line', role: 'status' });
-  content.append(el('section', { class: 'set-section clipboard-section' }, [
+  addSection('data', el('section', { class: 'set-section clipboard-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['剪切板']), clipStateLine]),
     el('div', { class: 'set-card clip-card' }, [clipPauseRow, clipList]),
     el('div', { class: 'set-actions' }, [clipClearButton, clipClearSystemButton]),
@@ -452,15 +519,15 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
 
   // ---- Local SQLite footprint ----
   const storageLine = el('p', { class: 'storage-line', role: 'status' }, ['正在读取本机数据占用……']);
-  content.append(el('section', { class: 'set-section storage-section' }, [
+  addSection('data', el('section', { class: 'set-section storage-section' }, [
     el('div', { class: 'set-kicker' }, [el('span', {}, ['本机数据']), el('span', { class: 'kicker-count' }, ['SQLITE'])]),
     el('div', { class: 'set-card storage-card' }, [storageLine, el('p', { class: 'micro storage-note' }, ['设置仍在 aquarium.json；系统采样、剪切板历史与文件中转记录保存在本机 SQLite。潮汐匣重启后会恢复引用与已存入的副本；若系统清理了应用缓存，副本会退回“仅引用”，原件始终不动。'])]),
   ]));
 
-  content.append(el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.1']), '/ 像素礁石'])]));
-  root.append(titlebar, content);
+  const footer = el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.2']), '/ 像素礁石'])]);
+  root.append(el('main', { class: 'set-root' }, [titlebar, el('div', { class: 'set-shell' }, [nav, content]), footer]));
   // Reserve native titlebar drag space. Text selection remains available in the city field.
-  titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.layers')) void bridge.windowAction('drag'); });
+  titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.set-header-note')) void bridge.windowAction('drag'); });
 
   // ---- Live wiring ----
   // A koi ascending in the tank unlocks the guardian dragon here too.
@@ -594,31 +661,33 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
 const css = `
 /* ---- Settings window: deep-sea pixel control panel (same palette as the tank HUD) ---- */
 html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; }
-
-.set-titlebar { height: 84px; margin: 0 28px; display: flex; align-items: center; border-bottom: 2px solid var(--sea-600); box-shadow: 0 2px 0 #04161b; gap: 12px; user-select: none; position: relative; }
-.set-titlebar::after { content: ''; position: absolute; left: 0; right: 0; bottom: -6px; height: 2px; background: repeating-linear-gradient(90deg, var(--sea-700) 0 4px, transparent 4px 8px); }
-.set-lockup { display: flex; align-items: center; gap: 12px; }
-.set-mark { display: block; width: 48px; height: 48px; flex-shrink: 0; line-height: 0; }
-.set-mark .brand-mark { display: block; width: 48px; height: 48px; }
+.set-root { height: 100%; display: grid; grid-template-rows: 64px minmax(0, 1fr) 32px; background: var(--sea-900); color: var(--cream-100); }
+.set-titlebar { min-height: 64px; padding: 8px 14px; display: flex; align-items: center; gap: 10px; border-bottom: 2px solid #4b919a; background: var(--sea-950); box-shadow: 0 3px 0 #020d11aa; user-select: none; position: relative; z-index: 2; }
+.set-lockup { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.set-mark { display: block; width: 40px; height: 40px; flex-shrink: 0; line-height: 0; }
+.set-mark .brand-mark { display: block; width: 40px; height: 40px; }
 .eyebrow { font: 400 8px/1.4 var(--font-pixel); letter-spacing: 1px; display: block; color: var(--mint-300); margin-bottom: 4px; white-space: nowrap; }
-.set-lockup strong { font-family: var(--font-ui); font-weight: 600; font-size: 18px; letter-spacing: 2px; color: var(--cream-100); }
-.layers { margin-left: auto; display: block; width: 22px; height: 22px; opacity: .72; background: radial-gradient(circle at 50% 20%, var(--gold-300) 2px, transparent 2.5px), linear-gradient(var(--gold-300), var(--gold-300)) 50% 56% / 20px 2px no-repeat, linear-gradient(var(--gold-300), var(--gold-300)) 50% 82% / 12px 2px no-repeat; transform: rotate(180deg); }
-.set-x { align-self: flex-start; margin-top: 18px; margin-left: 6px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; box-shadow: 2px 2px 0 var(--sea-950); }
+.set-lockup strong { font-family: var(--font-ui); font-weight: 600; font-size: 18px; letter-spacing: 1.5px; color: var(--cream-100); }
+.set-header-note { margin-left: auto; color: var(--mist-300); font-size: 11px; white-space: nowrap; }
+.set-x { width: 36px; height: 36px; flex-shrink: 0; padding: 0; display: grid; place-items: center; border: 2px solid #4b919a; background: var(--sea-850); color: var(--cream-100); border-radius: 0; box-shadow: 2px 2px 0 var(--sea-950); }
 .set-x .icon { width: 16px; height: 16px; display: block; }
 .set-x:hover { background: var(--gold-300); border-color: var(--gold-200); color: var(--sea-900); }
 .set-x:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950); }
-.set-body { padding: 30px 30px 0; height: calc(100% - 84px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500) transparent; }
+.set-shell { min-height: 0; display: grid; grid-template-columns: 156px minmax(0, 1fr); }
+.set-nav { display: flex; flex-direction: column; gap: 5px; padding: 13px 10px; border-right: 2px solid var(--sea-600); background: #071c22dd; overflow: auto; }
+.set-nav-btn { width: 100%; padding: 9px 10px 8px; display: flex; flex-direction: column; gap: 3px; align-items: flex-start; border: 2px solid transparent; background: transparent; color: var(--mist-300); border-radius: 0; text-align: left; }
+.set-nav-btn strong { font: 600 12px/1.25 var(--font-ui); color: inherit; }
+.set-nav-btn small { font: 8.5px/1.3 var(--font-ui); color: var(--mist-400); }
+.set-nav-btn:hover { background: var(--sea-850); border-color: var(--sea-700); color: var(--cream-100); }
+.set-nav-btn[aria-current='page'] { background: var(--gold-300); border-color: var(--gold-200); color: var(--sea-900); box-shadow: 2px 2px 0 var(--gold-700); }
+.set-nav-btn[aria-current='page'] small { color: #31515a; }
+.set-body { min-width: 0; min-height: 0; padding: 18px 20px 28px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: var(--sea-500) transparent; }
 .set-body::-webkit-scrollbar { width: 8px; }
 .set-body::-webkit-scrollbar-track { background: transparent; }
 .set-body::-webkit-scrollbar-thumb { background: var(--sea-600); border: 2px solid var(--sea-900); }
 
-.set-intro { position: relative; }
-.intro-index { display: inline-flex; align-items: baseline; gap: 6px; color: var(--gold-300); letter-spacing: 1px; font: 10px var(--font-ui); }
-.intro-index b { font: 400 9px/1 var(--font-pixel); letter-spacing: 1px; }
-.set-intro h1 { font: 600 26px/1.56 var(--font-ui); letter-spacing: 1px; margin: 12px 0 6px; color: var(--cream-100); text-shadow: 2px 2px 0 var(--sea-950); }
-.set-intro p { color: var(--mist-300); font: 12px/1.85 var(--font-ui); margin: 4px 0 0; }
-
-.set-section { margin-top: 26px; }
+.set-section[hidden] { display: none; }
+.set-section + .set-section { margin-top: 20px; }
 .set-kicker { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 2px solid var(--sea-700); margin-bottom: 10px; padding-bottom: 8px; color: var(--cream-100); font: 600 13px var(--font-ui); letter-spacing: 1px; }
 .set-kicker > span:first-child { display: inline-flex; align-items: center; gap: 8px; }
 .set-kicker > span:first-child::before { content: ''; width: 8px; height: 8px; flex-shrink: 0; background: var(--gold-300); box-shadow: 2px 2px 0 var(--gold-700); }
@@ -627,6 +696,13 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .set-card { position: relative; background: var(--sea-850); border: 2px solid var(--sea-700); border-radius: 0; padding: 0 16px; box-shadow: 4px 4px 0 var(--sea-950), inset 0 2px 0 #ffffff0a; }
 .set-line, .future-line { min-height: 62px; display: flex; gap: 16px; align-items: center; justify-content: space-between; }
 .set-line + .set-line, .future-line + .future-line { border-top: 1px solid #245561; }
+.language-row { align-items: flex-start; padding: 13px 0; }
+.language-row > div:first-child { min-width: 0; flex: 1; }
+.language-choices { align-self: center; }
+.language-choices .size-choice span { padding: 7px 10px; white-space: nowrap; }
+.set-inline-action { min-height: 58px; }
+.mixer-shortcut-btn { flex-shrink: 0; white-space: nowrap; }
+html[data-font='latin'] .set-line, html[data-font='latin'] .set-kicker { letter-spacing: .15px; }
 .set-label { display: flex; align-items: center; gap: 8px; font: 550 13px/1.5 var(--font-ui); color: var(--cream-100); letter-spacing: .3px; }
 .set-card small, .future-line small { display: block; margin-top: 4px; font: 10.5px/1.6 var(--font-ui); color: var(--mist-300); }
 
@@ -768,8 +844,21 @@ html[data-view='settings'] body { background-image: linear-gradient(90deg, #ffff
 .species-manage-row { margin: 12px 0 4px; padding: 10px 0; border-top: 1px solid #245561; display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 .species-manage-row .micro { margin: 0; flex: 1; } .species-manage-btn { flex-shrink: 0; }
 .storage-note { margin: 7px 0 0; }
-.set-footer { padding: 20px 0 24px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 2px solid var(--sea-700); margin-top: 26px; }
-.save-state { font: 10px var(--font-ui); color: var(--mist-300); }
+.set-footer { padding: 0 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 2px solid var(--sea-700); background: var(--sea-950); }
+.save-state { font: 9.5px var(--font-ui); color: var(--mist-300); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .version { font: 10px var(--font-ui); color: var(--mist-400); letter-spacing: .4px; white-space: nowrap; }
 .version b { font: 400 9px/1 var(--font-pixel); letter-spacing: 1px; color: var(--gold-300); margin-right: 5px; }
+
+@media (max-width: 680px) {
+  .set-header-note { display: none; }
+  .set-x { margin-left: auto; }
+  .set-shell { grid-template-columns: 112px minmax(0, 1fr); }
+  .set-nav { padding: 9px 6px; }
+  .set-nav-btn { padding: 7px 7px 6px; }
+  .set-nav-btn small { display: none; }
+  .set-body { padding: 14px 14px 24px; }
+  .conch-field-row { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .conch-secret-wrap, .conch-model-wrap { width: 100%; }
+  .conch-secret-wrap .conch-field { width: 100%; }
+}
 `;

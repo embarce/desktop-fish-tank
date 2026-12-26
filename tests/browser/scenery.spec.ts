@@ -90,3 +90,33 @@ test('includes the shipwreck preset as a movable large scenery object', async ({
   await page.getByRole('button', { name: '放大到 2×' }).click();
   await expect(page.getByRole('button', { name: '缩小到 1×' })).toBeVisible();
 });
+
+test('imports a DIY prop, keeps scroll position while editing and applies it freely to the tank', async ({ page, context }) => {
+  const main = page.locator('.sp-content');
+  await main.evaluate(node => { node.scrollTop = 280; });
+  const beforeScroll = await main.evaluate(node => node.scrollTop);
+  const bytes = await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 48; canvas.height = 48;
+    const ctx = canvas.getContext('2d')!; ctx.fillStyle = '#e9e2d0'; ctx.fillRect(9, 5, 30, 38);
+    ctx.fillStyle = '#3f8a93'; ctx.fillRect(16, 14, 16, 10); ctx.fillStyle = '#f07a86'; ctx.fillRect(20, 29, 8, 11);
+    return Array.from(atob(canvas.toDataURL('image/png').split(',')[1]!), char => char.charCodeAt(0));
+  });
+  await page.locator('input[type=file][accept="image/png,image/webp,image/jpeg"]').setInputFiles({ name: 'mecha.png', mimeType: 'image/png', buffer: Buffer.from(Uint8Array.from(bytes)) });
+  await expect(page.locator('.sc-asset-chip')).toContainText('mecha');
+  await expect(page.locator('.sc-prop-card')).toContainText('mecha');
+  expect(await main.evaluate(node => node.scrollTop)).toBeGreaterThanOrEqual(beforeScroll - 2);
+  await page.getByRole('spinbutton', { name: '装饰横坐标' }).fill('188'); await page.getByRole('spinbutton', { name: '装饰横坐标' }).blur();
+  await page.getByRole('spinbutton', { name: '装饰纵坐标' }).fill('132'); await page.getByRole('spinbutton', { name: '装饰纵坐标' }).blur();
+  await page.getByRole('button', { name: '放大到 2×' }).click();
+  await expect(page.getByRole('button', { name: '放大到 3×' })).toBeVisible();
+  await page.getByRole('button', { name: '保存并应用' }).click();
+  await expect(page.locator('.sp-status')).toContainText('已保存并应用到鱼缸');
+  const workspace = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-scenery-v1') ?? 'null'));
+  const design = workspace.designs.find((item: { id: string }) => item.id === 'scenery-classic');
+  expect(design.customAssets).toHaveLength(1);
+  expect(design.props.find((prop: { kind: string }) => prop.kind === 'custom')).toMatchObject({ x: 188, y: 132, scale: 2, assetId: design.customAssets[0].id });
+
+  const tank = await context.newPage(); await tank.goto('/'); await expect(tank.locator('.tide-root')).toBeVisible();
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-scenery-custom-props', '1');
+  await tank.close();
+});

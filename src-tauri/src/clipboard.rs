@@ -91,6 +91,15 @@ pub fn copy_entry(db: &Database, runtime: &Runtime, id: u64) -> Result<(), Strin
     Ok(())
 }
 
+/// Write a generated result back while marking it as our own write so the
+/// history watcher does not create a feedback loop.
+pub fn write_text(runtime: &Runtime, text: &str) -> Result<(), String> {
+    let _guard = runtime.gate();
+    platform::write_text(text)?;
+    runtime.mark_own_write();
+    Ok(())
+}
+
 pub fn delete_entry(db: &Database, id: u64) -> Result<bool, String> {
     db.with(|conn| db::clipboard_delete(conn, id))
 }
