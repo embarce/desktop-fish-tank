@@ -56,6 +56,25 @@ export const SPOT_BY_ID: Record<SpotId, SpotDef> = Object.fromEntries(
   SPOTS.map(spot => [spot.id, spot]),
 ) as Record<SpotId, SpotDef>;
 
+/**
+ * The original golden conch resting on the left foreground sand, between the
+ * blue rock foot / purple tubes and the short grass tufts. Single source of
+ * truth for painting, hit-testing and the hover label. Its generous 40×40 hit
+ * square clears the cave, kelp, coral, pillars and the bottom-left name tag.
+ */
+export const CONCH = {
+  label: '神奇海螺',
+  latin: 'TIDE SHELL',
+  tip: '神奇海螺 · 轻点问一句',
+  sprite: { x: 94, y: 204, w: 20, h: 16 },
+  hit: { x: 104, y: 212, r: 20 },
+} as const;
+
+/** True when a logical point falls inside the conch's generous hit square. */
+export function conchAt(x: number, y: number): boolean {
+  return Math.abs(x - CONCH.hit.x) <= CONCH.hit.r && Math.abs(y - CONCH.hit.y) <= CONCH.hit.r;
+}
+
 /** Ellipse of the dark arch mouth that clips a fish hiding in the cave (art.ts drawBrownRock). */
 export const CAVE_CLIP = { x: 164, y: 226, rx: 10.8, ry: 14.2 } as const;
 
@@ -101,4 +120,31 @@ export function pillarAt(x: number, y: number): PillarDef | null {
     if (Math.abs(x - pillar.x) <= pillar.halfWidth + 5 && y >= pillar.top - 2 && y <= pillar.bottom) return pillar;
   }
   return null;
+}
+
+/**
+ * The Dragon Gate (龙门): a jade paifang on a wisp of cloud at the very top of the tank, above the
+ * clock. It is not a spot (nobody lives in it): a koi that has been raised long enough leaps through
+ * its opening and becomes a dragon. It only appears while a koi is in the tank.
+ */
+export const GATE = {
+  label: '龙门', latin: 'DRAGON GATE',
+  blurb: '鱼缸顶上的一座玉门。只有养够时候的龙鲤才跃得过去；跃过去，就化作龙。',
+  /** Outer bounds of the gate sprite (logical px). */
+  x0: 136, x1: 184, y0: 2, y1: 28,
+  /** The opening the koi leaps through. */
+  opening: { x0: 145, x1: 175, y0: 10, y1: 26 },
+  /** Pointer hit box (hover label / tap). */
+  hit: { x0: 134, x1: 186, y0: 0, y1: 30 },
+  /** The leap, as an arch that passes beside the clock and through the opening. */
+  start: [104, 168] as const,
+  apex: [160, 16] as const,
+  end: [216, 168] as const,
+  path: [[104, 168], [118, 110], [130, 56], [146, 26], [160, 16], [174, 26], [190, 56], [202, 110], [216, 168]] as const,
+} as const;
+
+/** True when a logical point is on the Dragon Gate. */
+export function gateAt(x: number, y: number): boolean {
+  const h = GATE.hit;
+  return x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1;
 }

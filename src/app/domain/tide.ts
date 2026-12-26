@@ -14,8 +14,9 @@ export function tide(snapshot: Snapshot): Tide {
   const cpu = reading(snapshot, 'cpu') ?? 0;
   const memory = reading(snapshot, 'memory') ?? 0;
   const stress: Stress = cpu >= 85 || memory >= 90 ? 'surge' : cpu >= 65 || memory >= 75 ? 'busy' : 'calm';
-  const notice = stress === 'surge' ? '潮水有些急，鱼在礁石边歇一会儿。'
-    : stress === 'busy' ? '水有点暖，它们游得比平时更快。' : '潮水很轻，鱼在这儿慢慢逛。';
+  // CPU only describes flow; warmth now comes solely from real temperature or OS thermal state.
+  const notice = stress === 'surge' ? '潮水有点急，大家先靠礁石稳一稳。'
+    : stress === 'busy' ? '水流轻快，鱼也跟着忙了一圈。' : '潮水很轻，鱼在这儿慢慢逛。';
   return { stress, cpu, memory, notice };
 }
 export function fixed(size: number): string {
@@ -27,7 +28,8 @@ export function faceFor(stress: Stress): 'calm' | 'busy' | 'surge' { return stre
 export function blankSnapshot(): Snapshot {
   return { revision: 0, sampledAt: '', cpuPercent: null, gpuPercent: null,
     networkDownBps: null, networkUpBps: null, memoryPercent: null, diskFreePercent: null,
-    batteryPercent: null, charging: null, focusMinutes: 0, platform: { os: 'web', capabilities: [] }, errors: [] };
+    batteryPercent: null, charging: null, deviceTempC: null, thermalState: null, fanRpmPercent: null,
+    focusMinutes: 0, platform: { os: 'web', capabilities: [] }, errors: [] };
 }
 export function nextMode(mode: Mode): Mode { return mode === 'float' ? 'shelved' : 'float'; }
 export function shelfCapacity(rows: number): number { return Math.min(24, rows >= 5 ? 4 : 3); }

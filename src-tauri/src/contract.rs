@@ -17,10 +17,20 @@ pub struct Snapshot {
     pub disk_free_percent: Option<f32>,
     pub battery_percent: Option<f32>,
     pub charging: Option<bool>,
+    /// Highest trusted CPU/SoC package or core temperature in °C; never ambient or battery.
+    pub device_temp_c: Option<f32>,
+    /// Public OS thermal-pressure level; `None` when the platform has no public interface.
+    pub thermal_state: Option<ThermalState>,
+    /// Optional P1 fan speed relative to the device's trusted maximum.
+    pub fan_rpm_percent: Option<f32>,
     pub focus_minutes: u32,
     pub platform: Platform,
     pub errors: Vec<String>,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThermalState { Nominal, Fair, Serious, Critical }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -34,11 +44,11 @@ impl Platform {
         Self {
             os: std::env::consts::OS,
             capabilities: if cfg!(target_os = "macos") {
-                vec!["idle-sampling", "foreground-monitor", "native-perch", "tray"]
+                vec!["idle-sampling", "foreground-monitor", "native-perch", "tray", "thermal-state", "battery"]
             } else if cfg!(target_os = "windows") {
-                vec!["idle-sampling", "native-perch", "tray"]
+                vec!["idle-sampling", "native-perch", "tray", "battery"]
             } else {
-                vec!["tray"]
+                vec!["tray", "battery", "temperature"]
             },
         }
     }
@@ -168,6 +178,7 @@ pub struct MemoryRelief {
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum PurgeOutcome { Completed, PermissionDenied, Unavailable, Failed, TimedOut }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -179,9 +190,133 @@ pub struct DbStats {
     pub shelf_rows: u64,
 }
 
+/// Dragon-seed koi progress (open-tank seconds) and the guardian dragon's lock.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KoiState { pub seconds: u64, pub unlocked: bool }
+
+/// Local Tide Focus and the visual Tide Glow progression.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusState {
+    pub status: String,
+    pub duration_minutes: u32,
+    pub remaining_seconds: u64,
+    pub ends_at: Option<String>,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EchoState {
+    pub focus: FocusState,
+    pub tide_glow: u32,
+    pub gold_scale: bool,
+    pub pending_golden_feed: bool,
+    pub daily_feed_count: u32,
+    pub daily_feed_day: String,
+}
+
+impl Default for EchoState {
+    fn default() -> Self {
+        Self {
+            focus: FocusState { status: "idle".into(), duration_minutes: 25, remaining_seconds: 1500, ends_at: None, session_id: None },
+            tide_glow: 0,
+            gold_scale: false,
+            pending_golden_feed: false,
+            daily_feed_count: 0,
+            daily_feed_day: String::new(),
+        }
+    }
+}
+
+/// How long the tank has been open, and on how many days.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionState {
+    pub first_launch_at: String,
+    pub run_seconds: u64,
+    pub open_days: u32,
+    pub today_seconds: u64,
+    pub last_open_day: String,
+}
+
+/// The counters the tank writes back; the first-launch time never changes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionProgress {
+    pub run_seconds: u64,
+    pub open_days: u32,
+    pub today_seconds: u64,
+    pub last_open_day: String,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Weather { Clear, Cloudy, Rain, Fog, Snow, Wind, Storm }
+
+/// Local-only conch configuration status. Never carries a key or a key suffix.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchStatus {
+    pub configured: bool,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub max_tokens: u32,
+    pub temperature: Option<f64>,
+    /// Last actual verification result: `unconfigured` | `connected` | `needs-check`.
+    pub state: String,
+    /// Short, non-sensitive description of the last verification (no provider payload).
+    pub note: Option<String>,
+}
+
+/// One visible turn sent to the native conch module for the current in-memory session.
+/// `images` holds compressed data URLs (PNG/JPEG/WebP/GIF) for user messages only.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchMessage {
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<String>,
+}
+
+/// One conch answer: the plain text plus whether it was cut short by a length limit.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchAnswer {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// Coarse, allowlisted facts for the optional daily fish whisper model path.
+/// There is intentionally no field for user text, filenames, paths or identifiers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FishWhisperFacts {
+    pub locale: String,
+    pub open_minutes_band: String,
+    pub weather_kind: String,
+    pub hardware_band: String,
+    pub focus_band: String,
+    pub files_band: String,
+    pub koi_stage: String,
+    pub dragon_unlocked: bool,
+}
+
+/// Redacted, actionable failure. Never holds request bodies, headers, keys or provider text.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConchFailure {
+    pub code: String,
+    pub message: String,
+    pub retry_after: Option<u32>,
+}
+
+impl std::fmt::Display for ConchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.message) }
+}
+impl std::error::Error for ConchFailure {}
 
 impl ArtSlot {
     pub fn parse(manifest: serde_json::Value) -> Result<ArtManifest, String> {

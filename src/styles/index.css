@@ -23,6 +23,8 @@
   --font-ui: "Noto Serif SC Variable", "Songti SC", serif;
   --font-pixel: "Silkscreen", "Bricolage Grotesque Variable", "Noto Serif SC Variable", monospace;
 }
+html[data-font='latin'] { --font-ui: "Bricolage Grotesque Variable", "Avenir Next", sans-serif; }
+html[data-font='latin'] body { font-family: var(--font-ui); }
 * { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
 #app { width: 100%; height: 100%; }

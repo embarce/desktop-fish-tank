@@ -1,6 +1,7 @@
 //! Frameless window placement, native material clipping, and lifecycle. No transparent hit-test hack.
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
+use serde::Deserialize;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_store::StoreExt;
 
 /// Last user-chosen top-left corner in physical pixels, captured from real
@@ -9,16 +10,33 @@ use tauri_plugin_store::StoreExt;
 /// yanks a manually placed tank back to the default corner.
 static USER_POSITION: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static RECORD_MOVES: AtomicBool = AtomicBool::new(true);
-/// True while the tide-shelf drawer is open: suppresses the native instant
-/// drag monitor so clicks inside the drawer are never swallowed.
-pub static SHELF_OPEN: AtomicBool = AtomicBool::new(false);
+static DRAG_REGIONS: std::sync::Mutex<Vec<crate::drag_region::DragRect>> = std::sync::Mutex::new(Vec::new());
 /// Kept in sync by the web view as the pointer moves: true over the canvas,
-/// the toolbar's blank space, and other drag-friendly background areas.
-/// Read synchronously on the real `LeftMouseDown`, so dragging starts with
-/// zero delay and no IPC round-trip on press.
+/// the toolbar's blank space, the metrics bar and other drag-friendly areas.
+/// Read synchronously on the real `LeftMouseDown`, so dragging starts at once.
 pub static DRAG_ARMED: AtomicBool = AtomicBool::new(true);
 
-/// The drawer uses the full 640×560 layout so its text stays legible.
+/// IPC shape for the current DOM drag affordances, in logical viewport points.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragRegion { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+/// Replace the native hit-test rectangles. The monitor never guesses fixed
+/// coordinates or intercepts toolbar buttons that happen to sit nearby.
+pub fn set_drag_regions(regions: Vec<DragRegion>) {
+    let clean = crate::drag_region::normalize(regions.into_iter().map(|region| crate::drag_region::DragRect {
+        x: region.x, y: region.y, width: region.width, height: region.height,
+    }).collect());
+    *DRAG_REGIONS.lock().unwrap_or_else(|p| p.into_inner()) = clean;
+}
+
+#[cfg(target_os = "macos")]
+fn drag_region_at(x: f64, y: f64) -> bool {
+    let regions = DRAG_REGIONS.lock().unwrap_or_else(|p| p.into_inner());
+    crate::drag_region::hit(&regions, x, y)
+}
+
+/// The compact tray uses the 320×280 desktop-pet footprint, never enlarging it.
 pub const SHELF_SCALE: f64 = MAX_TANK_SCALE;
 
 /// The aquarium keeps its 640×560 logical layout (a 2× backing for the
@@ -50,13 +68,11 @@ pub fn clamp_scale(scale: f64) -> f64 {
 
 #[cfg(target_os = "macos")]
 mod native_tank {
+    use std::sync::atomic::Ordering;
     use objc2::msg_send;
-    use objc2_app_kit::{NSColor, NSEvent, NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowLevel, NSStatusWindowLevel};
+    use objc2_app_kit::{NSColor, NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowLevel, NSStatusWindowLevel};
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
     pub const TANK_LEVEL: NSWindowLevel = NSStatusWindowLevel + 1;
-    /// Guards against re-entering AppKit's drag loop from the local monitor.
-    static DRAGGING: AtomicBool = AtomicBool::new(false);
 
     pub fn set_shelf_level(ptr: *mut c_void) {
         let window = unsafe { &*ptr.cast::<NSWindow>() };
@@ -82,18 +98,14 @@ mod native_tank {
         window.orderFrontRegardless();
         install_drag_monitor(window);
     }
-
-    /// Start AppKit's native window drag immediately on `LeftMouseDown`, inside
-    /// the live macOS event stream, whenever the pointer is over a drag-friendly
-    /// area. Same pattern as tao's `sendEvent:` for movable window backgrounds:
-    /// `performWindowDragWithEvent:` runs a nested loop until mouse-up, and the
-    /// monitor returns the event untouched so clicks and hover keep working.
-    /// No hold timer, no retained event, no IPC round-trip on press.
+    /// Intercept mouseDown on the grab handle / brand badge before the webview
+    /// sees it, handing AppKit the real NSEvent so the Window Server starts a
+    /// genuine drag. Async IPC with a synthesized event produced
+    /// "Window move completed without beginning" and an inconsistent feel.
     unsafe fn install_drag_monitor(window: &NSWindow) {
-        use crate::window::{DRAG_ARMED, SHELF_OPEN};
         use block2::RcBlock;
         use objc2::rc::Retained;
-        use objc2_app_kit::{NSEventMask, NSEventType};
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
         use std::ptr::NonNull;
 
         let target_number = window.windowNumber();
@@ -104,27 +116,51 @@ mod native_tank {
             let win: Option<Retained<NSWindow>> = msg_send![&*event, window];
             let Some(win) = win else { return ptr; };
             if win.windowNumber() != target_number { return ptr; }
-            if DRAG_ARMED.load(Ordering::SeqCst)
-                && !SHELF_OPEN.load(Ordering::SeqCst)
-                && !DRAGGING.swap(true, Ordering::SeqCst)
-            {
-                eprintln!("[tank-drag] immediate native window drag");
-                win.performWindowDragWithEvent(&*event);
-                DRAGGING.store(false, Ordering::SeqCst);
+            let loc = event.locationInWindow();
+            let frame = win.frame();
+            // AppKit's locationInWindow has a bottom-left origin; DOM rects use top-left.
+            let x = loc.x;
+            let y = frame.size.height - loc.y;
+            if super::DRAG_ARMED.load(Ordering::SeqCst) || super::drag_region_at(x, y) {
+                win.performWindowDragWithEvent(event);
+                return std::ptr::null_mut();
             }
             ptr
         });
         let mask = NSEventMask::from_bits_retain(1 << NSEventType::LeftMouseDown.0);
         let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block);
+        // Lives for the desktop pet's lifetime; leaking the handle avoids a
+        // window <-> block retain cycle and Send/Sync wrappers on AppKit objects.
         std::mem::forget(monitor);
     }
+    /// Fallback for IPC calls that arrive while the real mouseDown is still
+    /// current. Never synthesize a press: a synthetic event with no active drag
+    /// session makes AppKit log "Window move completed without beginning".
+    pub unsafe fn begin_drag(ptr: *mut c_void) {
+        use objc2::rc::Retained;
+        use objc2_app_kit::{NSApplication, NSWindow as AppKitWindow, NSEventType};
 
+        let window = &*ptr.cast::<NSWindow>();
+        let app: Retained<NSApplication> = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let Some(event) = app.currentEvent() else { return; };
+        if event.r#type() != NSEventType::LeftMouseDown { return; }
+        let event_window: Option<Retained<AppKitWindow>> = msg_send![&*event, window];
+        let Some(event_window) = event_window else { return; };
+        if event_window.windowNumber() != window.windowNumber() { return; }
+        let loc = event.locationInWindow();
+        let y = window.frame().size.height - loc.y;
+        if !super::DRAG_ARMED.load(Ordering::SeqCst) && !super::drag_region_at(loc.x, y) { return; }
+        window.performWindowDragWithEvent(&event);
+    }
 }
 
 #[cfg(target_os = "macos")]
 pub fn native_is_above_dock(ptr: *mut std::ffi::c_void) -> bool { native_tank::is_above_dock(ptr) }
 #[cfg(target_os = "macos")]
 pub unsafe fn native_surface_front(ptr: *mut std::ffi::c_void) { native_tank::raise_above_dock(ptr); }
+#[cfg(target_os = "macos")]
+pub unsafe fn native_begin_drag(ptr: *mut std::ffi::c_void) { native_tank::begin_drag(ptr); }
+
 /// Size the window to a scale of its full 640×560 layout, respecting the user's position.
 pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<(), Box<dyn std::error::Error>> {
     let Some(monitor) = tank.primary_monitor()? else { return Ok(()); };
@@ -162,14 +198,13 @@ pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<()
     result
 }
 
-/// Switch between the readable drawer and saved aquarium size without changing the
-/// saved setting. Lower the drawer's window level while it is open so unrelated
+/// Switch between the compact tray and saved aquarium size without changing the
+/// saved setting. Lower the tray's window level while it is open so unrelated
 /// dialogs aren't hidden; pane showing/dismissing restores the layer.
 pub fn present_shelf(tank: &WebviewWindow, open: bool) -> Result<(), Box<dyn std::error::Error>> {
-    SHELF_OPEN.store(open, Ordering::SeqCst);
     if !open {
         // Do not reposition the aquarium when restoring from the tray. The saved
-        // preset is the user's size, not the drawer's temporary full size.
+        // preset is the user's size, not the tray's temporary compact size.
         let (width, height) = window_size(stored_scale(&tank.app_handle()));
         tank.set_size(tauri::LogicalSize::new(width, height))?;
         return Ok(());
@@ -200,6 +235,63 @@ pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+const CONCH_WIDTH: f64 = 380.0;
+const CONCH_HEIGHT: f64 = 500.0;
+
+/// First-open placement: default to the centre of the work area (same feel as the
+/// settings window) so the tank never covers it; fall back to positions beside the
+/// tank only when the centre would overlap it, and clamp inside the work area.
+pub fn place_conch(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let conch = app.get_webview_window("conch").ok_or("缺少海螺窗口")?;
+    let tank = app.get_webview_window("tank").ok_or("缺少鱼缸窗口")?;
+    let monitor = conch.primary_monitor()?.or_else(|| tank.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return Ok(()); };
+    let factor = monitor.scale_factor();
+    let work = monitor.work_area();
+    let wx = work.position.x as f64 / factor;
+    let wy = work.position.y as f64 / factor;
+    let ww = work.size.width as f64 / factor;
+    let wh = work.size.height as f64 / factor;
+    let tank_pos = tank.outer_position()?;
+    let tank_size = tank.outer_size()?;
+    let tx = tank_pos.x as f64 / factor;
+    let ty = tank_pos.y as f64 / factor;
+    let tw = tank_size.width as f64 / factor;
+    let th = tank_size.height as f64 / factor;
+    let gap = 12.0;
+    let fits = |x: f64, y: f64| x >= wx && y >= wy && x + CONCH_WIDTH <= wx + ww && y + CONCH_HEIGHT <= wy + wh;
+    let overlaps_tank = |x: f64, y: f64| x < tx + tw && x + CONCH_WIDTH > tx && y < ty + th && y + CONCH_HEIGHT > ty;
+    let centre = (wx + (ww - CONCH_WIDTH) / 2.0, wy + (wh - CONCH_HEIGHT) / 2.0);
+    let candidates = [
+        centre,
+        (tx + (tw - CONCH_WIDTH) / 2.0, ty - CONCH_HEIGHT - gap),
+        (tx - CONCH_WIDTH - gap, ty + (th - CONCH_HEIGHT) / 2.0),
+        (tx + tw + gap, ty + (th - CONCH_HEIGHT) / 2.0),
+        (tx + (tw - CONCH_WIDTH) / 2.0, ty + th + gap),
+    ];
+    let (mut x, mut y) = candidates[0];
+    for (cx, cy) in candidates {
+        if fits(cx, cy) && !overlaps_tank(cx, cy) { x = cx; y = cy; break; }
+    }
+    let clamp = |value: f64, min: f64, max: f64| value.clamp(min, (max - min).max(0.0) + min);
+    x = clamp(x, wx, wx + ww - CONCH_WIDTH);
+    y = clamp(y, wy, wy + wh - CONCH_HEIGHT);
+    let _ = conch.set_size(tauri::LogicalSize::new(CONCH_WIDTH, CONCH_HEIGHT));
+    conch.set_position(tauri::LogicalPosition::new(x, y))?;
+    Ok(())
+}
+
+/// Mirror the tank's always-on-top state onto the conch window. Deliberately
+/// keeps Tauri's floating level instead of the tank's dock-level: at
+/// NSStatusWindowLevel the conch window covered the macOS pinyin candidate
+/// window, blocking IME input.
+pub fn sync_conch_layer(app: &AppHandle, always_on_top: bool, above_dock: bool) {
+    let _ = above_dock;
+    if let Some(conch) = app.get_webview_window("conch") {
+        let _ = conch.set_always_on_top(always_on_top);
+    }
+}
+
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     match (window.label(), event) {
         ("tank", WindowEvent::CloseRequested { .. }) => { let _ = window.app_handle().exit(0); }
@@ -211,6 +303,21 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         ("settings", WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             let _ = window.hide();
+        }
+        // The species window is kept alive so reopening is instant and never loses a draft.
+        ("species", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        // Closing the conch ends this conversation: release the in-flight request,
+        // clear the session token and hide the same webview for the next click.
+        ("conch", WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            crate::conch::cancel_inflight();
+            crate::conch::next_generation();
+            let app = window.app_handle();
+            let _ = window.hide();
+            let _ = app.emit("conch-closed", ());
         }
         _ => {}
     }

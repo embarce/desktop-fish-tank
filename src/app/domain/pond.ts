@@ -1,6 +1,8 @@
-import { drawBubble, drawFish, drawPellet, drawRipple, creatureDesign, paintDragon, DRAGON_BODY_RADIUS, type CreatureKind, type DragonNode, type DragonPose, type Stage, LOGICAL_W, LOGICAL_H } from '../theme/art';
+import { drawBubble, drawFish, drawPellet, drawRipple, creatureDesign, fireworkColor, paintDragon, DRAGON_BODY_RADIUS, type CreatureKind, type DragonNode, type DragonPose, type Stage, type SurfacePop, LOGICAL_W, LOGICAL_H } from '../theme/art';
 import { clampResidentSelection, DEFAULT_FISH_ROSTER, residentRoster, residentSelectionKey, type ResidentSelection, type ResidentSpecies } from './model';
-import { CAVE_CLIP, PILLARS, pillarAt, SPOT_BY_ID, SPOTS, spotAt, type PillarDef, type SpotDef, type SpotId } from './scenery';
+import { CAVE_CLIP, GATE, gateAt, PILLARS, SPOT_BY_ID, SPOTS, spotAt, type PillarDef, type SpotDef, type SpotId } from './scenery';
+import { koiQualified, koiStage, type KoiStage } from './ascension';
+import { creatureClimate, HEAT_VENTS, HEAT_VENT_INDEXES, WATER_SURFACE_Y, type HabitatState } from './habitat';
 
 /** All positions are logical pixels on the 320×280 pixel grid. */
 export const SWIM = { xMin: 14, xMax: 306, yMin: 61, yMax: 231 } as const;
@@ -27,6 +29,11 @@ const VISIT_TIME_MIN = 4.2;       // seconds spent resting on an invited visit
 const SPOT_REACH = 4.5;           // doorway arrival radius
 const ANCHOR_REACH = 3.2;         // resting anchor arrival radius
 
+/** Slow, larger pressure bubbles emerge from cave flanks and reef seams. */
+const PRESSURE_SEAMS: readonly (readonly [number, number])[] = [
+  [150, 234], [178, 234], [126, 238], [202, 236], [104, 240], [228, 232],
+];
+
 const HOMES: readonly (readonly [number, number])[] = [
   [104, 132], [138, 108], [116, 166],
   [178, 112], [210, 146],
@@ -50,7 +57,7 @@ const SLEEP_SPOTS: readonly (readonly [number, number])[] = [
   [214, 204],
   [166, 190],
 ];
-/** The guardian dragon roams the whole tank in long lazy runs and sleeps above the reef arch. */
+/** The guardian dragon roams the whole tank in long lazy runs; at night it roosts coiled around a pillar. */
 const DRAGON_HOME: readonly [number, number] = [156, 126];
 const DRAGON_ORBIT: readonly [number, number] = [126, 65];
 const DRAGON_SLEEP: readonly [number, number] = [132, 190];
@@ -62,6 +69,9 @@ const DRAGON_TRAIL_MAX = DRAGON_SEGMENTS * DRAGON_SPACING + 48;
 /** Wrapping a pillar: climb per radian of wrap (~19px a turn), how fast the head may turn
  *  while it rounds the column, and when the dragon goes looking for a pillar on its own. */
 const COIL_PITCH = 4.2;
+/** A night roost climbs more steeply than a daytime wrap: it starts at the foot of the column
+ *  and winds up, so the dragon sleeps with its head near the top and its tail hanging below. */
+const SLEEP_PITCH = 8;
 const COIL_TURN_RATE = 6.2;
 const COIL_FIRST = 22;
 const COIL_GAP_MIN = 68;
@@ -81,8 +91,40 @@ const DRAGON_TURN_RADIUS = 8;
 const DRAGON_WAVE_MIN = 1.5;
 const DRAGON_WAVE_MAX = 6.2;
 
+/** The leap through the Dragon Gate: approach, wind-up, the leap itself, and the dragon's dive back in. */
+const LEAP_APPROACH_SPEED = 78, LEAP_APPROACH_MAX = 5, LEAP_RUNUP = .6, LEAP_TIME = 1.4, LAND_TIME = 2;
+/** The arch of the leap, sampled once at about one-pixel steps: `at(s)` gives a point and heading `s` px along it. */
+const LEAP = (() => {
+  const pts = GATE.path; const out: { x: number; y: number }[] = [];
+  const P = (i: number): readonly [number, number] => pts[Math.max(0, Math.min(pts.length - 1, i))]!;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+    for (let k = 0; k < 24; k++) {
+      const t = k / 24, t2 = t * t, t3 = t2 * t;
+      const f = (a: number, b: number, c: number, d: number): number => .5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      out.push({ x: f(p0[0], p1[0], p2[0], p3[0]), y: f(p0[1], p1[1], p2[1], p3[1]) });
+    }
+  }
+  out.push({ x: pts[pts.length - 1]![0], y: pts[pts.length - 1]![1] });
+  const cum = [0];
+  for (let i = 1; i < out.length; i++) cum.push(cum[i - 1]! + Math.hypot(out[i]!.x - out[i - 1]!.x, out[i]!.y - out[i - 1]!.y));
+  const length = cum[cum.length - 1]!;
+  let apexS = 0, best = Infinity;
+  for (let i = 0; i < out.length; i++) { const d = Math.hypot(out[i]!.x - GATE.apex[0], out[i]!.y - GATE.apex[1]); if (d < best) { best = d; apexS = cum[i]!; } }
+  const at = (s: number): { x: number; y: number; angle: number } => {
+    const target = clamp(s, 0, length);
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (cum[mid]! <= target) lo = mid; else hi = mid; }
+    const a = out[lo]!, b = out[hi]!; const span = cum[hi]! - cum[lo]!; const f = span > 1e-6 ? (target - cum[lo]!) / span : 0;
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, angle: Math.atan2(b.y - a.y, b.x - a.x) };
+  };
+  return { at, length, apexS };
+})();
+
 export interface Fish {
   id: number; kind: CreatureKind; x: number; y: number;
+  /** Runtime sprite and labels supplied by the species layer; absent for legacy residents. */
+  spriteId?: string | null; displayName?: string; displayLatin?: string; displayBlurb?: string;
   /** Heading in radians; +x is right, +y is down. */
   angle: number; speed: number; size: number;
   /** Tail beat phase (cycles) and how strongly the tail is beating right now. */
@@ -102,7 +144,27 @@ export interface Fish {
   hide: HideState | null;
   /** Only the guardian dragon carries a body: its spine, wrap state and cached pose. */
   dragon?: DragonBody;
+  /** Only the dragon-seed koi carries growth progress. */
+  koi?: KoiBody;
+  /** Set while the koi is leaping the gate, and while the new dragon dives back in along the same arch. */
+  leap?: LeapState | null;
 }
+
+/** The koi's own progress: seconds of open-tank time, and the growth stage they add up to. */
+export interface KoiBody { seconds: number; stage: KoiStage; }
+export type LeapPhase = 'approach' | 'runup' | 'leap' | 'land';
+export interface LeapState { phase: LeapPhase; t: number; }
+/** One pixel of a firework burst. */
+export interface Firework { x: number; y: number; vx: number; vy: number; age: number; life: number; color: number; }
+/** Things that happened while the pond was stepping (the tank turns them into notices, sound and settings). */
+export type PondEvent =
+  | { kind: 'koi-stage'; stage: KoiStage }
+  | { kind: 'koi-ready' }
+  | { kind: 'leap-cancelled' }
+  | { kind: 'ascended' }
+  | { kind: 'golden-eaten' }
+  | { kind: 'golden-expired' }
+  | { kind: 'plankton-eaten' };
 
 /** A wrap in progress: the dragon's head rides a helix around one pillar's axis. */
 export interface DragonCoil {
@@ -113,6 +175,10 @@ export interface DragonCoil {
   y: number;
   /** +1 climbing, -1 descending. */
   dir: 1 | -1;
+  /** Height gained per radian of wrap: the tight daytime helix or the steeper night roost. */
+  pitch: number;
+  /** True while this coil is the night roost: starts at the pillar's foot and winds up. */
+  roost: boolean;
   time: number;
   duration: number;
   /** 'wrap' = still winding itself up the column, 'rest' = coiled around it, watching the water. */
@@ -140,6 +206,20 @@ export interface DragonBody {
   pose: DragonPose | null; poseFrame: number;
 }
 
+export interface ResidentAppearance {
+  spriteId: string;
+  name: string;
+  latin?: string;
+  blurb?: string;
+  scale?: number;
+}
+
+export interface ExtraResident extends ResidentAppearance {
+  id: string;
+  kind: CreatureKind;
+  size: number;
+}
+
 /** Why a resident occupies a scenery spot. */
 export type HideMode = 'hide' | 'visit' | 'sleep';
 /** 'to' = swimming to the doorway/anchor, 'inside' = resting at the anchor, 'out' = swimming back to the doorway. */
@@ -156,23 +236,38 @@ export interface HideState {
   throughEntry: boolean;
 }
 
-/** What a tap on the water or a scenery spot did — the tank turns this into a short notice. */
+/** Why a tap on the Dragon Gate did or did not start the leap. */
+export type GateTapAction = 'none' | 'young' | 'hiding' | 'dragon' | 'leaping' | 'leap';
+/** What a tap on the water, a scenery spot, a pillar or the gate did — the tank turns this into a short notice. */
 export type TapOutcome =
   | { kind: 'water'; hid?: { name: string; spot: SpotId } }
   | {
       kind: 'spot'; spot: SpotId; action: 'called' | 'poke' | 'leaving' | 'wait' | 'sleeping' | 'none';
       occupant?: string; blocked?: string;
     }
-  | { kind: 'pillar'; pillar: string; action: 'summoned' | 'sleeping' | 'none' };
+  | { kind: 'pillar'; pillar: string; action: 'summoned' | 'sleeping' | 'none' }
+  | { kind: 'gate'; action: GateTapAction; seconds?: number };
 export interface Pellet {
   id: number; x: number; y: number; rest: boolean;
+  kind: 'normal' | 'golden' | 'plankton';
   /** Seconds since spawning and since landing on the reef. */
   age: number; restAge: number;
   /** Sink speed and drift phase for the lazy sway while falling. */
   vy: number; phase: number; drift: number;
 }
 export interface Ripple { x: number; y: number; age: number; size: number; }
-export interface Bubble { x: number; y: number; vy: number; wobble: number; size: number; age: number; life: number; }
+export type BubbleSource = 'breath' | 'current' | 'pressure' | 'heat' | 'user';
+export interface Bubble {
+  x: number; y: number; vx: number; vy: number;
+  wobble: number; size: 1 | 2 | 3; age: number; life: number;
+  source: BubbleSource;
+  emitterId?: string;
+  /** Burst line: 30 for ordinary bubbles, WATER_SURFACE_Y for heat bubbles. */
+  popY?: number;
+  /** Upward acceleration for boiling bubbles (0 for everything else). */
+  acceleration?: number;
+  tint?: 'pale' | 'gold' | 'coral' | 'mint';
+}
 /** Golden aura flecks trailing behind the guardian dragon. */
 export interface Spark { x: number; y: number; age: number; life: number; drift: number; }
 
@@ -181,25 +276,38 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 
 interface Slot { home: readonly [number, number]; orbit: readonly [number, number]; sleep: readonly [number, number]; }
 
+/** A lone resident's wide central territory, so a single-fish tank still feels alive. */
+const LONE_SLOT: Slot = { home: [184, 166], orbit: [84, 42], sleep: [170, 196] };
+/** The koi's lane in a shared tank: centre water, clear of the reef lanes the default school uses. */
+const KOI_SLOT: Slot = { home: [150, 138], orbit: [60, 40], sleep: [150, 196] };
+
 /** Home, roaming territory and bedtime spot for each non-dragon resident of the current roster. */
 function rosterSlots(roster: readonly ResidentSpecies[]): Slot[] {
-  const kinds = roster.filter(kind => kind !== 'dragon');
+  const kinds = roster.filter(kind => kind !== 'dragon' && kind !== 'koi');
+  const hasKoi = roster.includes('koi');
+  let slots: Slot[];
   // The default nine-fish school keeps its hand-tuned reef lanes.
   if (kinds.length === DEFAULT_FISH_ROSTER.length && kinds.every((kind, i) => kind === DEFAULT_FISH_ROSTER[i])) {
-    return HOMES.map((home, i) => ({ home, orbit: ORBITS[i]!, sleep: SLEEP_SPOTS[i]! }));
+    slots = HOMES.map((home, i) => ({ home, orbit: ORBITS[i]!, sleep: SLEEP_SPOTS[i]! }));
+  } else if (kinds.length === 0) {
+    slots = [];
+  } else if (kinds.length === 1 && !hasKoi) {
+    slots = [LONE_SLOT];
+  } else {
+    const count = kinds.length;
+    const lanes = Math.max(1, Math.ceil(count / 2));
+    slots = Array.from({ length: count }, (_, i) => {
+      const lane = i % lanes, row = Math.floor(i / lanes);
+      const hx = clamp(86 + (lane / Math.max(1, lanes - 1)) * 148 + (row ? 12 : -10) + Math.sin(i * 1.7) * 6, 72, 248);
+      const hy = clamp(112 + row * 34 + ((i * 7) % 3) * 8 + Math.sin(i * 2.3) * 8, 96, 176);
+      const sx = clamp(76 + ((i * 53 + 17) % 164), 72, 246);
+      const sy = 186 + ((i * 29) % 14);
+      return { home: [Math.round(hx), Math.round(hy)] as const, orbit: [50, 34] as const, sleep: [Math.round(sx), Math.round(sy)] as const };
+    });
   }
-  // A lone resident gets a wide central territory so the single-fish tank still feels alive.
-  if (kinds.length === 1) return [{ home: [184, 166], orbit: [84, 42], sleep: [170, 196] }];
-  const count = kinds.length;
-  const lanes = Math.max(1, Math.ceil(count / 2));
-  return Array.from({ length: count }, (_, i) => {
-    const lane = i % lanes, row = Math.floor(i / lanes);
-    const hx = clamp(86 + (lane / Math.max(1, lanes - 1)) * 148 + (row ? 12 : -10) + Math.sin(i * 1.7) * 6, 72, 248);
-    const hy = clamp(112 + row * 34 + ((i * 7) % 3) * 8 + Math.sin(i * 2.3) * 8, 96, 176);
-    const sx = clamp(76 + ((i * 53 + 17) % 164), 72, 246);
-    const sy = 186 + ((i * 29) % 14);
-    return { home: [Math.round(hx), Math.round(hy)] as const, orbit: [50, 34] as const, sleep: [Math.round(sx), Math.round(sy)] as const };
-  });
+  // The koi is appended after the school: on its own it gets the wide territory, otherwise its own lane.
+  if (hasKoi) slots.push(kinds.length ? KOI_SLOT : LONE_SLOT);
+  return slots;
 }
 const DRAGON_SLOT: Slot = { home: DRAGON_HOME, orbit: DRAGON_ORBIT, sleep: DRAGON_SLEEP };
 
@@ -219,12 +327,27 @@ export function creatureFrame(kind: CreatureKind, beat: number, intensity: numbe
 
 export class Pond {
   fish: Fish[] = []; pellets: Pellet[] = []; ripples: Ripple[] = []; bubbles: Bubble[] = []; sparks: Spark[] = [];
+  /** Short-lived surface rings/droplets where heat bubbles reach the water line. */
+  pops: SurfacePop[] = [];
+  /** Pixel firework particles from an ascension. */
+  fireworks: Firework[] = [];
   sway = 0; next = 1; taps = 0;
   /** Decaying 0..1 plant disturbance: a tap or a resident slipping into the kelp makes the blades rustle. */
   rustle = 0;
   private bubbleClock = 0;
   private sparkClock = 0;
   private spotBubbleClock = 0;
+  private currentBubbleClock = 0;
+  private pressureBubbleClock = 0;
+  private clamBubbleClock = 0;
+  private readonly heatVentClock = HEAT_VENTS.map(() => 0);
+  private heatVentNext = HEAT_VENTS.map(() => .4);
+  private lastHeatStage: string = 'normal';
+  /** Environment bubbles allowed this frame (global pool). */
+  private stepSpawned = 0;
+  private lastReduced = false;
+  private habitat: HabitatState | null = null;
+  private shelterWeight = 1;
   /** Steps simulated so far: dragon poses are cached per frame and shared by both paint passes. */
   private frame = 0;
   /** Seconds of simulated pond life; gates the first unprompted scenery visit. */
@@ -232,44 +355,170 @@ export class Pond {
   private nextVisitAt = AMBIENT_FIRST_VISIT;
   /** True while residents are actually settled for the night (asleep and motion is allowed). */
   private resting = false;
+  private events: PondEvent[] = [];
+  private bursts: { delay: number; x: number; y: number; color: number }[] = [];
+  /** Open-tank seconds the koi has been raised for, and whether a koi has ever ascended. */
+  private koiSeconds = 0;
+  private unlocked = false;
+  /** Once unlocked, a settings action may arm one replay without waiting for the hour again. */
+  private replayReady = false;
   private selection: ResidentSelection = clampResidentSelection(undefined);
+  private appearances: Record<string, ResidentAppearance> = {};
+  private extras: ExtraResident[] = [];
+  private pillars: readonly PillarDef[] = PILLARS;
 
-  constructor(selection: ResidentSelection = clampResidentSelection(undefined)) {
+  constructor(selection: ResidentSelection = clampResidentSelection(undefined), unlocked = false) {
     this.selection = clampResidentSelection(selection);
+    this.unlocked = unlocked;
     this.reset();
   }
 
   /** Current selection and the concrete resident roster (the guardian dragon appears only when selected). */
   residents(): { selection: ResidentSelection; roster: readonly ResidentSpecies[] } {
     const selection = clampResidentSelection(this.selection);
-    return { selection, roster: residentRoster(selection) };
+    return { selection, roster: residentRoster(selection, this.unlocked) };
   }
 
   /** Swap the school when the user changes the fish selection without draining the water. */
   setResidents(selection: ResidentSelection): void {
     const next = clampResidentSelection(selection);
     if (residentSelectionKey(next) === residentSelectionKey(this.selection)) return;
+    this.cancelLeap();
     this.selection = next;
     this.fish = this.buildSchool();
+    if (!this.fish.some(fish => fish.koi)) this.replayReady = false;
     this.sparks = []; this.sparkClock = 0;
+    this.fireworks = []; this.bursts = [];
     this.nextVisitAt = Math.max(this.nextVisitAt, this.lifeTime + 25);
+  }
+
+  /** Update the visual form of built-in species without changing the roster or its rules. */
+  setAppearances(next: Record<string, ResidentAppearance>): void {
+    const before = JSON.stringify(this.appearances), after = JSON.stringify(next);
+    this.appearances = JSON.parse(after) as Record<string, ResidentAppearance>;
+    if (before !== after) { this.cancelLeap(); this.fish = this.buildSchool(); }
+  }
+
+  /** Add custom species to the scene as residents alongside the legacy selection. */
+  setExtraResidents(next: ExtraResident[]): void {
+    const before = JSON.stringify(this.extras), after = JSON.stringify(next);
+    this.extras = JSON.parse(after) as ExtraResident[];
+    if (before !== after) { this.cancelLeap(); this.fish = this.buildSchool(); }
+  }
+
+  /** Apply pillar positions and enabled state from the active scenery scheme. */
+  setPillars(next: readonly PillarDef[]): void {
+    const before = JSON.stringify(this.pillars);
+    this.pillars = next.map(item => ({ ...item }));
+    if (before === JSON.stringify(this.pillars)) return;
+    for (const fish of this.fish) if (fish.dragon) { fish.dragon.coil = null; fish.dragon.pose = null; fish.dragon.coilIn = Math.max(4, fish.dragon.coilIn); }
+  }
+
+  /** The koi's progress and the guardian dragon's lock, as last told to the pond. */
+  setKoiState(seconds: number, unlocked: boolean): void {
+    const before = koiStage(this.koiSeconds), was = koiQualified(this.koiSeconds);
+    const lockChanged = unlocked !== this.unlocked;
+    this.koiSeconds = Math.max(0, seconds); this.unlocked = unlocked;
+    if (!this.unlocked) this.replayReady = false;
+    // Unlocking lets a selected guardian dragon into the tank.
+    if (lockChanged && this.selection.species.includes('dragon')) { this.cancelLeap(); this.fish = this.buildSchool(); return; }
+    const koi = this.fish.find(fish => fish.koi);
+    if (!koi) return;
+    const stage = koiStage(this.koiSeconds);
+    koi.koi = { seconds: this.koiSeconds, stage };
+    koi.size = creatureDesign('koi', stage).size;
+    if (stage !== before) this.events.push({ kind: 'koi-stage', stage });
+    if (!was && koiQualified(this.koiSeconds)) this.events.push({ kind: 'koi-ready' });
+  }
+  /** The koi in the tank, if any. */
+  koiInfo(): KoiBody | null { return this.fish.find(fish => fish.koi)?.koi ?? null; }
+  /** The gate waits for a qualified koi only when the single dragon slot is still free. */
+  gateReady(): boolean {
+    const koi = this.koiInfo();
+    return !!koi && (koiQualified(koi.seconds) || (this.replayReady && this.unlocked)) && !this.fish.some(fish => fish.dragon);
+  }
+  /** Permanently unlocked koi may be armed for a replay without resetting their normal growth progress. */
+  setReplayReady(ready: boolean): void { this.replayReady = ready && this.unlocked; }
+  /** True while a koi is leaping or the new dragon is still diving back in (the gate stays up for the whole ceremony). */
+  ceremony(): boolean { return this.fish.some(fish => fish.leap); }
+  /** The gate itself only appears for the leap/landing ceremony; readiness uses a compact prompt instead. */
+  gateVisible(): boolean { return this.ceremony(); }
+  /** Whether a koi has ever ascended (the guardian dragon is selectable). */
+  isUnlocked(): boolean { return this.unlocked; }
+  /** Events since the last call: stage-ups, the koi becoming ready, a cancelled leap, an ascension. */
+  drainEvents(): PondEvent[] { const out = this.events; this.events = []; return out; }
+  /** Summon the gate and begin the one-click leap sequence for a ready koi. */
+  beginGateLeap(): TapOutcome {
+    if (!this.gateReady()) return { kind: 'gate', action: 'none' };
+    return this.tapGate();
+  }
+  /** Call a leaping koi back before it reaches the gate (the window was hidden, the shelf opened, …). */
+  cancelLeap(): boolean {
+    const koi = this.fish.find(fish => fish.koi && fish.leap);
+    if (!koi) return false;
+    koi.leap = null; koi.startle = 0;
+    this.events.push({ kind: 'leap-cancelled' });
+    return true;
+  }
+  /** Reduced motion: the pond does not step, so a started leap is settled at once (no arc, no fireworks). */
+  finishLeapNow(): void {
+    const koi = this.fish.find(fish => fish.koi && fish.leap);
+    if (koi) this.evolve(koi);
+    const dragon = this.fish.find(fish => fish.dragon && fish.leap);
+    if (!dragon) return;
+    const end = LEAP.at(LEAP.length);
+    dragon.x = end.x; dragon.y = end.y; dragon.angle = end.angle;
+    dragon.leap = null; dragon.speed = 30;
+    if (dragon.dragon) dragon.dragon.coilIn = 12;
+    this.pickGoal(dragon);
   }
 
   reset(): void {
     this.fish = this.buildSchool();
-    this.pellets = []; this.ripples = []; this.bubbles = []; this.sparks = []; this.taps = 0; this.bubbleClock = 0; this.sparkClock = 0;
+    this.pellets = []; this.ripples = []; this.bubbles = []; this.sparks = []; this.pops = []; this.taps = 0; this.bubbleClock = 0; this.sparkClock = 0;
+    this.currentBubbleClock = 0; this.pressureBubbleClock = 0; this.clamBubbleClock = 0; this.heatVentClock.fill(0); this.heatVentNext = HEAT_VENTS.map(() => .4); this.lastHeatStage = 'normal'; this.stepSpawned = 0; this.lastReduced = false;
+    this.habitat = null; this.shelterWeight = 1;
     this.spotBubbleClock = 0; this.lifeTime = 0; this.nextVisitAt = AMBIENT_FIRST_VISIT;
     this.rustle = 0; this.resting = false;
+    this.fireworks = []; this.bursts = []; this.events = [];
+    this.replayReady = false;
   }
 
   private buildSchool(): Fish[] {
-    const roster = residentRoster(this.selection);
+    const roster = residentRoster(this.selection, this.unlocked);
     const slots = rosterSlots(roster);
     let slot = 0;
     // The guardian dragon 阿曜 gets its wide central territory whenever the selection includes it.
-    return roster.map((kind, index) => kind === 'dragon'
-      ? this.makeCreature('dragon', index, DRAGON_SLOT)
-      : this.makeCreature(kind, index, slots[slot++]!));
+    const residents = roster.map((kind, index) => {
+      if (kind === 'dragon') return this.makeCreature('dragon', index, DRAGON_SLOT);
+      const fish = this.makeCreature(kind, index, slots[slot++]!);
+      if (kind === 'koi') { const stage = koiStage(this.koiSeconds); fish.koi = { seconds: this.koiSeconds, stage }; fish.size = creatureDesign('koi', stage).size; }
+      return fish;
+    });
+    for (const fish of residents) this.applyAppearance(fish, this.appearances[fish.kind]);
+    this.extras.forEach((extra, index) => {
+      const lane: Slot = { home: [76 + (index * 74) % 174, 145 + (index % 2) * 34], orbit: [52, 34], sleep: [86 + index * 48, 198] };
+      const fish = this.makeCreature(extra.kind, residents.length + index, lane);
+      fish.size = Math.max(.45, Math.min(2.2, extra.size));
+      fish.spriteId = extra.spriteId; fish.displayName = extra.name; fish.displayLatin = extra.latin ?? 'Species propria'; fish.displayBlurb = extra.blurb ?? '由你在这片水域里创造的居民。';
+      residents.push(fish);
+    });
+    return residents;
+  }
+
+  private applyAppearance(fish: Fish, appearance?: ResidentAppearance): void {
+    if (!appearance) return;
+    fish.spriteId = appearance.spriteId;
+    fish.displayName = appearance.name;
+    if (appearance.latin) fish.displayLatin = appearance.latin;
+    if (appearance.blurb) fish.displayBlurb = appearance.blurb;
+    if (appearance.scale) {
+      fish.size = Math.max(.45, Math.min(2.2, creatureDesign(fish.kind, fish.koi?.stage).size * appearance.scale));
+      // Smaller residents turn and cruise a little faster; larger residents trade pace and
+      // shelter access for presence. Default legacy residents have no appearance scale and
+      // therefore keep their tuned movement exactly.
+      fish.speed *= Math.max(.9, Math.min(1.06, 1.24 - appearance.scale * .24));
+    }
   }
 
   private makeCreature(kind: CreatureKind, index: number, slot: Slot): Fish {
@@ -305,17 +554,21 @@ export class Pond {
     return { trail, coilIn: COIL_FIRST, coil: null, wraps: 0, wave: 1, wavePhase: 0, px: fish.x, py: fish.y, pose: null, poseFrame: -1 };
   }
 
-  /** Send the dragon to wrap itself around a pillar, joining the column from wherever its head is. */
-  private startCoil(fish: Fish, pillar: number): void {
+  /** Send the dragon to wrap itself around a pillar, joining the column from wherever its head is.
+   *  A roost (bedtime) instead starts at the foot of the column and always climbs upward. */
+  private startCoil(fish: Fish, pillar: number, roost = false): void {
     const body = fish.dragon; if (!body) return;
-    const def = PILLARS[pillar]!;
+    const def = this.pillars[pillar]; if (!def) return;
     const reach = def.halfWidth + DRAGON_BODY_RADIUS + .5;
+    const foot = Math.min(def.bottom - 14, SWIM.yMax - 6);
     body.coil = {
       pillar,
       theta: Math.asin(clamp((fish.x - def.x) / reach, -1, 1)),
-      y: clamp(fish.y, def.top + 18, def.bottom - 16),
+      y: roost ? foot : clamp(fish.y, def.top + 18, def.bottom - 16),
       // A dragon always winds itself up the column; it only comes back down if it starts at the top.
-      dir: fish.y > def.top + 60 ? 1 : -1,
+      dir: roost ? 1 : fish.y > def.top + 60 ? 1 : -1,
+      pitch: roost ? SLEEP_PITCH : COIL_PITCH,
+      roost,
       time: 0,
       duration: COIL_TIME_MIN + ((fish.id * 7 + body.wraps * 3) % COIL_TIME_SPREAD),
       phase: 'wrap',
@@ -323,6 +576,25 @@ export class Pond {
       rest: COIL_REST_MIN + ((fish.id * 3 + body.wraps * 5) % COIL_REST_SPREAD),
     };
     body.wraps++;
+  }
+
+  /** The pillar the dragon roosts on for the night: the one nearest to where it is drifting. */
+  private sleepPillar(fish: Fish): number {
+    let best = 0, bestD = Infinity;
+    if (!this.pillars.length) return -1;
+    for (let i = 0; i < this.pillars.length; i++) {
+      const pillar = this.pillars[i]!;
+      const d = Math.hypot(fish.x - pillar.x, (fish.y - (pillar.top + pillar.bottom) / 2) * .3);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  private pillarAtLayout(x: number, y: number): PillarDef | null {
+    for (const pillar of this.pillars) {
+      if (Math.abs(x - pillar.x) <= pillar.halfWidth + 5 && y >= pillar.top - 2 && y <= pillar.bottom) return pillar;
+    }
+    return null;
   }
 
   /** Let go of the column and swim off on a fresh waypoint; the body unwinds by itself. */
@@ -392,7 +664,7 @@ export class Pond {
     while (yaw > Math.PI) yaw -= TAU; while (yaw < -Math.PI) yaw += TAU;
     const perched = body.coil?.phase === 'rest' ? Math.sin(this.sway * .9) * .3 : 0;
     const headZ = body.coil ? Math.cos(body.coil.theta) : 1;
-    body.pose = { nodes, angle: fish.angle + clamp(yaw, -.34, .34) + perched, headZ, time: this.sway, pillarX: body.coil ? PILLARS[body.coil.pillar]!.x : null, facing: fish.dir === 1 };
+    body.pose = { nodes, angle: fish.angle + clamp(yaw, -.34, .34) + perched, headZ, time: this.sway, pillarX: body.coil ? this.pillars[body.coil.pillar]?.x ?? null : null, facing: fish.dir === 1 };
     body.poseFrame = this.frame;
     return body.pose;
   }
@@ -438,11 +710,32 @@ export class Pond {
       // so fish can pick them off mid-water before any reach the reef.
       const x = clamp(160 + (i - (count - 1) / 2) * 12 + ((id * 7) % 5) - 2, 48, 272);
       this.pellets.push({
-        id, x, y: 61 + i * 2.5, rest: false, age: 0, restAge: 0,
+        id, kind: 'normal', x, y: 61 + i * 2.5, rest: false, age: 0, restAge: 0,
         vy: PELLET_START_VY + (id % 3), phase: id * 1.37, drift: Math.sin(id * 2.1) * 4,
       });
     }
     if (n > 0) this.ripples.push({ x: 160, y: 62, age: 0, size: 12 });
+  }
+
+  /** One special glowing pellet for a completed Tide Focus session. */
+  feedGolden(): boolean {
+    if (this.pellets.some(p => p.kind === 'golden')) return false;
+    const id = this.next++;
+    this.pellets.push({
+      id, kind: 'golden', x: 160, y: 58, rest: false, age: 0, restAge: 0,
+      vy: PELLET_START_VY * .55, phase: id * 1.37, drift: Math.sin(id * 2.1) * 2,
+    });
+    this.ripples.push({ x: 160, y: 62, age: 0, size: 18 });
+    return true;
+  }
+
+  /** Tiny cyan plankton dropped after an aggregate typing milestone. */
+  feedPlankton(): boolean {
+    if (this.pellets.some(p => p.kind === 'plankton')) return false;
+    const id = this.next++;
+    this.pellets.push({ id, kind: 'plankton', x: 116 + (id * 37 % 88), y: 58, rest: false, age: 0, restAge: 0, vy: PELLET_START_VY * .28, phase: id * 1.37, drift: Math.sin(id * 2.1) * 6 });
+    this.ripples.push({ x: 160, y: 62, age: 0, size: 8 });
+    return true;
   }
 
   /** Match hungry fish to food: only a handful of keen fish get a target, falling pellets are
@@ -455,13 +748,14 @@ export class Pond {
     }
     const bids: { fish: Fish; food: Pellet; score: number }[] = [];
     for (const fish of this.fish) {
-      if (fish.startle > 0 || fish.hide) continue;
+      if (fish.startle > 0 || fish.hide || fish.leap) continue;
       for (const food of this.pellets) {
+        const golden = food.kind === 'golden', plankton = food.kind === 'plankton';
         const scrounging = food.rest && food.restAge > REST_PATIENCE;
-        const need = scrounging ? HUNGER_SCROUNGE : HUNGER_SEEK;
+        const need = golden ? .04 : plankton ? .08 : scrounging ? HUNGER_SCROUNGE : HUNGER_SEEK;
         if (fish.hunger <= need) continue;
         const d = Math.hypot(food.x - fish.x, food.y - fish.y);
-        const notice = 118 + fish.hunger * 68 + (fish.size - 1) * 32 + (scrounging ? 46 : 0);
+        const notice = golden ? 230 : plankton ? 175 : 118 + fish.hunger * 68 + (fish.size - 1) * 32 + (scrounging ? 46 : 0);
         if (d > notice) continue;
         // falling pellets draw first; a pellet that has waited on the reef becomes steadily easier
         const restPenalty = food.rest ? Math.max(0, 48 - Math.max(0, food.restAge - 1.2) * 10) : 0;
@@ -476,7 +770,8 @@ export class Pond {
     for (const bid of bids) if (bid.fish.kind === 'dragon' && contested.has(bid.food.id)) bid.score += 22;
     bids.sort((a, b) => a.score - b.score || a.fish.id - b.fish.id || a.food.id - b.food.id);
     const taken = new Set<number>();
-    const limit = Math.min(MAX_FORAGERS, this.pellets.length);
+    const hasGolden = this.pellets.some(food => food.kind === 'golden');
+    const limit = Math.min(hasGolden ? 4 : MAX_FORAGERS, this.pellets.length);
     for (const bid of bids) {
       if (claims.size >= limit) break;
       if (claims.has(bid.fish.id) || taken.has(bid.food.id)) continue;
@@ -490,10 +785,17 @@ export class Pond {
   private swallow(fish: Fish, food: Pellet): void {
     this.pellets = this.pellets.filter(p => p !== food);
     this.ripples.push({ x: food.x, y: food.y, age: 0, size: 6 });
-    this.addBubble(food.x + 2, food.y - 5);
+    this.addBubble(food.x + 2, food.y - 5, Math.random() < .3 ? 2 : 1, 'breath');
     fish.hunger = Math.max(0, fish.hunger - BITE_HUNGER);
     fish.target = 0;
     fish.speed *= .55;
+    if (food.kind === 'golden') {
+      this.ripples.push({ x: food.x, y: food.y, age: 0, size: 16 });
+      for (let i = 0; i < 10; i++) this.sparks.push({ x: food.x + (i % 5) - 2, y: food.y + Math.floor(i / 5) - 1, age: 0, life: .55 + (i % 3) * .12, drift: (i % 2 ? 1 : -1) * (4 + i) });
+      this.events.push({ kind: 'golden-eaten' });
+    } else if (food.kind === 'plankton') {
+      this.events.push({ kind: 'plankton-eaten' });
+    }
   }
 
   /** The resident currently claiming a spot (including one still swimming in or out). */
@@ -564,31 +866,37 @@ export class Pond {
     return best;
   }
 
-  focusNearest(x: number, y: number): { name: string; latin: string; blurb: string } {
+  focusNearest(x: number, y: number): { name: string; latin: string; blurb: string; koi?: KoiBody | null; gate?: boolean } {
     const spot = spotAt(x, y);
     if (spot) {
       const occupant = this.spotOccupant(spot.id);
       if (!occupant) return { name: spot.label, latin: spot.latin, blurb: spot.blurb };
       const design = creatureDesign(occupant.kind);
+      const occupantName = occupant.displayName ?? design.name;
       const sleeping = occupant.hide?.mode === 'sleep';
       return {
-        name: `${spot.label} · ${design.name}${sleeping ? '（睡着）' : ''}`,
+        name: `${spot.label} · ${occupantName}${sleeping ? '（睡着）' : ''}`,
         latin: spot.latin,
-        blurb: `${design.name}${sleeping ? '正睡在' : '正待在'}${spot.label}里。${spot.blurb}`,
+        blurb: `${occupantName}${sleeping ? '正睡在' : '正待在'}${spot.label}里。${occupant.displayBlurb ?? spot.blurb}`,
       };
     }
-    const pillar = pillarAt(x, y);
+    const pillar = this.pillarAtLayout(x, y);
     if (pillar) return { name: pillar.label, latin: pillar.latin, blurb: pillar.blurb };
+    const koi = this.koiInfo();
+    if (koi && this.gateVisible() && gateAt(x, y)) return { name: GATE.label, latin: GATE.latin, blurb: GATE.blurb, koi, gate: true };
     let best = this.fish[0]!; let distance = Infinity;
     for (const fish of this.fish) { const d = Math.hypot(fish.x - x, fish.y - y); if (d < distance) { distance = d; best = fish; } }
-    return creatureDesign(best.kind);
+    const design = creatureDesign(best.kind, best.koi?.stage);
+    const found = { ...design, name: best.displayName ?? design.name, latin: best.displayLatin ?? design.latin, blurb: best.displayBlurb ?? design.blurb };
+    return best.koi ? { ...found, koi: best.koi } : found;
   }
 
-  /** Tap the water (ripple, bubbles, startle; nearby fish may dart into a free shelter), a scenery spot or a pillar. */
+  /** Tap the water (ripple, bubbles, startle; nearby fish may dart into a free shelter), a scenery spot, a pillar or the gate. */
   tap(x: number, y: number): TapOutcome {
     const spot = spotAt(x, y);
     if (spot) return this.tapSpot(spot);
-    const pillar = pillarAt(x, y);
+    if (this.gateVisible() && gateAt(x, y)) return this.beginGateLeap();
+    const pillar = this.pillarAtLayout(x, y);
     if (pillar) return this.tapPillar(pillar, y);
     this.ripples.push({ x, y, age: 0, size: 15 });
     this.taps++;
@@ -596,6 +904,7 @@ export class Pond {
     if (Math.hypot(x - SPOT_BY_ID.kelp.hit.x, y - SPOT_BY_ID.kelp.hit.y) < 42) this.rustle = Math.max(this.rustle, .8);
     let hid: { name: string; spot: SpotId } | undefined;
     for (const fish of this.fish) {
+      if (fish.leap) continue;
       const reach = 56 + (fish.size - 1) * 16;
       const dx = fish.x - x, dy = fish.y - y; const d = Math.hypot(dx, dy);
       if (d < reach) {
@@ -604,7 +913,7 @@ export class Pond {
           const shelter = this.freeShelter(fish, HIDE_SEEK);
           if (shelter) {
             this.assignSpot(fish, shelter, 'hide', HIDE_TIME_MIN + (fish.id % 4) * .4, HIDE_GRACE);
-            if (!hid) hid = { name: creatureDesign(fish.kind).name, spot: shelter.id };
+            if (!hid) hid = { name: fish.displayName ?? creatureDesign(fish.kind).name, spot: shelter.id };
             continue;
           }
         }
@@ -620,6 +929,22 @@ export class Pond {
     return hid ? { kind: 'water', hid } : { kind: 'water' };
   }
 
+  /** Tap the Dragon Gate: the koi leaps if it has been raised long enough and nothing is in the way. */
+  private tapGate(): TapOutcome {
+    this.ripples.push({ x: 160, y: 20, age: 0, size: 9 });
+    const koi = this.fish.find(fish => fish.koi);
+    if (!koi?.koi) return { kind: 'gate', action: 'none' };
+    if (this.fish.some(fish => fish.dragon)) return { kind: 'gate', action: 'dragon' };
+    if (!koiQualified(koi.koi.seconds) && !(this.replayReady && this.unlocked)) return { kind: 'gate', action: 'young', seconds: koi.koi.seconds };
+    if (koi.leap) return { kind: 'gate', action: 'leaping' };
+    const hide = koi.hide;
+    if (koi.startle > 0 || (hide && hide.mode !== 'sleep')) return { kind: 'gate', action: 'hiding' };
+    // Waking a sleeping koi is allowed: night owls get their leap.
+    koi.hide = null; koi.target = 0; koi.startle = 0;
+    koi.leap = { phase: 'approach', t: 0 };
+    return { kind: 'gate', action: 'leap' };
+  }
+
   /** Tap a scenery spot: poke an occupant out, or invite the nearest eligible resident to occupy it. */
   private tapSpot(spot: SpotDef): TapOutcome {
     this.ripples.push({ x: spot.hit.x, y: spot.hit.y, age: 0, size: 11 });
@@ -627,7 +952,7 @@ export class Pond {
     if (spot.id === 'kelp') this.rustle = 1;
     const claim = this.claimantOf(spot.id);
     if (claim && claim.hide) {
-      const name = creatureDesign(claim.kind).name;
+      const name = claim.displayName ?? creatureDesign(claim.kind).name;
       const hide = claim.hide;
       if (hide.phase === 'out') return { kind: 'spot', spot: spot.id, action: 'leaving', occupant: name };
       if (hide.phase === 'to') return { kind: 'spot', spot: spot.id, action: 'wait', occupant: name };
@@ -636,14 +961,14 @@ export class Pond {
       return { kind: 'spot', spot: spot.id, action: 'poke', occupant: name };
     }
     if (this.resting) return { kind: 'spot', spot: spot.id, action: 'none' };
-    const candidates = this.fish.filter(fish => !fish.hide && fish.startle <= 0 && fish.size <= spot.maxSize);
+    const candidates = this.fish.filter(fish => !fish.hide && !fish.leap && fish.startle <= 0 && fish.size <= spot.maxSize);
     if (!candidates.length) {
       let nearest: Fish | null = null, bestD = Infinity;
       for (const fish of this.fish) {
         const d = Math.hypot(fish.x - spot.entry[0], fish.y - spot.entry[1]);
         if (d < bestD) { bestD = d; nearest = fish; }
       }
-      return { kind: 'spot', spot: spot.id, action: 'none', blocked: nearest ? creatureDesign(nearest.kind).name : undefined };
+      return { kind: 'spot', spot: spot.id, action: 'none', blocked: nearest ? (nearest.displayName ?? creatureDesign(nearest.kind).name) : undefined };
     }
     candidates.sort((a, b) => {
       const da = Math.hypot(a.x - spot.entry[0], a.y - spot.entry[1]) + (a.target ? 40 : 0);
@@ -652,7 +977,7 @@ export class Pond {
     });
     const fish = candidates[0]!;
     this.assignSpot(fish, spot, 'visit', VISIT_TIME_MIN + (fish.id % 3) * .8, HIDE_GRACE + .3);
-    return { kind: 'spot', spot: spot.id, action: 'called', occupant: creatureDesign(fish.kind).name };
+    return { kind: 'spot', spot: spot.id, action: 'called', occupant: fish.displayName ?? creatureDesign(fish.kind).name };
   }
 
   /** Tap a pillar: the guardian dragon comes over and wraps itself around that column. */
@@ -664,13 +989,69 @@ export class Pond {
     if (!dragon) return { kind: 'pillar', pillar: pillar.id, action: 'none' };
     if (this.resting || dragon.hide) return { kind: 'pillar', pillar: pillar.id, action: 'sleeping' };
     dragon.startle = 0; dragon.target = 0;
-    this.startCoil(dragon, PILLARS.indexOf(pillar));
+    this.startCoil(dragon, this.pillars.indexOf(pillar));
     return { kind: 'pillar', pillar: pillar.id, action: 'summoned' };
   }
 
-  private addBubble(x: number, y: number, size = Math.random() < .3 ? 2 : 1): void {
-    if (this.bubbles.length > 36) return;
-    this.bubbles.push({ x, y, vy: 13 + Math.random() * 10, wobble: Math.random() * TAU, size, age: 0, life: 1.6 + Math.random() * 1.2 });
+  /** Count bubbles from one source, used by the per-source budgets. */
+  private bubbleCount(source: BubbleSource): number {
+    let count = 0;
+    for (const bubble of this.bubbles) if (bubble.source === source) count++;
+    return count;
+  }
+  private bubbleEmitterCount(source: BubbleSource, emitterId: string): number {
+    let count = 0;
+    for (const bubble of this.bubbles) if (bubble.source === source && bubble.emitterId === emitterId) count++;
+    return count;
+  }
+
+  /** Evict the oldest environment bubble; user bubbles are never evicted. */
+  private evictOldestEnv(): boolean {
+    let index = -1, oldest = -1;
+    for (let i = 0; i < this.bubbles.length; i++) {
+      const bubble = this.bubbles[i]!;
+      if (bubble.source !== 'user' && bubble.age > oldest) { oldest = bubble.age; index = i; }
+    }
+    if (index < 0) return false;
+    this.bubbles.splice(index, 1);
+    return true;
+  }
+
+  /**
+   * BubbleDirector gate. Environment bubbles respect the softer target (56,
+   * reduced 24) and the per-frame spawn budget; user bubbles can temporarily
+   * push the pool past the target up to the hard cap (64, reduced 24).
+   */
+  private spawnBubble(bubble: Omit<Bubble, 'age'>): boolean {
+    const reduced = this.lastReduced;
+    const hardCap = reduced ? 24 : 64;
+    const envTarget = reduced ? 24 : 56;
+    const user = bubble.source === 'user';
+    if (!user && this.stepSpawned >= 4) return false;
+    if (this.bubbles.length >= hardCap) {
+      if (!this.evictOldestEnv()) return false;
+    } else if (!user && this.bubbles.length >= envTarget) {
+      if (!this.evictOldestEnv()) return false;
+    }
+    this.bubbles.push({ ...bubble, age: 0 });
+    if (!user) this.stepSpawned++;
+    return true;
+  }
+
+  private addBubble(x: number, y: number, size: number = Math.random() < .3 ? 2 : 1, source: BubbleSource = 'user', extra: Partial<Bubble> = {}): void {
+    const rounded = size >= 3 ? 3 : size >= 2 ? 2 : 1;
+    this.spawnBubble({
+      x, y, vx: 0, vy: 13 + Math.random() * 10, wobble: Math.random() * TAU,
+      size: rounded, life: source === 'heat' ? 2.8 : 1.6 + Math.random() * 1.2,
+      source, tint: source === 'user' || source === 'breath' ? 'pale' : undefined,
+      ...extra,
+    });
+  }
+
+  /** A ring + a few splash pixels on the water line; drawn by paintWaterFront. */
+  private popBubble(x: number, size: number): void {
+    if (this.pops.length > 40) this.pops.shift();
+    this.pops.push({ x, y: WATER_SURFACE_Y, age: 0, life: .3 + Math.random() * .2, size, seed: Math.floor(Math.random() * 997) });
   }
 
   /** Settle the nearest eligible residents into free scenery spots for the night. */
@@ -679,7 +1060,7 @@ export class Pond {
       if (this.claimantOf(spot.id)) continue;
       let best: Fish | null = null, bestD = Infinity;
       for (const fish of this.fish) {
-        if (fish.hide || fish.size > spot.maxSize) continue;
+        if (fish.hide || fish.leap || fish.size > spot.maxSize) continue;
         const d = Math.hypot(fish.x - spot.entry[0], fish.y - spot.entry[1]);
         if (d < bestD) { bestD = d; best = fish; }
       }
@@ -692,25 +1073,41 @@ export class Pond {
     if (this.lifeTime < this.nextVisitAt) return;
     const spot = SPOTS.find(s => !this.claimantOf(s.id));
     if (spot) {
+      const heat = this.habitat?.heat.stage ?? 'normal';
+      const pressure = this.habitat?.pressure.stage ?? 'normal';
+      const octoBias = 1 + (heat === 'hot' ? .6 : heat === 'boiling' ? 1.2 : 0) + (pressure === 'tight' ? .6 : pressure === 'critical' ? 1.5 : 0);
       let best: Fish | null = null, bestD = Infinity;
       for (const fish of this.fish) {
-        if (fish.hide || fish.startle > 0 || fish.target !== 0 || fish.size > spot.maxSize) continue;
-        const d = Math.hypot(fish.x - spot.entry[0], fish.y - spot.entry[1]);
+        if (fish.hide || fish.leap || fish.startle > 0 || fish.target !== 0 || fish.size > spot.maxSize) continue;
+        const distance = Math.hypot(fish.x - spot.entry[0], fish.y - spot.entry[1]);
+        // Under pressure/heat an octopus is more willing to seek shelter; distance still matters.
+        const d = fish.kind.startsWith('octo-') ? distance / octoBias : distance;
         if (d < bestD) { bestD = d; best = fish; }
       }
       if (best) this.assignSpot(best, spot, 'visit', VISIT_TIME_MIN + (best.id % 3) * .8, HIDE_GRACE + .3);
     }
     const spread = (Math.floor(this.nextVisitAt * 7 + 3) % 17);
-    this.nextVisitAt = this.lifeTime + AMBIENT_GAP_MIN + spread;
+    // shelterWeight only shortens the gap between voluntary visits; user invitations are untouched.
+    this.nextVisitAt = this.lifeTime + Math.max(8, (AMBIENT_GAP_MIN + spread) / this.shelterWeight);
   }
 
-  step(dt: number, tempo: 'calm' | 'busy' | 'surge', asleep: boolean, reducedMotion: boolean): void {
+  step(dt: number, tempo: 'calm' | 'busy' | 'surge', asleep: boolean, reducedMotion: boolean, habitat?: HabitatState): void {
     const safeDt = clamp(dt, 0, .09);
+    this.stepSpawned = 0;
+    this.lastReduced = reducedMotion;
+    const h = habitat ?? legacyHabitat(tempo);
+    this.habitat = h;
+    const flowStage = h.flow.stage;
+    const pressureStage = h.pressure.stage;
+    const heatStage = h.heat.stage;
+    const tideStage = h.tide.stage;
+    const storageStage = h.storage.stage;
+    const flowTurn = flowStage === 'surge' ? 1.28 : flowStage === 'busy' ? 1.12 : 1;
+    this.shelterWeight = creatureClimate(h, reducedMotion).shelterWeight;
     this.frame++;
     this.sway += safeDt;
     this.lifeTime += safeDt;
     this.rustle = Math.max(0, this.rustle - safeDt * .85);
-    const pace = reducedMotion ? .3 : tempo === 'surge' ? 1.55 : tempo === 'busy' ? 1.18 : 1;
     const sleeping = asleep && !reducedMotion;
     this.resting = sleeping;
     if (sleeping) this.assignSleepers();
@@ -721,10 +1118,17 @@ export class Pond {
 
     for (const fish of this.fish) {
       const design = creatureDesign(fish.kind);
-      fish.stage = asleep ? 'asleep' : tempo;
+      const isTurtle = fish.kind === 'turtle-green' || fish.kind === 'turtle-amber';
+      const climate = creatureClimate(h, reducedMotion, fish.kind);
+      const pace = climate.pace;
+      const depthBias = climate.depthBias;
+      fish.stage = asleep ? 'asleep' : (flowStage === 'unknown' ? 'calm' : flowStage);
       fish.startle = Math.max(0, fish.startle - safeDt);
       fish.turnHold = Math.max(0, fish.turnHold - safeDt);
       fish.hunger = Math.min(1, fish.hunger + safeDt * HUNGER_REGEN * (asleep ? .25 : 1));
+
+      // A resident mid-leap follows its own arch; food, bedtime and taps do not pull it away.
+      if (fish.leap) { this.stepLeap(fish, safeDt); continue; }
 
       /* ---- scenery occupancy: bedtime transitions, timers and the pinned rest at an anchor ---- */
       if (fish.hide) {
@@ -755,7 +1159,7 @@ export class Pond {
       const food = claims.get(fish.id);
       const chasing = !!food && !asleep && fish.startle <= 0;
 
-      /* ---- the dragon's own rhythm: wrap a pillar now and then, let go for food, fright or bedtime ---- */
+      /* ---- the dragon's own rhythm: wrap a pillar now and then, let go for food or fright; at bedtime it coils up on a pillar for the night ---- */
       const body = fish.dragon;
       // How far the head actually travelled since the last step: the wrap advances by this, not by a clock.
       const movedX = body ? fish.x - body.px : 0, movedY = body ? fish.y - body.py : 0;
@@ -763,23 +1167,37 @@ export class Pond {
       if (body) {
         const coil = body.coil;
         if (coil) {
-          coil.time += safeDt;
-          if (coil.phase === 'rest') coil.rest -= safeDt;
-          if (coil.time > coil.duration || (coil.phase === 'rest' && coil.rest <= 0) || sleeping || chasing || fish.startle > 0 || fish.hide) this.endCoil(fish);
-        } else if (!sleeping && !chasing && fish.startle <= 0 && !fish.hide) {
-          body.coilIn -= safeDt;
-          if (body.coilIn <= 0) this.startCoil(fish, body.wraps % PILLARS.length);
+          // Night roost: the coil holds until morning. A wrap still in progress finishes winding
+          // into its rest phase; a resting coil simply stays put, breathing slowly.
+          if (sleeping) {
+            // A daytime coil never sleeps where it stands: climb down to the foot and wind up again.
+            if (!coil.roost) { this.endCoil(fish); this.startCoil(fish, this.sleepPillar(fish), true); }
+          } else if (chasing || fish.startle > 0 || fish.hide) {
+            this.endCoil(fish);
+          } else {
+            coil.time += safeDt;
+            if (coil.phase === 'rest') coil.rest -= safeDt;
+            if (coil.time > coil.duration || (coil.phase === 'rest' && coil.rest <= 0)) this.endCoil(fish);
+          }
+        } else if (sleeping) {
+          // Bedtime: go to the foot of the nearest pillar and wind upward to sleep around it.
+          this.startCoil(fish, this.sleepPillar(fish), true);
+        } else if (!chasing && fish.startle <= 0 && !fish.hide) {
+          // Flow shortens the wait between wraps (busy 15%, surge 25%); heat prefers the cool jade pillars.
+          const coilSpeed = (flowStage === 'surge' ? 1.25 : flowStage === 'busy' ? 1.15 : 1) * (heatStage === 'hot' || heatStage === 'boiling' ? 1.2 : 1);
+          body.coilIn -= safeDt * coilSpeed;
+          if (body.coilIn <= 0 && this.pillars.length) this.startCoil(fish, body.wraps % this.pillars.length);
         }
         // Wrapped around a column the body holds still, breathing; coiled on it, it sways lazily.
         // Coming off the pillar the wave fades back in slowly: the tail is still lying on the
         // helix for a couple of seconds, and a full-width wave there would whip it round the
         // column far faster than the head is moving.
-        const waveTarget = !body.coil ? 1 : body.coil.phase === 'wrap' ? .12 : .34;
+        const waveTarget = !body.coil ? 1 : body.coil.phase === 'wrap' ? .12 : sleeping ? .18 : .34;
         body.wave += (waveTarget - body.wave) * Math.min(1, safeDt * (waveTarget > body.wave ? .5 : 2.6));
         // The wave is what moves the animal: it advances with the real swimming speed (and keeps a
         // slow idle ripple while resting), so the body always slides along its own wave at the
         // ~1.3× ratio a real eel or snake uses.
-        body.wavePhase += safeDt * (.6 + fish.speed * .107) * (body.coil?.phase === 'rest' ? .5 : 1);
+        body.wavePhase += safeDt * (.6 + fish.speed * .107) * (body.coil?.phase === 'rest' ? (sleeping ? .32 : .5) : 1);
       }
 
       /* ---- desired steering direction (dx, dy) ---- */
@@ -788,7 +1206,7 @@ export class Pond {
       // folds into a tight C the way a small fish's can.
       // A long body turns wide and late, so its spine never folds into a tight C. It only hurries
       // its turn when there is food in the water to get to.
-      let turnRate = (fish.kind === 'dragon' && this.pellets.length === 0 ? 1.55 : 2.1 + design.speed * .32) * (tempo === 'surge' ? 1.28 : tempo === 'busy' ? 1.12 : 1);
+      let turnRate = (fish.kind === 'dragon' && this.pellets.length === 0 ? 1.55 : 2.1 + design.speed * .32) * flowTurn;
       let targetSpeed = cruise;
       let burstPulse = 0;
       let effortExtra = 0;
@@ -840,31 +1258,33 @@ export class Pond {
         // Wrapping a pillar: ride the helix around its axis. The head follows the curve's
         // tangent plus a pull back onto it, and the wrap only advances by however far the
         // head really moved, so the body that trails behind lays itself around the column.
-        const coil = body.coil; const def = PILLARS[coil.pillar]!;
+        const coil = body.coil; const def = this.pillars[coil.pillar]; if (!def) { this.endCoil(fish); continue; }
         const reach = def.halfWidth + DRAGON_BODY_RADIUS + .5;
+        const pitch = coil.pitch;
         // Aim a little further round the column than the head already is, so there is always
         // somewhere to go — on the way in and while winding alike.
         const lead = .5;
         const aimX = def.x + reach * Math.sin(coil.theta + lead);
-        const aimY = coil.y - coil.dir * COIL_PITCH * lead;
+        const aimY = coil.y - coil.dir * pitch * lead;
         if (coil.phase === 'wrap' && Math.hypot(aimX - fish.x, aimY - fish.y) > 16) {
           // Still crossing the tank: go straight there at full speed. Only once the head is on
           // the column does the slow, deliberate wind begin.
           dx = aimX - fish.x; dy = aimY - fish.y;
-          targetSpeed = cruise;
+          targetSpeed = sleeping ? wakeCruise * .85 : cruise;
         } else if (coil.phase === 'wrap') {
-          let tx = reach * Math.cos(coil.theta), ty = -coil.dir * COIL_PITCH;
+          let tx = reach * Math.cos(coil.theta), ty = -coil.dir * pitch;
           const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
           // The wrap only ever advances, and only by however far the head really moved along the
           // column: swimming up to the pillar must not count as winding, and it never unwinds.
           const adv = Math.max(0, (movedX * tx + movedY * ty) / tl);
           coil.theta += adv; coil.turned += adv;
           const yLo = def.top + 16, yHi = Math.min(def.bottom - 14, SWIM.yMax - 6);
-          coil.y = clamp(coil.y - coil.dir * COIL_PITCH * adv, yLo, yHi);
-          if (coil.y <= yLo) coil.dir = -1; else if (coil.y >= yHi) coil.dir = 1;
+          coil.y = clamp(coil.y - coil.dir * pitch * adv, yLo, yHi);
+          // A roost only climbs: if it reaches the capital it keeps circling until it settles.
+          if (!coil.roost) { if (coil.y <= yLo) coil.dir = -1; else if (coil.y >= yHi) coil.dir = 1; }
           dx = tx * .6 + (aimX - fish.x) * .8;
           dy = ty * .6 + (aimY - fish.y) * .8;
-          turnRate = COIL_TURN_RATE; targetSpeed = cruise * .62; burstPulse = .45; effortExtra = .35;
+          turnRate = COIL_TURN_RATE; targetSpeed = (sleeping ? wakeCruise : cruise) * .62; burstPulse = .45; effortExtra = .35;
           // One body length around the column is enough, and it settles with its face to the
           // viewer rather than tucked away behind the shaft.
           if (coil.turned >= COIL_WRAP_TURNS * TAU && Math.cos(coil.theta) > .45) coil.phase = 'rest';
@@ -889,6 +1309,13 @@ export class Pond {
           fish.goalTime -= safeDt;
           if (fish.goalTime <= 0 || Math.hypot(fish.gx - fish.x, fish.gy - fish.y) < 20) this.pickGoal(fish);
           tx = fish.gx; ty = fish.gy;
+          if (depthBias > 0) ty = clamp(ty + depthBias, SWIM.yMin + 6, SWIM.yMax - 2);
+          // Turtles drift toward the jade pillars' shade when the water is warm.
+          if (isTurtle && (heatStage === 'hot' || heatStage === 'boiling')) {
+            const first = this.pillars[0], last = this.pillars[this.pillars.length - 1];
+            const shadeX = first && last ? (Math.abs(first.x - tx) <= Math.abs(last.x - tx) ? first.x : last.x) : tx;
+            tx += (shadeX - tx) * .35;
+          }
         }
         let vx0 = tx - fish.x, vy0 = ty - fish.y; let d = Math.hypot(vx0, vy0);
         if (d < .001) { vx0 = Math.cos(fish.angle); vy0 = Math.sin(fish.angle); d = 1; }
@@ -940,7 +1367,7 @@ export class Pond {
       if (!fish.hide && !body?.coil) {
         const wall = chasing ? .34 : 1;
         const leftWall = 52 + (fish.size - 1) * 16, rightWall = SWIM.xMax - 38 - (fish.size - 1) * 18;
-        const topWall = SWIM.yMin + 30 + (fish.size - 1) * 6, bottomWall = SWIM.yMax - 16 - (fish.size - 1) * 6;
+        const topWall = SWIM.yMin + 30 + (fish.size - 1) * 6 + depthBias * .8, bottomWall = SWIM.yMax - 16 - (fish.size - 1) * 6;
         if (fish.x < leftWall) dx += ((leftWall - fish.x) / 38) * 1.9 * wall;
         if (fish.x > rightWall) dx -= ((fish.x - rightWall) / 38) * 1.9 * wall;
         if (fish.y < topWall) dy += ((topWall - fish.y) / 30) * 1.9;
@@ -1047,7 +1474,7 @@ export class Pond {
         const minD = 12.5 * (a.size + b.size);
         if (d >= minD) continue;
         if (d < .01) { ox = Math.cos(a.angle + 1.3); oy = Math.sin(a.angle + 1.3); d = 1; }
-        const aPinned = a.hide?.phase === 'inside', bPinned = b.hide?.phase === 'inside';
+        const aPinned = a.hide?.phase === 'inside' || !!a.leap || a.dragon?.coil?.phase === 'rest', bPinned = b.hide?.phase === 'inside' || !!b.leap || b.dragon?.coil?.phase === 'rest';
         if (aPinned && bPinned) continue;
         const push = (minD - d) * (aPinned || bPinned ? 1 : .5);
         if (!aPinned) { a.x -= ox / d * push; a.y -= oy / d * push; }
@@ -1055,17 +1482,26 @@ export class Pond {
       }
     }
     for (const fish of this.fish) {
-      if (fish.hide?.phase === 'inside') continue;
+      if (fish.hide?.phase === 'inside' || fish.leap) continue;
       fish.x = clamp(fish.x, SWIM.xMin, SWIM.xMax); fish.y = clamp(fish.y, SWIM.yMin, SWIM.yMax);
     }
 
     if (this.pellets.length > 14) this.pellets.splice(0, this.pellets.length - 14);
+    const expiredGolden = this.pellets.filter(p => p.kind === 'golden' && p.age >= 30);
+    if (expiredGolden.length) {
+      this.pellets = this.pellets.filter(p => p.kind !== 'golden');
+      this.events.push({ kind: 'golden-expired' });
+      for (const p of expiredGolden) this.ripples.push({ x: p.x, y: p.y, age: 0, size: 14 });
+    }
+    if (this.pellets.some(p => p.kind === 'plankton' && p.age >= 12)) this.pellets = this.pellets.filter(p => !(p.kind === 'plankton' && p.age >= 12));
     for (const p of this.pellets) {
       p.age += safeDt;
       if (p.rest) { p.restAge += safeDt; continue; }
       p.vy = Math.min(PELLET_FALL_MAX, p.vy + safeDt * PELLET_FALL_ACCEL);
       p.y += p.vy * safeDt;
-      p.x = clamp(p.x + (Math.sin(p.age * 2.3 + p.phase) * 7 + p.drift) * safeDt, 20, 300);
+      // Food sinks under real physics; the CPU current only nudges it a couple of pixels.
+      const currentPush = flowStage === 'surge' ? 1.8 : flowStage === 'busy' ? .9 : 0;
+      p.x = clamp(p.x + (Math.sin(p.age * 2.3 + p.phase) * 7 + p.drift + currentPush) * safeDt, 20, 300);
       if (p.y >= PELLET_LAND_Y) {
         p.y = PELLET_LAND_Y; p.rest = true; p.restAge = 0; p.vy = 0;
         this.ripples.push({ x: p.x, y: p.y + 1, age: 0, size: 5 });
@@ -1077,7 +1513,10 @@ export class Pond {
     // dragon aura: golden flecks drift up off the guardian's whole body (never while reduced motion)
     this.sparkClock += safeDt;
     const dragon = this.fish.find(f => f.dragon);
-    const sparkEvery = sleeping || reducedMotion ? 1.1 : tempo === 'surge' ? .26 : .44;
+    const flowAura = flowStage === 'busy' || flowStage === 'surge' ? 1.35 : 1;
+    const heatAura = heatStage === 'boiling' ? .5 : heatStage === 'hot' ? .7 : 1;
+    const baseSpark = sleeping || reducedMotion ? 1.1 : flowStage === 'surge' ? .26 : .44;
+    const sparkEvery = baseSpark / (flowAura * heatAura);
     if (dragon && !reducedMotion && this.sparkClock >= sparkEvery) {
       this.sparkClock = 0;
       const nodes = this.dragonPose(dragon).nodes;
@@ -1092,27 +1531,173 @@ export class Pond {
     for (const s of this.sparks) { s.age += safeDt; s.y -= safeDt * 7; s.x += Math.sin(s.age * 9 + s.drift) * safeDt * 5; }
     this.sparks = this.sparks.filter(s => s.age < s.life);
 
-    for (const b of this.bubbles) { b.age += safeDt; b.y -= b.vy * safeDt; b.x += Math.sin(b.age * 3 + b.wobble) * safeDt * 5; }
-    this.bubbles = this.bubbles.filter(b => b.age < b.life && b.y > 30);
+    this.stepFireworks(safeDt);
 
-    // ambient bubbles: calmer when resting, livelier when the machine is busy
-    this.bubbleClock += safeDt;
-    const interval = sleeping || reducedMotion ? 2.6 : tempo === 'surge' ? .38 : tempo === 'busy' ? .7 : 1.35;
-    if (this.bubbleClock >= interval) {
-      this.bubbleClock = 0;
-      const free = this.fish.filter(fish => !fish.hide);
-      const fish = free.length ? free[Math.floor(Math.random() * free.length)]! : null;
-      if (fish) this.addBubble(fish.x + Math.cos(fish.angle) * 9, fish.y + Math.sin(fish.angle) * 6 - 2, Math.random() < .22 ? 2 : 1);
-      if (tempo === 'surge' && Math.random() < .5) this.addBubble(140 + Math.random() * 50, 228, 1);
+    /* ---- BubbleDirector: update every bubble in place, popping heat bubbles at y≈62. ---- */
+    const bubbleMove = reducedMotion ? .45 : 1;
+    for (let i = this.bubbles.length - 1; i >= 0; i--) {
+      const b = this.bubbles[i]!;
+      b.age += safeDt;
+      if (b.source === 'heat') {
+        b.vy = Math.min(112, b.vy + (b.acceleration ?? 0) * safeDt);
+        b.y -= b.vy * safeDt * bubbleMove;
+        b.x += (b.vx + Math.sin(b.age * 4.1 + b.wobble) * (b.size >= 2 ? 2.2 : 1.2)) * safeDt * bubbleMove;
+        if (b.y <= (b.popY ?? WATER_SURFACE_Y)) {
+          this.popBubble(b.x, b.size);
+          this.bubbles.splice(i, 1);
+          continue;
+        }
+      } else if (b.source === 'current') {
+        b.x += b.vx * safeDt * bubbleMove;
+        b.y += Math.sin(b.age * 3 + b.wobble) * safeDt * 2.4;
+        if (b.x < 6 || b.x > LOGICAL_W - 6) { this.bubbles.splice(i, 1); continue; }
+      } else if (b.source === 'pressure') {
+        b.y -= b.vy * safeDt * bubbleMove;
+        b.x += (Math.sin(b.age * 1.25 + b.wobble) * 1.8 + b.vx) * safeDt * bubbleMove;
+      } else {
+        b.y -= b.vy * safeDt * bubbleMove;
+        b.x += (Math.sin(b.age * 3 + b.wobble) * 5 + b.vx) * safeDt * bubbleMove;
+      }
+      if (b.age >= b.life || b.y <= (b.popY ?? 30)) { this.bubbles.splice(i, 1); continue; }
+      if (b.x < 4) b.x = 4; else if (b.x > LOGICAL_W - 4) b.x = LOGICAL_W - 4;
     }
-    // occupied spots exhale a small bubble now and then, so hiding places feel inhabited
+    for (let i = this.pops.length - 1; i >= 0; i--) {
+      const pop = this.pops[i]!;
+      pop.age += safeDt;
+      if (pop.age >= pop.life) this.pops.splice(i, 1);
+    }
+
+    /* ---- breath: CPU flow sets the interval; low tide and pressure/heat adjust it. ---- */
+    const tideBreath = tideStage === 'critical' ? 1.6 : tideStage === 'low' ? 1.25 : 1;
+    const breathInterval = (sleeping || reducedMotion ? 2.6 : flowStage === 'surge' ? .38 : flowStage === 'busy' ? .70 : 1.35) * tideBreath;
+    this.bubbleClock += safeDt;
+    if (this.bubbleClock >= breathInterval) {
+      this.bubbleClock = 0;
+      if (this.bubbleCount('breath') < 8) {
+        const free = this.fish.filter(fish => !fish.hide);
+        const fish = free.length ? free[Math.floor(Math.random() * free.length)]! : null;
+        if (fish) {
+          this.spawnBubble({
+            x: fish.x + Math.cos(fish.angle) * 9, y: fish.y + Math.sin(fish.angle) * 6 - 2,
+            vx: 0, vy: 13 + Math.random() * 10, wobble: Math.random() * TAU,
+            size: Math.random() < .22 ? 2 : 1, life: 1.6 + Math.random() * 1.2,
+            source: 'breath', emitterId: `fish-${fish.id}`, tint: 'pale',
+          });
+        }
+      }
+    }
+    // Occupied spots still breathe; pressure slows and enlarges the bubbles, heat speeds them slightly.
     this.spotBubbleClock += safeDt;
-    if (this.spotBubbleClock >= (sleeping || reducedMotion ? 2.8 : 1.6)) {
+    const spotInterval = (sleeping || reducedMotion ? 2.8 : 1.6)
+      * (pressureStage === 'tight' || pressureStage === 'critical' ? 1.2 : 1)
+      * (heatStage === 'hot' || heatStage === 'boiling' ? .8 : 1);
+    if (this.spotBubbleClock >= spotInterval) {
       this.spotBubbleClock = 0;
       const occupied = SPOTS.filter(s => this.spotOccupant(s.id)?.hide?.phase === 'inside');
-      if (occupied.length) {
+      if (occupied.length && this.bubbleCount('breath') < 8) {
         const s = occupied[Math.floor(Math.random() * occupied.length)]!;
-        this.addBubble(s.entry[0] + (Math.random() - .5) * 6, s.entry[1] - 4, Math.random() < .25 ? 2 : 1);
+        const pressBig = pressureStage === 'critical';
+        const size = pressBig && Math.random() < .45 ? 3 : (pressureStage !== 'normal' || Math.random() < .25) ? 2 : 1;
+        this.spawnBubble({
+          x: s.entry[0] + (Math.random() - .5) * 6, y: s.entry[1] - 4,
+          vx: 0, vy: (pressureStage === 'normal' ? 13 + Math.random() * 10 : 9 + Math.random() * 6),
+          wobble: Math.random() * TAU, size, life: 2.0 + Math.random() * 1.2,
+          source: 'breath', emitterId: `spot-${s.id}`, tint: 'pale',
+        });
+      }
+    }
+    // Pearl-bay vents: present around the clam until reef storage gets low; they are not affected by fish hunger.
+    this.clamBubbleClock += safeDt;
+    if (storageStage !== 'low' && storageStage !== 'critical' && this.bubbleEmitterCount('breath', 'clam-bay') === 0) {
+      const clamInterval = storageStage === 'tight' ? 2.6 : 1.5;
+      if (this.clamBubbleClock >= clamInterval) {
+        this.clamBubbleClock = 0;
+        if (this.bubbleCount('breath') < 8) {
+          this.spawnBubble({
+            x: 247 + (Math.random() - .5) * 10, y: 236,
+            vx: 0, vy: 11 + Math.random() * 7, wobble: Math.random() * TAU,
+            size: 1, life: 1.8 + Math.random() * .6, source: 'breath', emitterId: 'clam-bay', tint: 'mint',
+          });
+        }
+      }
+    }
+
+    /* ---- heat vents: 1 warm / 3 hot / 5 boiling fixed emitters, grouped and accelerating to the surface. ---- */
+    const nextHeatInterval = (): number => heatStage === 'boiling' ? .18 + Math.random() * .16
+      : heatStage === 'hot' ? .55 + Math.random() * .4 : 3.6 + Math.random() * 1.0;
+    if (this.lastHeatStage !== heatStage) {
+      this.lastHeatStage = heatStage;
+      this.heatVentClock.fill(0);
+      this.heatVentNext = HEAT_VENTS.map(() => nextHeatInterval());
+    }
+    if (heatStage === 'warm' || heatStage === 'hot' || heatStage === 'boiling') {
+      let heatTarget = heatStage === 'boiling' ? 34 : heatStage === 'hot' ? 14 : 2;
+      if (reducedMotion) heatTarget = heatStage === 'boiling' ? Math.min(heatTarget, 20) : heatStage === 'hot' ? Math.min(heatTarget, 10) : heatTarget;
+      for (const index of HEAT_VENT_INDEXES[heatStage]) {
+        const vent = HEAT_VENTS[index]!;
+        const clock = (this.heatVentClock[index] ?? 0) + safeDt;
+        this.heatVentClock[index] = clock;
+        if (clock < (this.heatVentNext[index] ?? .4)) continue;
+        this.heatVentClock[index] = 0;
+        this.heatVentNext[index] = nextHeatInterval();
+        if (this.bubbleCount('heat') >= heatTarget) continue;
+        const group = heatStage === 'boiling' ? 2 + (Math.random() < .45 ? 1 : 0)
+          : heatStage === 'hot' ? 1 + (Math.random() < .5 ? 1 : 0)
+          : 1 + (Math.random() < .35 ? 1 : 0);
+        for (let g = 0; g < group && this.bubbleCount('heat') < heatTarget; g++) {
+          const boiling = heatStage === 'boiling';
+          const hot = heatStage === 'hot';
+          const size = boiling ? (Math.random() < .34 ? 3 : Math.random() < .5 ? 2 : 1) : hot ? (Math.random() < .35 ? 2 : 1) : 1;
+          const life = boiling ? 2.7 + Math.random() * .3 : hot ? 3.5 + Math.random() * .4 : 2.9 + Math.random() * .5;
+          const vy = boiling ? 55 + Math.random() * 37 : hot ? 42 + Math.random() * 20 : 28 + Math.random() * 14;
+          this.spawnBubble({
+            x: vent.x + (Math.random() - .5) * 2 + (g - (group - 1) / 2) * .9,
+            y: vent.y - 1,
+            vx: boiling ? (Math.random() - .5) * 6 : hot ? (Math.random() - .5) * 4 : (Math.random() - .5) * 2,
+            vy, wobble: Math.random() * TAU, size,
+            life, source: 'heat', emitterId: `vent-${index}`, popY: WATER_SURFACE_Y,
+            acceleration: boiling ? 8 + Math.random() * 10 : 0,
+            tint: boiling ? (Math.random() < .55 ? 'coral' : 'gold') : 'gold',
+          });
+        }
+      }
+    }
+
+    /* ---- memory pressure bubbles: slow, larger, from cave/reff seams; below heat priority. ---- */
+    const pressureTarget = pressureStage === 'critical' ? 8 : pressureStage === 'tight' ? 4 : 0;
+    if (pressureTarget > 0) {
+      this.pressureBubbleClock += safeDt;
+      const pressureInterval = pressureStage === 'critical' ? .82 : 1.65;
+      if (this.pressureBubbleClock >= pressureInterval) {
+        this.pressureBubbleClock = 0;
+        if (this.bubbleCount('pressure') < pressureTarget) {
+          const seam = PRESSURE_SEAMS[Math.floor(Math.random() * PRESSURE_SEAMS.length)]!;
+          this.spawnBubble({
+            x: seam[0] + (Math.random() - .5) * 5, y: seam[1] + (Math.random() - .5) * 3,
+            vx: (Math.random() - .5) * 2, vy: 9 + Math.random() * 7, wobble: Math.random() * TAU,
+            size: pressureStage === 'critical' && Math.random() < .55 ? 3 : 2,
+            life: 6 + Math.random() * 3, source: 'pressure', tint: 'pale',
+          });
+        }
+      }
+    }
+
+    /* ---- CPU flow bubbles: tiny horizontal drifters near the current lanes. ---- */
+    if (flowStage === 'busy' || flowStage === 'surge') {
+      this.currentBubbleClock += safeDt;
+      const currentInterval = flowStage === 'surge' ? .20 : .42;
+      const currentTarget = flowStage === 'surge' ? 6 : 3;
+      if (this.currentBubbleClock >= currentInterval) {
+        this.currentBubbleClock = 0;
+        if (this.bubbleCount('current') < currentTarget) {
+          const lane = Math.floor(Math.random() * 12);
+          const y = 66 + ((lane * 29 + 7) % 124);
+          this.spawnBubble({
+            x: 10 + Math.random() * 230, y,
+            vx: flowStage === 'surge' ? 18 + Math.random() * 14 : 12 + Math.random() * 12,
+            vy: 0, wobble: Math.random() * TAU, size: 1, life: 1.2, source: 'current', tint: 'pale',
+          });
+        }
       }
     }
   }
@@ -1120,7 +1705,101 @@ export class Pond {
   /** Draw one resident sprite centred on its logical position (shared by normal and tucked layers). */
   private paintOne(ctx: CanvasRenderingContext2D, fish: Fish, ox = 0, oy = 0): void {
     const frame = creatureFrame(fish.kind, fish.beat, fish.intensity, fish.turnHold);
-    drawFish(ctx, fish.kind, Math.round(fish.x + ox), Math.round(fish.y + oy), fish.dir === 1, frame);
+    drawFish(ctx, fish.kind, Math.round(fish.x + ox), Math.round(fish.y + oy), fish.dir === 1, frame, fish.koi?.stage, fish.spriteId);
+  }
+
+  /** One step of a resident that is leaping the gate (the koi) or diving back in along the same arch (the new dragon). */
+  private stepLeap(fish: Fish, dt: number): void {
+    const leap = fish.leap!; leap.t += dt;
+    const face = (angle: number): void => {
+      fish.angle = angle;
+      const cx = Math.cos(angle);
+      if (cx > .2) fish.dir = 1; else if (cx < -.2) fish.dir = -1;
+    };
+    if (leap.phase === 'approach') {
+      const dx = GATE.start[0] - fish.x, dy = GATE.start[1] - fish.y; const d = Math.hypot(dx, dy);
+      let delta = Math.atan2(dy, dx) - fish.angle;
+      while (delta > Math.PI) delta -= TAU;
+      while (delta < -Math.PI) delta += TAU;
+      fish.angle += clamp(delta * Math.min(1, dt * 6), -8 * dt, 8 * dt);
+      fish.speed = LEAP_APPROACH_SPEED; fish.intensity = 1; fish.beat = (fish.beat + dt * 5) % 1;
+      fish.x = clamp(fish.x + Math.cos(fish.angle) * fish.speed * dt, SWIM.xMin, SWIM.xMax);
+      fish.y = clamp(fish.y + Math.sin(fish.angle) * fish.speed * dt, SWIM.yMin, SWIM.yMax);
+      face(fish.angle);
+      if (d < 6 || leap.t > LEAP_APPROACH_MAX) { fish.x = GATE.start[0]; fish.y = GATE.start[1]; face(LEAP.at(0).angle); leap.phase = 'runup'; leap.t = 0; }
+      return;
+    }
+    if (leap.phase === 'runup') {
+      face(LEAP.at(0).angle);
+      fish.speed = 0; fish.intensity = 1; fish.beat = (fish.beat + dt * 7) % 1;
+      if (leap.t >= LEAP_RUNUP) { leap.phase = 'leap'; leap.t = 0; }
+      return;
+    }
+    if (leap.phase === 'leap') {
+      // Eases in: slow off the reef, fastest through the gate.
+      const u = Math.min(1, leap.t / LEAP_TIME);
+      const pt = LEAP.at(LEAP.apexS * u * u);
+      fish.x = pt.x; fish.y = pt.y; face(pt.angle);
+      fish.speed = (LEAP.apexS * 2 * u) / LEAP_TIME; fish.intensity = 1; fish.beat = (fish.beat + dt * 9) % 1;
+      if (Math.random() < dt * 26) this.addBubble(fish.x, fish.y + 5, 1, 'user');
+      if (u >= 1) this.evolve(fish);
+      return;
+    }
+    // land: the dragon follows the rest of the arch back into the water
+    const u = Math.min(1, leap.t / LAND_TIME);
+    const pt = LEAP.at(LEAP.apexS + (LEAP.length - LEAP.apexS) * (1 - (1 - u) * (1 - u)));
+    const body = fish.dragon!;
+    const moved = Math.hypot(pt.x - fish.x, pt.y - fish.y);
+    fish.x = pt.x; fish.y = pt.y; face(pt.angle);
+    fish.speed = dt > 1e-4 ? moved / dt : 0; fish.intensity = .6; fish.beat = (fish.beat + dt * 2) % 1;
+    if (moved >= 1) {
+      body.trail.push({ x: fish.x, y: fish.y, z: 1 });
+      if (body.trail.length > DRAGON_TRAIL_MAX) body.trail.splice(0, body.trail.length - DRAGON_TRAIL_MAX);
+    }
+    body.px = fish.x; body.py = fish.y;
+    body.wavePhase += dt * 2.4;
+    if (u >= 1) { fish.leap = null; fish.speed = 30; body.coilIn = 12; this.pickGoal(fish); }
+  }
+
+  /** The koi passes through the gate: it becomes the guardian dragon, whose body lies along the arch it just leapt. */
+  private evolve(koi: Fish): void {
+    const index = this.fish.indexOf(koi); if (index < 0) return;
+    this.fish.splice(index, 1);
+    const apex = LEAP.at(LEAP.apexS);
+    const dragon = this.makeCreature('dragon', koi.id, DRAGON_SLOT);
+    dragon.x = apex.x; dragon.y = apex.y; dragon.angle = apex.angle; dragon.dir = 1; dragon.speed = 120;
+    const body = this.makeDragonBody(dragon);
+    body.trail = [];
+    for (let s = 0; s <= LEAP.apexS; s += 1) { const pt = LEAP.at(s); body.trail.push({ x: pt.x, y: pt.y, z: 1 }); }
+    body.px = dragon.x; body.py = dragon.y; body.coilIn = 12; body.wave = 1; body.wavePhase = 0;
+    dragon.dragon = body; dragon.leap = { phase: 'land', t: 0 };
+    this.fish.push(dragon);
+    // The koi is consumed and the dragon's lock opens: the tank persists both.
+    this.koiSeconds = 0; this.unlocked = true; this.replayReady = false;
+    this.selection = clampResidentSelection({ mode: this.selection.mode, species: [...this.selection.species.filter(kind => kind !== 'koi' && kind !== 'dragon'), 'dragon'] });
+    this.events.push({ kind: 'ascended' });
+    this.bursts = [
+      { delay: 0, x: 160, y: 16, color: 0 }, { delay: .35, x: 100, y: 78, color: 1 }, { delay: .7, x: 232, y: 70, color: 2 },
+      { delay: 1.05, x: 60, y: 112, color: 3 }, { delay: 1.4, x: 246, y: 118, color: 0 },
+    ];
+  }
+
+  private stepFireworks(dt: number): void {
+    for (const burst of this.bursts) {
+      burst.delay -= dt;
+      if (burst.delay > 0) continue;
+      for (let k = 0; k < 28; k++) {
+        const a = (k / 28) * TAU + (Math.random() - .5) * .2, v = 18 + Math.random() * 28;
+        this.fireworks.push({ x: burst.x, y: burst.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, age: 0, life: .9 + Math.random() * .5, color: burst.color });
+      }
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * TAU + .2, v = (18 + Math.random() * 28) * .55;
+        this.fireworks.push({ x: burst.x, y: burst.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, age: 0, life: .7 + Math.random() * .4, color: burst.color + 1 });
+      }
+    }
+    this.bursts = this.bursts.filter(burst => burst.delay > 0);
+    for (const f of this.fireworks) { f.age += dt; f.x += f.vx * dt; f.y += f.vy * dt; f.vx *= 1 - dt * .9; f.vy = f.vy * (1 - dt * .9) + 30 * dt; }
+    this.fireworks = this.fireworks.filter(f => f.age < f.life);
   }
 
   /** Residents tucked behind the scenery (cave mouth clipped to the arch, kelp behind its blades).
@@ -1165,28 +1844,48 @@ export class Pond {
     for (const fish of ordered) this.paintOne(ctx, fish);
     const dragon = this.fish.find(f => f.dragon);
     if (dragon) paintDragon(ctx, this.dragonPose(dragon), 'front');
+    const warmAura = this.habitat?.heat.stage === 'hot' || this.habitat?.heat.stage === 'boiling';
     for (const s of this.sparks) {
       const k = 1 - s.age / s.life;
       const x = Math.round(s.x), y = Math.round(s.y);
-      ctx.fillStyle = `rgba(255,226,138,${Math.min(1, k * 1.4)})`;
+      ctx.fillStyle = warmAura ? `rgba(255,180,96,${Math.min(1, k * 1.4)})` : `rgba(255,226,138,${Math.min(1, k * 1.4)})`;
       ctx.fillRect(x, y, k > .55 ? 2 : 1, k > .55 ? 2 : 1);
       if (k > .6) {
-        ctx.fillStyle = `rgba(255,246,205,${(k - .6) * 1.4})`;
+        ctx.fillStyle = warmAura ? `rgba(255,214,150,${(k - .6) * 1.4})` : `rgba(255,246,205,${(k - .6) * 1.4})`;
         ctx.fillRect(x - 1, y + (k > .8 ? 0 : 1), 1, 1);
         ctx.fillRect(x + 2, y + (k > .8 ? 1 : 0), 1, 1);
       }
     }
-    for (const p of this.pellets) drawPellet(ctx, p.x, p.y);
+    for (const f of this.fireworks) {
+      const k = 1 - f.age / f.life;
+      ctx.fillStyle = fireworkColor(f.color, k);
+      ctx.fillRect(Math.round(f.x), Math.round(f.y), k > .55 ? 2 : 1, k > .55 ? 2 : 1);
+    }
+    for (const p of this.pellets) drawPellet(ctx, p.x, p.y, p.kind);
     for (const r of this.ripples) {
       const k = r.age / .85; const radius = 3 + r.size * (1 - (1 - k) * (1 - k));
       drawRipple(ctx, r.x, r.y, radius, Math.max(0, (1 - k) * .7));
     }
     for (const b of this.bubbles) {
       const fade = Math.min(1, (b.life - b.age) * 2.2);
-      drawBubble(ctx, b.x, b.y, b.size, .75 * fade);
+      const alpha = b.source === 'heat' ? .82 * fade : b.source === 'pressure' ? .62 * fade : b.source === 'current' ? .68 * fade : .75 * fade;
+      drawBubble(ctx, b.x, b.y, b.size, alpha, b.tint ?? 'pale');
     }
   }
 }
 
 /** Exposed for tests and layout checks. */
 export const POND_LOGICAL_WIDTH = LOGICAL_W;
+
+/** Compatibility adapter for callers/tests that still pass the legacy calm/busy/surge tempo. */
+function legacyHabitat(tempo: 'calm' | 'busy' | 'surge'): HabitatState {
+  const level = tempo === 'surge' ? 1 : tempo === 'busy' ? .6 : .2;
+  return {
+    flow: { stage: tempo, level },
+    pressure: { stage: 'normal', level: 0 },
+    heat: { stage: 'normal', level: 0, source: 'none' },
+    tide: { stage: 'normal', level: 0 },
+    storage: { stage: 'healthy', level: 0 },
+    observedAt: {},
+  };
+}
