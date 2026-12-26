@@ -660,6 +660,32 @@ async fn clipboard_quick_action(app: AppHandle, state: State<'_, AppState>, id: 
     Ok(answer)
 }
 
+fn fish_whisper_prompt(facts: &FishWhisperFacts) -> Result<String, ConchFailure> {
+    let allowed = |value: &str, values: &[&str]| values.contains(&value);
+    if !allowed(&facts.locale, &["zh-CN", "en"])
+        || !allowed(&facts.open_minutes_band, &["lt10", "10-30", "30-60", "60plus"])
+        || !allowed(&facts.weather_kind, &["clear", "cloudy", "rain", "fog", "snow", "wind", "storm", "unknown"])
+        || !allowed(&facts.hardware_band, &["calm", "busy", "surge", "unknown"])
+        || !allowed(&facts.focus_band, &["0", "1", "2", "3plus"])
+        || !allowed(&facts.files_band, &["0", "1-3", "4plus"])
+        || !allowed(&facts.koi_stage, &["none", "fry", "carp", "gold", "dragon"]) {
+        return Err(ConchFailure { code: "invalid-facts".into(), message: "鱼语输入不在白名单内。".into(), retry_after: None });
+    }
+    let encoded = serde_json::to_string(facts).unwrap_or_default();
+    let instruction = if facts.locale == "en" {
+        "Write exactly one gentle, playful English sentence for a tiny fish in a desktop aquarium. Use only the coarse categories in this JSON. Do not ask questions, do not mention exact counts, numbers, clipboard content, filenames, paths, applications, locations, personal data or the fact that data was sent. Keep it under 18 words."
+    } else {
+        "给桌面鱼缸里的一条小鱼写一句温和、俏皮的中文短句。只能使用下面 JSON 中的粗粒度类别；不要提问，不要提精确次数、数字、剪贴板内容、文件名、路径、应用、地点、个人信息，也不要提及数据被发送。控制在 36 个汉字以内。"
+    };
+    Ok(format!("{instruction}\n{encoded}"))
+}
+
+#[tauri::command]
+async fn fish_whisper_model(app: AppHandle, facts: FishWhisperFacts) -> Result<ConchAnswer, ConchFailure> {
+    let prompt = fish_whisper_prompt(&facts)?;
+    conch::ask(app, vec![ConchMessage { role: "user".into(), text: prompt, images: vec![] }]).await
+}
+
 #[tauri::command]
 fn conch_cancel() {
     conch::cancel_inflight();
@@ -738,7 +764,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, evolution_broadcast, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
+        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, fish_whisper_model, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, evolution_broadcast, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;

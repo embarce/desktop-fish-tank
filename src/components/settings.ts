@@ -122,6 +122,13 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['鱼缸大小']), el('span', { class: 'kicker-count' }, ['SIZE'])]), sizeCard]));
   // ---- Interface: what stays out of the way in the tank window ----
   const interfaceCard = el('div', { class: 'set-card' });
+  const fishWhisperRow = switchFor('鱼鱼的内心戏', 'fishWhisper', '每天最多一次，在你安静下来时让一条小鱼说一句。关闭后完全安静。');
+  const fishModelRow = switchFor('允许海螺模型润色', 'fishWhisperModel', '仅发送粗粒度聚合档位：天气类别、忙碌档位、专注档位和开缸时长档位；不发送剪贴板、文件名、路径、窗口名、进程名或聊天内容。未配置海螺或失败时自动使用本地句子。');
+  const fishWhisperInput = fishWhisperRow.querySelector<HTMLInputElement>('input')!;
+  const fishModelInput = fishModelRow.querySelector<HTMLInputElement>('input')!;
+  const syncFishModel = (): void => { fishModelInput.disabled = !settings.fishWhisper; };
+  fishWhisperInput.addEventListener('change', syncFishModel);
+  syncFishModel();
   const languageRow = el('div', { class: 'set-line language-row' });
   const languageCopy = el('div', {});
   const languageTitle = el('span', { class: 'set-label' });
@@ -163,6 +170,8 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     switchFor('随系统状态变化', 'hardwareMapping', '关闭后鱼缸恢复平静；真实读数仍然保留在下方系统状态里。'),
     switchFor('剪贴板快捷处理', 'clipboardQuick', '开启后，新复制的报错、英文段落或长文会出现一个小气泡；只有点击后才会发给海螺。'),
     switchFor('文字浮游生物', 'typingCompanion', '需要系统辅助功能权限；只累计约 500 次普通输入动作，不读取字符、不保存键值、不联网。'),
+    fishWhisperRow,
+    fishModelRow,
   );
   content.append(el('section', { class: 'set-section' }, [el('div', { class: 'set-kicker' }, [el('span', {}, ['界面']), el('span', { class: 'kicker-count' }, ['INTERFACE'])]), interfaceCard]));
   // ---- Companion: how long the tank has been open, and on how many days ----

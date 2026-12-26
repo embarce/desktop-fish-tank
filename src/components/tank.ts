@@ -21,7 +21,7 @@ import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
 import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, FOCUS_DURATIONS, pauseFocus, resumeFocus, startFocus, tickFocus, type EchoState, type FocusDuration } from '../app/domain/focus';
 import { locale, onLocaleChange, t } from '../app/i18n';
-import { dailyFishEligible, pickDailyFish } from '../app/domain/daily-fish';
+import { coarseFacts, createDailyFishState, pickDailyFish, reduceDailyFish, type DailyFishFacts, type DailyFishState } from '../app/domain/daily-fish';
 import { classifyClipboard, type ClipboardTask } from '../app/domain/clipboard-quick';
 
 export async function mountTank(root: HTMLElement): Promise<void> {
@@ -103,7 +103,12 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     el('span', { class: 'drop-bottle', 'aria-hidden': 'true' }, ['▣']),
     el('strong', {}, [t('drop.prompt')]),
   ]);
-  const fishWhisper = el('aside', { class: 'fish-whisper', role: 'status', 'aria-live': 'polite', hidden: true });
+  const fishWhisperIcon = el('span', { class: 'fish-whisper-icon', 'aria-hidden': 'true' });
+  fishWhisperIcon.innerHTML = '<svg viewBox="0 0 16 12" shape-rendering="crispEdges"><path fill="#93e6cd" d="M1 5h2V3h2v2h6V3h2v2h2v2h-2v2h-2V7H5v2H3V7H1z"/><path fill="#e8fff7" d="M10 5h1v1h-1z"/><path fill="#f2ca84" d="M13 4h1v4h-1z"/></svg>';
+  const fishWhisperCopy = el('span', { class: 'fish-whisper-copy' });
+  const fishWhisperDots = el('span', { class: 'fish-whisper-dots', 'aria-hidden': 'true' }, [el('i'), el('i'), el('i')]);
+  const fishWhisperClose = el('button', { type: 'button', class: 'fish-whisper-close', 'aria-label': t('common.close') }, ['×']);
+  const fishWhisper = el('aside', { class: 'fish-whisper', role: 'status', 'aria-live': 'polite', hidden: true }, [fishWhisperIcon, fishWhisperCopy, fishWhisperDots, fishWhisperClose]);
   const clipQuickText = el('span', { class: 'clip-quick-text' });
   const clipQuickAction = el('button', { type: 'button', class: 'clip-quick-action' });
   const clipQuickClose = el('button', { type: 'button', class: 'clip-quick-close', 'aria-label': t('common.close') }, ['×']);
@@ -337,6 +342,9 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   let paletteTab: 'clipboard' | 'files' | 'actions' = 'clipboard';
   let paletteSelection = 0;
   let paletteClipboard: ClipboardEntry[] = [];
+  let dailyFishState: DailyFishState = createDailyFishState();
+  let dailyFishToken = 0;
+  let dailyFishTimer = 0;
   const pond = new Pond(); const audio = new PondAudio();
   audio.set({ enabled: false, mix: settings.soundMix });
   // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
@@ -617,17 +625,94 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     goldenDrop = true; goldenSpawned = false;
     notify(t('focus.completed')); void audio.tone('soft'); nextFrame();
   };
-  const maybeDailyFish = (): void => {
-    if (mode !== 'float' || document.hidden || focusSheetOpen || paletteOpen || banner.classList.contains('show')) return;
-    const today = localDay(new Date());
-    try { if (localStorage.getItem('lantern-tide-daily-fish') === today) return; } catch { /* storage can be unavailable */ }
-    const facts = { locale: locale(), openMinutes: companion.todaySeconds / 60, weather: settings.weather ?? environment.weather, focusDone: echo.dailyFeedCount, hardwareBand: tide(snapshot).stress, fileDrops: 0 };
-    if (!dailyFishEligible(facts, new Date().getHours())) return;
-    fishWhisper.textContent = pickDailyFish(facts, Math.floor(Date.now() / 86_400_000));
-    fishWhisper.hidden = false;
-    try { localStorage.setItem('lantern-tide-daily-fish', today); } catch { /* no-op */ }
-    window.setTimeout(() => { fishWhisper.hidden = true; }, 10_000);
+  const hideDailyFishBubble = (): void => {
+    fishWhisper.classList.remove('show');
+    fishWhisper.hidden = true;
+    fishWhisper.removeAttribute('data-phase');
+    fishWhisper.removeAttribute('data-source');
   };
+  const renderDailyFish = (state: DailyFishState): void => {
+    if (state.phase === 'thinking') {
+      fishWhisper.hidden = false;
+      fishWhisper.dataset['phase'] = 'thinking';
+      fishWhisper.dataset['source'] = 'pending';
+      fishWhisperCopy.textContent = t('dailyFish.thinking');
+      fishWhisperDots.hidden = false;
+      fishWhisper.classList.remove('show');
+      requestAnimationFrame(() => fishWhisper.classList.add('show'));
+      return;
+    }
+    if (state.phase === 'showing') {
+      fishWhisper.hidden = false;
+      fishWhisper.dataset['phase'] = 'showing';
+      fishWhisper.dataset['source'] = state.source ?? 'local';
+      fishWhisperCopy.textContent = state.message;
+      fishWhisperDots.hidden = true;
+      fishWhisper.classList.remove('show');
+      requestAnimationFrame(() => fishWhisper.classList.add('show'));
+      try { localStorage.setItem('lantern-tide-daily-fish', state.day); } catch { /* no-op */ }
+      window.clearTimeout(dailyFishTimer);
+      dailyFishTimer = window.setTimeout(dismissDailyFish, 12_000);
+      return;
+    }
+    hideDailyFishBubble();
+  };
+  const applyDailyFishState = (next: DailyFishState): void => {
+    dailyFishState = next;
+    renderDailyFish(next);
+  };
+  const dismissDailyFish = (): void => {
+    const result = reduceDailyFish(dailyFishState, { type: 'dismissed' });
+    dailyFishToken++;
+    applyDailyFishState(result.state);
+  };
+  const dailyFishFacts = (): DailyFishFacts => ({
+    locale: locale(), openMinutes: companion.todaySeconds / 60, weather: settings.weather ?? environment.weather,
+    focusDone: echo.dailyFeedCount, hardwareBand: tide(snapshot).stress, fileDrops: 0,
+  });
+  const maybeDailyFish = (): void => {
+    const now = new Date(), today = localDay(now);
+    if (dailyFishState.day !== today) {
+      dailyFishState = createDailyFishState(today);
+      try { if (localStorage.getItem('lantern-tide-daily-fish') === today) dailyFishState = { ...dailyFishState, phase: 'done' }; } catch { /* storage can be unavailable */ }
+    }
+    if (!settings.fishWhisper) {
+      const stopped = reduceDailyFish(dailyFishState, { type: 'tick', input: { enabled: false, hour: now.getHours(), day: today, facts: dailyFishFacts(), modelAllowed: false } });
+      dailyFishToken++;
+      applyDailyFishState(stopped.state);
+      return;
+    }
+    if (dailyFishState.phase === 'thinking' && !(settings.fishWhisperModel && conchStatus.configured)) {
+      dailyFishToken++;
+      const fallback = pickDailyFish(dailyFishFacts(), Math.floor(Date.now() / 86_400_000));
+      const next = reduceDailyFish(dailyFishState, { type: 'model-failed', fallback });
+      applyDailyFishState(next.state);
+      return;
+    }
+    if (mode !== 'float' || document.hidden || focusSheetOpen || paletteOpen || banner.classList.contains('show') || !fishWhisper.hidden) return;
+    const facts = dailyFishFacts();
+    const result = reduceDailyFish(dailyFishState, {
+      type: 'tick',
+      input: { enabled: true, hour: now.getHours(), day: today, facts, modelAllowed: settings.fishWhisperModel && conchStatus.configured },
+    });
+    applyDailyFishState(result.state);
+    if (result.effect !== 'request-model') return;
+    const token = ++dailyFishToken;
+    const fallback = pickDailyFish(facts, Math.floor(Date.now() / 86_400_000));
+    const stage = pond.koiInfo()?.stage ?? 'none';
+    void bridge.fishWhisperModel(coarseFacts(facts, stage, koi.unlocked))
+      .then(answer => {
+        if (token !== dailyFishToken || dailyFishState.phase !== 'thinking') return;
+        const next = reduceDailyFish(dailyFishState, { type: 'model-ready', text: answer.text, locale: locale(), fallback });
+        applyDailyFishState(next.state);
+      })
+      .catch(() => {
+        if (token !== dailyFishToken || dailyFishState.phase !== 'thinking') return;
+        const next = reduceDailyFish(dailyFishState, { type: 'model-failed', fallback });
+        applyDailyFishState(next.state);
+      });
+  };
+  fishWhisperClose.addEventListener('click', dismissDailyFish);
   let lastQuickClipboardId = 0;
   let clipQuickTimer = 0;
   const hideClipQuick = (): void => { clipQuick.hidden = true; window.clearTimeout(clipQuickTimer); };
@@ -1205,7 +1290,7 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
   window.addEventListener('pointermove', pointerIdle, { passive: true });
-  const tema = window.setInterval(() => updateHeader(), 20000);
+  const tema = window.setInterval(() => { updateHeader(); maybeDailyFish(); }, 20000);
   const clockTick = window.setInterval(tickClock, 1000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; applyHabitat(true); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
@@ -1244,8 +1329,11 @@ export async function mountTank(root: HTMLElement): Promise<void> {
     if (typeof next.topBarHidden === 'boolean') { settings.topBarHidden = next.topBarHidden; applyTopBar(next.topBarHidden); }
     if (next.soundMix) { settings.soundMix = next.soundMix; audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: next.soundMix }); }
     if (typeof next.typingCompanion === 'boolean') { settings.typingCompanion = next.typingCompanion; void syncTyping(); }
+    if (typeof next.fishWhisper === 'boolean') settings.fishWhisper = next.fishWhisper;
+    if (typeof next.fishWhisperModel === 'boolean') settings.fishWhisperModel = next.fishWhisperModel;
     applyResidents(selection);
     updateHeader();
+    window.setTimeout(maybeDailyFish, 0);
     nextFrame();
   }));
   unlisten.push(await bridge.onKoiLeapPrepared(() => {
@@ -1258,13 +1346,13 @@ export async function mountTank(root: HTMLElement): Promise<void> {
   unlisten.push(await bridge.onEvolutionCinematic(playEvolutionCinematic));
   unlisten.push(await bridge.onSceneryChanged(() => { void bridge.loadSceneryWorkspace().then(next => applySceneryState(activeScenery(next))).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
-  const applyConchStatus = (next: ConchStatus) => { conchStatus = next; };
+  const applyConchStatus = (next: ConchStatus) => { conchStatus = next; window.setTimeout(maybeDailyFish, 0); };
   unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
   unlisten.push(await bridge.onTypingMilestone(onTypingMilestone));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); void syncTyping(); } else { maybeDropGolden(); maybeDailyFish(); void syncTyping(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
+  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); window.clearTimeout(dailyFishTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
     snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
     conchStatus = await bridge.getConchStatus();
@@ -1375,9 +1463,26 @@ const tankCSS = `
 .drop-veil[hidden] { display: none; }
 .drop-veil strong { font: 600 11px/1.5 "Noto Serif SC Variable", serif; letter-spacing: .4px; }
 .drop-bottle { display: grid; place-items: center; width: 28px; height: 36px; flex-shrink: 0; color: var(--gold-200); background: #93e6cd1f; border: 2px solid var(--mint-300); font: 16px/1 var(--font-pixel); }
-.fish-whisper { position: absolute; right: 28px; top: 94px; z-index: 14; max-width: 178px; padding: 8px 11px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 10px/1.55 "Noto Serif SC Variable", serif; text-align: left; pointer-events: none; }
-.fish-whisper::after { content: ''; position: absolute; left: 18px; bottom: -7px; width: 10px; height: 10px; background: rgba(6, 25, 31, .96); border-right: 2px solid var(--mint-300, #93e6cd); border-bottom: 2px solid var(--mint-300, #93e6cd); transform: rotate(45deg); }
+.fish-whisper { position: absolute; right: 24px; top: 78px; z-index: 15; display: flex; align-items: center; gap: 8px; max-width: 226px; padding: 8px 7px 8px 8px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .97); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 10px/1.5 "Noto Serif SC Variable", serif; text-align: left; pointer-events: auto; opacity: 0; transform: translate3d(10px, 6px, 0) scale(.94); transform-origin: 18% 100%; transition: opacity .22s steps(3), transform .42s cubic-bezier(.16, 1, .3, 1); }
+.fish-whisper.show { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+.fish-whisper::after { content: ''; position: absolute; left: 22px; bottom: -7px; width: 10px; height: 10px; background: rgba(6, 25, 31, .97); border-right: 2px solid var(--mint-300, #93e6cd); border-bottom: 2px solid var(--mint-300, #93e6cd); transform: rotate(45deg); }
+.fish-whisper::before { content: ''; position: absolute; right: 9px; top: -10px; width: 3px; height: 3px; background: var(--gold-200, #ffe6ab); box-shadow: 5px 3px 0 #93e6cd, -3px 5px 0 #ffe6ab; opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); }
+.fish-whisper.show[data-source='model']::before { animation: whisperSpark 1.1s steps(3) 2 .3s forwards; }
 .fish-whisper[hidden] { display: none; }
+.fish-whisper-icon { width: 18px; height: 14px; flex-shrink: 0; transform-origin: 50% 50%; }
+.fish-whisper-icon svg { display: block; width: 18px; height: 14px; }
+.fish-whisper.show[data-phase='showing'] .fish-whisper-icon { animation: whisperFish 1.7s steps(3) 2; }
+.fish-whisper-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.fish-whisper-dots { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.fish-whisper-dots[hidden] { display: none; }
+.fish-whisper-dots i { width: 3px; height: 3px; background: var(--mint-300, #93e6cd); opacity: .35; animation: whisperDot 1.2s steps(2) infinite; }
+.fish-whisper-dots i:nth-child(2) { animation-delay: .18s; }
+.fish-whisper-dots i:nth-child(3) { animation-delay: .36s; }
+.fish-whisper-close { width: 20px; height: 20px; flex-shrink: 0; border: 1px solid var(--sea-600); background: var(--sea-850); color: var(--mist-300); border-radius: 0; font: 11px/1 var(--font-pixel); }
+.fish-whisper-close:hover { color: var(--gold-200); border-color: var(--gold-300); }
+@keyframes whisperFish { 0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); } 35% { transform: translate3d(2px, -2px, 0) rotate(-5deg); } 68% { transform: translate3d(-1px, 1px, 0) rotate(3deg); } }
+@keyframes whisperDot { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
+@keyframes whisperSpark { 0% { opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); } 45% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } 100% { opacity: 0; transform: translate3d(0, -4px, 0) scale(.7); } }
 .clip-quick { position: absolute; left: 50%; top: 90px; translate: -50% 0; z-index: 16; width: min(76%, 360px); padding: 10px 12px; display: flex; align-items: center; gap: 9px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84); box-shadow: 4px 4px 0 rgba(2, 13, 17, .65); font: 10px/1.45 "Noto Serif SC Variable", serif; pointer-events: auto; }
 .clip-quick[hidden] { display: none; }
 .clip-quick-text { flex: 1; min-width: 0; }
@@ -1582,5 +1687,5 @@ const tankCSS = `
 @keyframes evo-bolt { 0% { opacity:0; } 5% { opacity:1; } 11% { opacity:.1; } 16% { opacity:1; } 36% { opacity:.78; } 55%,100% { opacity:0; } }
 @keyframes evo-spark { 0% { opacity:0; transform:translate(0,0) scale(1); } 16% { opacity:1; } 100% { opacity:0; transform:translate(var(--dx,0),var(--dy,0)) scale(.4); } }
 @keyframes evo-label { 0% { opacity:0; transform:translateY(8px); } 16%,78% { opacity:1; transform:translateY(0); } 100% { opacity:0; transform:translateY(-4px); } }
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } .fish-whisper { transform: none; transition: opacity .16s linear; } .fish-whisper.show { transform: none; } .fish-whisper-icon, .fish-whisper::before, .fish-whisper-dots i { animation: none !important; } .fish-whisper::before { display: none; } .fish-whisper-dots i { opacity: .7; transform: none; } }
 `;

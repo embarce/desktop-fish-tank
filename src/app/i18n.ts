@@ -76,6 +76,7 @@ const zh = {
   'clipboardQuick.working': '海螺在看……',
   'clipboardQuick.written': '已写回剪贴板：{text}',
   'clipboardQuick.failed': '这次没有处理成功，剪贴板保持原样。',
+  'dailyFish.thinking': '水里有一条小鱼正在想……',
 } as const;
 
 const en: Record<keyof typeof zh, string> = {
@@ -149,6 +150,7 @@ const en: Record<keyof typeof zh, string> = {
   'clipboardQuick.working': 'Tide Shell is reading…',
   'clipboardQuick.written': 'Written to clipboard: {text}',
   'clipboardQuick.failed': 'That did not finish. The clipboard is unchanged.',
+  'dailyFish.thinking': 'A little fish in the water is thinking…',
 };
 
 export type MessageKey = keyof typeof zh;
@@ -350,6 +352,10 @@ const legacyEn: Record<string, string> = {
   '雨夜': 'Rain night',
   '写作': 'Writing',
   '暖灯': 'Warm light',
+  '鱼鱼的内心戏': 'Fish inner voice',
+  '每天最多一次，在你安静下来时让一条小鱼说一句。关闭后完全安静。': 'At most once a day, when things are quiet. Turn off to keep the reef silent.',
+  '允许海螺模型润色': 'Let Tide Shell polish the line',
+  '仅发送粗粒度聚合档位：天气类别、忙碌档位、专注档位和开缸时长档位；不发送剪贴板、文件名、路径、窗口名、进程名或聊天内容。未配置海螺或失败时自动使用本地句子。': 'Sends only coarse bands: weather kind, busy level, focus band and open-time band. Never clipboard, filenames, paths, window names, processes or chat content. Falls back locally when unavailable.',
 };
 
 const legacyPatterns: readonly [RegExp, string][] = [

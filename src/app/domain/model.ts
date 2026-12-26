@@ -154,6 +154,9 @@ export interface Settings {
   soundMix: SoundMix;
   clipboardQuick: boolean;
   typingCompanion: boolean;
+  /** Daily fish whispers: local sentence, optionally polished by a coarse-fact-only model path. */
+  fishWhisper: boolean;
+  fishWhisperModel: boolean;
   /** Who lives in the tank: one resident or a school, single species or mixed, with the guardian dragon 阿曜 as an optional species. */
   tankResidents: ResidentSelection;
 }

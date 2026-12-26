@@ -285,6 +285,21 @@ pub struct ConchAnswer {
     pub truncated: bool,
 }
 
+/// Coarse, allowlisted facts for the optional daily fish whisper model path.
+/// There is intentionally no field for user text, filenames, paths or identifiers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FishWhisperFacts {
+    pub locale: String,
+    pub open_minutes_band: String,
+    pub weather_kind: String,
+    pub hardware_band: String,
+    pub focus_band: String,
+    pub files_band: String,
+    pub koi_stage: String,
+    pub dragon_unlocked: bool,
+}
+
 /// Redacted, actionable failure. Never holds request bodies, headers, keys or provider text.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

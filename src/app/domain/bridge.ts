@@ -15,6 +15,7 @@ import {
 import { defaultSceneryWorkspace, normalizeSceneryWorkspace, type SceneryWorkspace } from './scenery-design';
 import { defaultEchoState, normalizeEchoState, type EchoState } from './focus';
 import { defaultSoundMix, normalizeSoundMix } from './sound';
+import type { FishWhisperModelFacts } from './daily-fish';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
@@ -23,7 +24,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
-  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false, typingCompanion: false,
+  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false, typingCompanion: false, fishWhisper: true, fishWhisperModel: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
@@ -36,7 +37,7 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: merged.clipboardQuick === true, typingCompanion: merged.typingCompanion === true, tankResidents: residents };
+  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: merged.clipboardQuick === true, typingCompanion: merged.typingCompanion === true, fishWhisper: merged.fishWhisper !== false, fishWhisperModel: merged.fishWhisperModel === true, tankResidents: residents };
 }
 function clampLanguage(value: unknown): LanguagePreference { return value === 'zh-CN' || value === 'en' ? value : 'system'; }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
@@ -277,7 +278,10 @@ export async function onKoiLeapPrepared(callback: () => void): Promise<UnlistenF
 let mockCompanion: CompanionState = { firstLaunchAt: new Date(Date.now() - 11 * 86400_000).toISOString(), runSeconds: 86 * 3600 + 20 * 60, openDays: 9, todaySeconds: 0, lastOpenDay: '' };
 export async function companionState(): Promise<CompanionState> {
   if (isTauri()) return invoke<CompanionState>('companion_state');
-  return { ...mockCompanion, todaySeconds: previewMinutes('runMinutes') * 60 || mockCompanion.todaySeconds };
+  const minutes = previewMinutes('runMinutes');
+  return minutes > 0
+    ? { ...mockCompanion, todaySeconds: minutes * 60, lastOpenDay: new Date().toLocaleDateString('en-CA') }
+    : { ...mockCompanion };
 }
 export async function companionProgress(state: CompanionState): Promise<void> {
   const progress = { runSeconds: Math.floor(state.runSeconds), openDays: state.openDays, todaySeconds: Math.floor(state.todaySeconds), lastOpenDay: state.lastOpenDay };
@@ -469,6 +473,10 @@ export async function askConch(messages: ConchMessage[]): Promise<ConchAnswer> {
     return { text: `这是一句演示回话：关于「${subject || '这张图'}」，潮水先替你留一点安静。桌面版连上你填写的服务后，我才会真的开口。`, truncated: false };
   }
   return invoke<ConchAnswer>('conch_ask', { messages });
+}
+export async function fishWhisperModel(facts: FishWhisperModelFacts): Promise<ConchAnswer> {
+  if (!isTauri()) throw { code: 'demo-local-fallback', message: '浏览器预览只使用本地鱼语。' } as ConchFailure;
+  return invoke<ConchAnswer>('fish_whisper_model', { facts });
 }
 export async function cancelConch(): Promise<void> {
   if (isTauri()) await invoke('conch_cancel');
