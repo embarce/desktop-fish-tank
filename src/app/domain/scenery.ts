@@ -66,8 +66,8 @@ export const CONCH = {
   label: '神奇海螺',
   latin: 'TIDE SHELL',
   tip: '神奇海螺 · 轻点问一句',
-  sprite: { x: 94, y: 232, w: 20, h: 16 },
-  hit: { x: 104, y: 240, r: 20 },
+  sprite: { x: 94, y: 204, w: 20, h: 16 },
+  hit: { x: 104, y: 212, r: 20 },
 } as const;
 
 /** True when a logical point falls inside the conch's generous hit square. */

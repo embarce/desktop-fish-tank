@@ -99,6 +99,8 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const mixerShortcut = el('button', { type: 'button', class: 'set-btn ghost mixer-shortcut-btn' }, ['在鱼缸中调音 (Shift M)']);
   mixerShortcut.addEventListener('click', () => void bridge.openTankMixer().catch(e => { saveState.textContent = String(e); }));
   rowGroup.append(
+    switchFor('显示鱼缸里的水', 'showWater', '淡淡的浅蓝色水与缓慢水流；关闭时保持全透明壁纸效果。'),
+    switchFor('显示鱼缸时间', 'showClock', '在点阵时钟与状态栏显示实时时间；也可在鱼缸右键菜单里随时切换。'),
     switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]),
     el('div', { class: 'set-line set-inline-action' }, [
       el('div', {}, [el('span', { class: 'set-label' }, ['潮声混音']), el('small', {}, ['五轨滑块、预设、暖噪材质与交互轻响移到鱼缸窗口；按 Shift M 或从引潮台打开。'])]),
@@ -524,7 +526,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
     el('div', { class: 'set-card storage-card' }, [storageLine, el('p', { class: 'micro storage-note' }, ['设置仍在 aquarium.json；系统采样、剪切板历史与文件中转记录保存在本机 SQLite。潮汐匣重启后会恢复引用与已存入的副本；若系统清理了应用缓存，副本会退回“仅引用”，原件始终不动。'])]),
   ]));
 
-  const footer = el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.2']), '/ 像素礁石'])]);
+  const footer = el('footer', { class: 'set-footer' }, [saveState, el('span', { class: 'version' }, [el('b', {}, ['TIDE 0.2.3']), '/ 像素礁石'])]);
   root.append(el('main', { class: 'set-root' }, [titlebar, el('div', { class: 'set-shell' }, [nav, content]), footer]));
   // Reserve native titlebar drag space. Text selection remains available in the city field.
   titlebar.addEventListener('pointerdown', event => { if (event.target === titlebar || (event.target as HTMLElement).closest('.set-lockup,.set-header-note')) void bridge.windowAction('drag'); });

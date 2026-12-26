@@ -6,7 +6,9 @@ export interface Platform { os: string; capabilities: string[]; }
 export type ThermalState = 'nominal' | 'fair' | 'serious' | 'critical';
 export interface Snapshot {
   revision: number; sampledAt: string;
-  cpuPercent: number | null; memoryPercent: number | null; diskFreePercent: number | null;
+  cpuPercent: number | null; gpuPercent: number | null;
+  networkDownBps: number | null; networkUpBps: number | null;
+  memoryPercent: number | null; diskFreePercent: number | null;
   batteryPercent: number | null; charging: boolean | null; focusMinutes: number;
   /** Highest trusted CPU/SoC package or core reading in °C; null when unavailable. */
   deviceTempC?: number | null;
@@ -146,6 +148,10 @@ export interface Settings {
   tankScale: number;
   /** Whether the right-hand care rail is folded away to leave the water unobstructed. */
   railCollapsed: boolean;
+  /** Whether a subtle pale-blue water wash and slow current are painted over the transparent tank. */
+  showWater: boolean;
+  /** Whether the bitmap clock and the time in the status line are shown. */
+  showClock: boolean;
   /** Whether the top-right toolbar (rail toggle + drag grip) is hidden until the pointer reaches its corner. */
   topBarHidden: boolean;
   /** UI language preference. `system` follows the OS preferred-language list. */

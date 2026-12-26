@@ -37,6 +37,7 @@ pub struct AppState {
     memory_busy: Arc<AtomicBool>,
     typing: Arc<typing::Runtime>,
     sampler_stop: Arc<AtomicBool>,
+    shelf_prev_layer: Mutex<Option<Layer>>,
 }
 fn now() -> String { chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }
 
@@ -224,29 +225,64 @@ fn set_tank_layer(app: AppHandle, layer: Layer) -> Result<LayerState, String> { 
 #[tauri::command]
 fn set_shelf_open(app: AppHandle, open: bool) -> Result<(), String> {
     let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
-    window::present_shelf(&tank, open).map_err(|_| "无法切换潮汐匣窗口".to_string())?;
-    if open { window::sync_conch_layer(&app, false, false); }
-    if !open {
-        // The compact tray is temporarily normal level; restore the user's
-        // normal/floating choice when they return to the aquarium.
+    let state = app.state::<AppState>();
+    if open {
+        // Remember the exact layer so returning restores the user's choice.
         let current = tank_layer_state(app.clone())?;
-        if current.effective == Layer::Normal {
-            if let Ok(layer) = apply_tank_layer(&app, Layer::Floating) { let _ = app.emit("tank-layer", layer); }
+        *state.shelf_prev_layer.lock().unwrap_or_else(|p| p.into_inner()) = Some(current.effective);
+        window::present_shelf(&tank, true).map_err(|_| "无法打开潮汐匣窗口".to_string())?;
+        window::sync_conch_layer(&app, false, false);
+    } else {
+        window::present_shelf(&tank, false).map_err(|_| "无法切换潮汐匣窗口".to_string())?;
+        let prev = state.shelf_prev_layer.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if matches!(prev, Some(Layer::Floating) | Some(Layer::Surfaces)) {
+            if let Ok(layer) = apply_tank_layer(&app, prev.unwrap()) { let _ = app.emit("tank-layer", layer); }
         }
     }
     Ok(())
 }
 
-/// Start a native drag of the frameless tank window from the grab handle or brand badge.
+/// Open or focus the standalone resizable client window (pixel-crisp, standard decorations).
 #[tauri::command]
-fn begin_tank_drag(app: AppHandle) -> Result<(), String> {
-    let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
-    #[cfg(target_os = "macos")]
-    if let Ok(ptr) = tank.ns_window() {
-        unsafe { window::native_begin_drag(ptr as *mut std::ffi::c_void); }
+fn open_client_window(app: AppHandle) -> Result<(), String> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    if let Some(client) = app.get_webview_window("client") {
+        if client.is_minimized().unwrap_or(false) { let _ = client.unminimize(); }
+        let _ = client.show();
+        let _ = client.set_focus();
         return Ok(());
     }
-    tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
+    WebviewWindowBuilder::new(&app, "client", WebviewUrl::App("index.html?view=client".into()))
+        .title("潮汐窗 · 鱼缸客户端")
+        .inner_size(960.0, 840.0)
+        .min_inner_size(640.0, 560.0)
+        .resizable(true)
+        .decorations(true)
+        .transparent(false)
+        .visible(true)
+        .build()
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Keep the macOS native instant-drag monitor in sync with the pointer's hover target.
+#[tauri::command]
+fn arm_tank_drag(allowed: bool) {
+    window::DRAG_ARMED.store(allowed, Ordering::SeqCst);
+}
+
+/// Start a window drag on non-macOS platforms. On macOS the local monitor in
+/// `window.rs` starts AppKit's drag synchronously on the real `LeftMouseDown`,
+/// so the asynchronous IPC fallback is intentionally a no-op there.
+#[tauri::command]
+fn begin_tank_drag(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    { let _ = app; return Ok(()); }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let tank = app.get_webview_window("tank").ok_or("找不到鱼缸窗口")?;
+        tank.start_dragging().map_err(|_| "无法拖动鱼缸窗口".into())
+    }
 }
 
 /// Replace the macOS native drag hit-test with the actual DOM rectangles for
@@ -773,7 +809,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, fish_whisper_model, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, evolution_broadcast, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section, open_tank_mixer])
+        .invoke_handler(tauri::generate_handler![open_client_window, arm_tank_drag, tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, fish_whisper_model, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, evolution_broadcast, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section, open_tank_mixer])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
@@ -792,13 +828,14 @@ pub fn run() {
             let _ = ArtSlot::parse(serde_json::to_value(&manifest)?)?;
             let sampler_stop = Arc::new(AtomicBool::new(false));
             app.manage(AppState {
-                snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, device_temp_c: None, thermal_state: None, fan_rpm_percent: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "memory".into(), "disk".into(), "battery".into(), "charging".into(), "temperature".into(), "thermal-state".into()] }),
+                snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, gpu_percent: None, network_down_bps: None, network_up_bps: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, device_temp_c: None, thermal_state: None, fan_rpm_percent: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "gpu".into(), "memory".into(), "disk".into(), "battery".into(), "charging".into(), "temperature".into(), "thermal-state".into()] }),
                 environment: Mutex::new(Environment { weather: None, hint: None, updated_at: now() }),
                 worker: Arc::new(porter::Worker { inner: Mutex::new(ledger) }), porter_dir: Arc::new(cache_dir), art_manifest: Mutex::new(manifest),
                 layer_op: Mutex::new(()), _settings: build_store(app.handle())?,
                 db: database.clone(), db_path, clipboard: clipboard_runtime.clone(),
                 memory_busy: Arc::new(AtomicBool::new(false)), sampler_stop: sampler_stop.clone(),
                 typing: typing_runtime,
+                shelf_prev_layer: Mutex::new(None),
             });
             clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime);
             spawn_sampler(app.handle().clone(), sampler_stop);

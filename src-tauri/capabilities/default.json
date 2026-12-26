@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Tank, settings, conch and species windows. Native commands validate their own inputs.",
-  "windows": ["tank", "settings", "conch", "species"],
+  "description": "Tank, settings, client, conch and species windows. Native commands validate their own inputs.",
+  "windows": ["tank", "settings", "client", "conch", "species"],
   "permissions": [
     "core:default",
     "core:window:allow-show",

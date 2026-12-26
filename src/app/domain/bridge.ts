@@ -19,11 +19,13 @@ import type { FishWhisperModelFacts } from './daily-fish';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
-export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, memoryPercent: 46,
+export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPercent: 24, gpuPercent: 17,
+  networkDownBps: 184320, networkUpBps: 24576, memoryPercent: 46,
   diskFreePercent: 38, batteryPercent: 76, charging: false, deviceTempC: null, thermalState: null, fanRpmPercent: null,
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
+  showWater: false, showClock: true,
   topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false, typingCompanion: false, fishWhisper: true, fishWhisperModel: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
@@ -44,8 +46,8 @@ function clampLanguage(value: unknown): LanguagePreference { return value === 'z
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
  * and 1 (640×560); in-between persisted values snap to the nearest preset. */
 export const TANK_SCALE_DEFAULT = 0.5, TANK_SCALE_MIN = 0.5, TANK_SCALE_MAX = 1;
-/** Compact tray uses the same logical square as the pet preset; the user's tank preset is preserved. */
-export const SHELF_SCALE = 0.5;
+/** The drawer opens at the full 640×560 layout so its text remains readable; the user's tank preset is preserved. */
+export const SHELF_SCALE = 1;
 export function clampTankScale(scale: number): number {
   if (!Number.isFinite(scale)) return TANK_SCALE_DEFAULT;
   return scale >= 0.75 ? TANK_SCALE_MAX : TANK_SCALE_MIN;
@@ -87,7 +89,11 @@ function previewTide(): Snapshot {
   const chargingRaw = params.get('charging');
   const charging = chargingRaw === null ? undefined : chargingRaw === '1' || chargingRaw === 'true' ? true : chargingRaw === '0' || chargingRaw === 'false' ? false : undefined;
   const errors = params.has('tempFail') ? ['temperature'] : [];
-  return { ...MOCK_SNAPSHOT, revision: Date.now(), cpuPercent: cpu === undefined ? Math.round(13 + cycle * 21) : cpu,
+  return { ...MOCK_SNAPSHOT, revision: Date.now(),
+    cpuPercent: cpu === undefined ? Math.round(13 + cycle * 21) : cpu,
+    gpuPercent: Math.round(8 + cycle * 29),
+    networkDownBps: Math.round(12000 + cycle * 260000),
+    networkUpBps: Math.round(2000 + cycle * 42000),
     memoryPercent: memory === undefined ? Math.round(39 + cycle * 11) : memory,
     diskFreePercent: disk === undefined ? 38 : disk,
     batteryPercent: battery === undefined ? Math.max(24, 83 - Math.round(minute * .024)) : battery,
@@ -391,6 +397,11 @@ export async function getWeather(city: string | null): Promise<Environment> {
   return { weather: city ? 'rain' : null, hint: city ? `${city} · 22°C` : null, updatedAt: '' };
 }
 
+/** Keep the native instant-drag monitor in sync with the pointer's hover target. */
+export async function armTankDrag(allowed: boolean): Promise<void> {
+  if (isTauri()) await invoke('arm_tank_drag', { allowed });
+}
+/** Non-macOS drag fallback; macOS starts the drag synchronously in the native monitor. */
 export async function beginTankDrag(): Promise<void> {
   if (isTauri()) await invoke('begin_tank_drag');
 }
@@ -399,13 +410,17 @@ export interface TankDragRegion { x: number; y: number; width: number; height: n
 export async function setTankDragRegions(regions: TankDragRegion[]): Promise<void> {
   if (isTauri()) await invoke('set_tank_drag_regions', { regions });
 }
-export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings'): Promise<void> {
-  if (!isTauri()) return;
+export async function windowAction(action: 'minimize' | 'close' | 'drag' | 'openSettings' | 'openClient'): Promise<void> {
+  if (!isTauri()) {
+    if (action === 'openClient') window.open('?view=client', '_blank');
+    return;
+  }
+  if (action === 'openClient') { await invoke('open_client_window'); return; }
   const current = getCurrentWindow();
   if (action === 'drag') { await current.startDragging(); return; }
   if (action === 'minimize') { await current.minimize(); return; }
   if (action === 'close') {
-    if (current.label === 'settings' || current.label === 'species') { await current.close(); return; }
+    if (current.label === 'settings' || current.label === 'species' || current.label === 'client') { await current.close(); return; }
     const settings = (await getAllWindows()).find(w => w.label === 'settings');
     if (settings && await settings.isVisible()) { await settings.setFocus(); return; }
     await current.close();

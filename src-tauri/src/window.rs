@@ -11,6 +11,10 @@ use tauri_plugin_store::StoreExt;
 static USER_POSITION: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 static RECORD_MOVES: AtomicBool = AtomicBool::new(true);
 static DRAG_REGIONS: std::sync::Mutex<Vec<crate::drag_region::DragRect>> = std::sync::Mutex::new(Vec::new());
+/// Kept in sync by the web view as the pointer moves: true over the canvas,
+/// the toolbar's blank space, the metrics bar and other drag-friendly areas.
+/// Read synchronously on the real `LeftMouseDown`, so dragging starts at once.
+pub static DRAG_ARMED: AtomicBool = AtomicBool::new(true);
 
 /// IPC shape for the current DOM drag affordances, in logical viewport points.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -33,13 +37,22 @@ fn drag_region_at(x: f64, y: f64) -> bool {
 }
 
 /// The compact tray uses the 320×280 desktop-pet footprint, never enlarging it.
-pub const SHELF_SCALE: f64 = MIN_TANK_SCALE;
+pub const SHELF_SCALE: f64 = MAX_TANK_SCALE;
 
-/// Unscaled tank size in logical points (a 2× backing for the 320×280 pixel grid).
-/// Must stay equal to `tauri.conf.json` (`windows[0].width/height`) and to
-/// `.tide-root` in `src/components/tank.ts`.
+/// The aquarium keeps its 640×560 logical layout (a 2× backing for the
+/// 320×280 pixel grid) and scales with the tank preset. The tip band above and
+/// the two-row metrics bar below the tank stay at a fixed readable physical size
+/// in both presets, so the window is `TANK_WIDTH * scale` by
+/// `TANK_HEIGHT * scale + TIP_HEIGHT + METRICS_HEIGHT`. Must stay in sync with
+/// `tauri.conf.json` (`windows[0].width/height`) and `.tide-root` in `tank.ts`.
+const TIP_HEIGHT: f64 = 44.0;
+const METRICS_HEIGHT: f64 = 44.0;
 const TANK_WIDTH: f64 = 640.0;
 const TANK_HEIGHT: f64 = 560.0;
+
+fn window_size(scale: f64) -> (f64, f64) {
+    (TANK_WIDTH * scale, TANK_HEIGHT * scale + TIP_HEIGHT + METRICS_HEIGHT)
+}
 /// Gap kept between the tank and the right/bottom edge of the work area.
 const TANK_MARGIN: f64 = 13.0;
 /// Scale used when nothing has been persisted yet: the desktop-pet size.
@@ -55,6 +68,7 @@ pub fn clamp_scale(scale: f64) -> f64 {
 
 #[cfg(target_os = "macos")]
 mod native_tank {
+    use std::sync::atomic::Ordering;
     use objc2::msg_send;
     use objc2_app_kit::{NSColor, NSWindow, NSWindowCollectionBehavior as Behavior, NSWindowLevel, NSStatusWindowLevel};
     use std::ffi::c_void;
@@ -107,7 +121,7 @@ mod native_tank {
             // AppKit's locationInWindow has a bottom-left origin; DOM rects use top-left.
             let x = loc.x;
             let y = frame.size.height - loc.y;
-            if super::drag_region_at(x, y) {
+            if super::DRAG_ARMED.load(Ordering::SeqCst) || super::drag_region_at(x, y) {
                 win.performWindowDragWithEvent(event);
                 return std::ptr::null_mut();
             }
@@ -135,7 +149,7 @@ mod native_tank {
         if event_window.windowNumber() != window.windowNumber() { return; }
         let loc = event.locationInWindow();
         let y = window.frame().size.height - loc.y;
-        if !super::drag_region_at(loc.x, y) { return; }
+        if !super::DRAG_ARMED.load(Ordering::SeqCst) && !super::drag_region_at(loc.x, y) { return; }
         window.performWindowDragWithEvent(&event);
     }
 }
@@ -156,8 +170,7 @@ pub fn resize(tank: &WebviewWindow, scale: f64, initial_park: bool) -> Result<()
     let work_y = work.position.y as f64 / factor;
     let work_width = work.size.width as f64 / factor;
     let work_height = work.size.height as f64 / factor;
-    let width = TANK_WIDTH * scale;
-    let height = TANK_HEIGHT * scale;
+    let (width, height) = window_size(scale);
     let current = tank.inner_size()?.to_logical::<f64>(factor);
     let same_size = (current.width - width).abs() < 1.0 && (current.height - height).abs() < 1.0;
     if same_size && !initial_park { return Ok(()); }
@@ -192,8 +205,8 @@ pub fn present_shelf(tank: &WebviewWindow, open: bool) -> Result<(), Box<dyn std
     if !open {
         // Do not reposition the aquarium when restoring from the tray. The saved
         // preset is the user's size, not the tray's temporary compact size.
-        let scale = stored_scale(&tank.app_handle());
-        tank.set_size(tauri::LogicalSize::new(TANK_WIDTH * scale, TANK_HEIGHT * scale))?;
+        let (width, height) = window_size(stored_scale(&tank.app_handle()));
+        tank.set_size(tauri::LogicalSize::new(width, height))?;
         return Ok(());
     }
     resize(tank, SHELF_SCALE, false)?;

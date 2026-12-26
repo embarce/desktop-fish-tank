@@ -13,7 +13,7 @@ test('the conch has one generous hit square at both scales and never steals scen
     await page.goto('/'); await page.evaluate(() => document.fonts.ready);
     const box = (await page.locator('.aquarium canvas').boundingBox())!;
     const tag = page.locator('.weather-tag');
-    await page.mouse.move(at(box, 104, 240).x, at(box, 104, 240).y);
+    await page.mouse.move(at(box, 104, 212).x, at(box, 104, 212).y);
     await expect(tag).toHaveText('神奇海螺 · 轻点问一句');
     const conchBox = await page.locator('.conch-hit').boundingBox();
     expect(conchBox).not.toBeNull();

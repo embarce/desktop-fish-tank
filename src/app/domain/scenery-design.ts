@@ -99,7 +99,7 @@ function sceneryObject(kind: SceneryObjectKind, x: number, y: number, enabled = 
 export function defaultSceneryObjects(): SceneryObject[] {
   return [
     sceneryObject('shipwreck', 236, 205, false, 'back'),
-    sceneryObject('conch', 94, 232, true, 'front'),
+    sceneryObject('conch', 94, 204, true, 'front'),
     sceneryObject('pillar-west', 136, 72, true, 'back'),
     sceneryObject('pillar-east', 206, 98, true, 'back'),
   ];

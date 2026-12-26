@@ -2,7 +2,7 @@
 
 `0.2.0` 起，发版走 **GitHub Actions 自动构建**：把版本号升好、合并代码后推送 `v*` tag（如 `v0.2.1`），`.github/workflows/release.yml` 会在 macOS / Windows runner 上分别构建，并把 DMG、NSIS 安装包与自动生成的 `SHA256SUMS.txt` 汇总进一个**草稿 Release**（附自动 release notes）。到 Releases 页面确认草稿、补充说明后发布即可。两个平台的包**均不携带代码签名证书**，用户首次打开需按 [INSTALL.md](INSTALL.md) 放行。
 
-也可以不手动推 tag：在 GitHub Actions 打开 **Release (unsigned)** → **Run workflow**，选择分支并填写 `tag`（默认 `v0.2.1`）；`draft` 默认保持勾选（创建草稿），取消勾选则构建完成后直接发布。工作流会先校验 `tag` 与 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 的版本一致，不一致会直接失败，避免产物版本与 Release 标题错位。
+也可以不手动推 tag：在 GitHub Actions 打开 **Release (unsigned)** → **Run workflow**，选择分支并填写 `tag`（默认 `v0.2.3`）；`draft` 默认保持勾选（创建草稿），取消勾选则构建完成后直接发布。工作流会先校验 `tag` 与 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 的版本一致，不一致会直接失败，避免产物版本与 Release 标题错位。
 
 ## 发布说明
 
