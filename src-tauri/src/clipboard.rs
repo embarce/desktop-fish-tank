@@ -137,7 +137,7 @@ pub fn poll_once(db: &Database, runtime: &Runtime) -> Option<u64> {
 /// Background text history only. File references are read explicitly from the
 /// Shelf button: we must not enumerate file/promise pasteboard items on a timer
 /// while Finder, download apps or WeChat use the same pasteboard for Save As.
-pub fn spawn_watcher(app: AppHandle, db: Arc<Database>, runtime: Arc<Runtime>) {
+pub fn spawn_watcher(app: AppHandle, db: Arc<Database>, runtime: Arc<Runtime>, companion: Arc<crate::typing::Runtime>) {
     if !runtime.watching() { return; }
     let watcher_runtime = runtime.clone();
     let spawned = std::thread::Builder::new().name("tide-clipboard".into()).spawn(move || {
@@ -145,6 +145,12 @@ pub fn spawn_watcher(app: AppHandle, db: Arc<Database>, runtime: Arc<Runtime>) {
             if watcher_runtime.stop.load(Ordering::SeqCst) { break; }
             if poll_once(&db, &watcher_runtime).is_some() {
                 if let Ok(entries) = history(&db, None) { let _ = app.emit(HISTORY_EVENT, entries); }
+                // One accepted plain-text copy feeds the writing-companion counter; no content is shared.
+                if let Some(bands) = companion.record_copy_at(crate::typing::now_ms()) {
+                    let _ = app.emit(crate::typing::MILESTONE_EVENT, serde_json::json!({
+                        "count": 1, "rhythm": bands.rhythm, "volume": bands.volume, "bloom": bands.bloom
+                    }));
+                }
             }
             // Sleep in short slices so shutdown is prompt.
             for _ in 0..13 {

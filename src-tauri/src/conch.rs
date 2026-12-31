@@ -115,6 +115,33 @@ fn normalize_base_url(raw: &str) -> Result<String, ConchFailure> {
 
 fn endpoint(base: &str, path: &str) -> String { format!("{}/{}", base.trim_end_matches('/'), path) }
 
+/// Where the last successful save put the API key. Recorded in the
+/// non-secret conch settings so status can tell whether the key is usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyStore {
+    Keychain,
+    File,
+    Keyless,
+}
+
+impl KeyStore {
+    fn as_str(self) -> &'static str {
+        match self {
+            KeyStore::Keychain => "keychain",
+            KeyStore::File => "file",
+            KeyStore::Keyless => "none",
+        }
+    }
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw {
+            Some("keychain") => Some(KeyStore::Keychain),
+            Some("file") => Some(KeyStore::File),
+            Some("none") => Some(KeyStore::Keyless),
+            _ => None,
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ *
  * Credential store
  *
@@ -122,35 +149,35 @@ fn endpoint(base: &str, path: &str) -> String { format!("{}/{}", base.trim_end_m
  * when a request actually needs it. Development builds use a 0600 file in
  * the app data directory instead: ad-hoc signed dev binaries get a new code
  * hash on every rebuild, so macOS would otherwise ask for keychain access
- * on every launch. Plain-text fallback for release builds is never allowed.
+ * on every launch. macOS release builds keep the Keychain as primary and
+ * fall back to a private 0600 file when the entry cannot be read or updated
+ * (unsigned/ad-hoc releases hit the same code-hash problem).
  * ------------------------------------------------------------------ */
 
-#[cfg(debug_assertions)]
-mod keychain {
+#[cfg(any(debug_assertions, target_os = "macos"))]
+mod key_file {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use tauri::Manager;
 
-    const DEV_KEY_FILE: &str = "conch.dev.key";
-
-    fn path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    pub fn path(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
         let dir = app.path().app_data_dir().map_err(|_| "找不到本机应用数据目录".to_owned())?;
-        Ok(dir.join(DEV_KEY_FILE))
+        Ok(dir.join(name))
     }
-    fn read_file(file: &Path) -> Result<Option<String>, String> {
+    pub fn read(file: &Path) -> Result<Option<String>, String> {
         match fs::read_to_string(file) {
             Ok(text) => {
                 let key = text.trim();
                 Ok((!key.is_empty()).then(|| key.to_owned()))
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err("暂时读不到开发期的本地密钥文件".into()),
+            Err(_) => Err("暂时读不到本机密钥文件".into()),
         }
     }
-    fn write_file(file: &Path, key: &str) -> Result<(), String> {
+    pub fn write(file: &Path, key: &str) -> Result<(), String> {
         if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent).map_err(|_| "暂时无法创建开发期密钥目录".to_owned())?;
+            fs::create_dir_all(parent).map_err(|_| "暂时无法创建本机密钥目录".to_owned())?;
         }
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -159,28 +186,23 @@ mod keychain {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut handle = options.open(file).map_err(|_| "暂时无法写入开发期密钥文件".to_owned())?;
+        let mut handle = options.open(file).map_err(|_| "暂时无法写入本机密钥文件".to_owned())?;
         // Truncating an existing file keeps its old mode, so tighten it explicitly.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(file, fs::Permissions::from_mode(0o600))
-                .map_err(|_| "暂时无法收紧开发期密钥文件权限".to_owned())?;
+                .map_err(|_| "暂时无法收紧本机密钥文件权限".to_owned())?;
         }
-        handle.write_all(key.as_bytes()).map_err(|_| "暂时无法写入开发期密钥文件".to_owned())
+        handle.write_all(key.as_bytes()).map_err(|_| "暂时无法写入本机密钥文件".to_owned())
     }
-    fn erase_file(file: &Path) -> Result<(), String> {
+    pub fn erase(file: &Path) -> Result<(), String> {
         match fs::remove_file(file) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err("暂时无法清除开发期密钥文件".into()),
+            Err(_) => Err("暂时无法清除本机密钥文件".into()),
         }
     }
-
-    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(read_file(&path(app)?)?.is_some()) }
-    pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> { read_file(&path(app)?) }
-    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> { write_file(&path(app)?, key) }
-    pub fn erase(app: &tauri::AppHandle) -> Result<(), String> { erase_file(&path(app)?) }
 
     #[cfg(test)]
     mod tests {
@@ -193,11 +215,11 @@ mod keychain {
         }
 
         #[test]
-        fn dev_key_file_roundtrips_and_stays_owner_only() {
+        fn key_file_roundtrips_and_stays_owner_only() {
             let file = temp_file();
-            assert_eq!(read_file(&file).unwrap(), None);
-            write_file(&file, "sk-dev-first").unwrap();
-            assert_eq!(read_file(&file).unwrap().as_deref(), Some("sk-dev-first"));
+            assert_eq!(read(&file).unwrap(), None);
+            write(&file, "sk-dev-first").unwrap();
+            assert_eq!(read(&file).unwrap().as_deref(), Some("sk-dev-first"));
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -205,28 +227,88 @@ mod keychain {
                 assert_eq!(mode, 0o600);
                 // Rewriting an existing loose file must tighten it again.
                 fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-                write_file(&file, "sk-dev-second").unwrap();
+                write(&file, "sk-dev-second").unwrap();
                 let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
                 assert_eq!(mode, 0o600);
             }
-            assert_eq!(read_file(&file).unwrap().as_deref(), Some("sk-dev-second"));
-            erase_file(&file).unwrap();
-            assert_eq!(read_file(&file).unwrap(), None);
-            erase_file(&file).unwrap();
+            assert_eq!(read(&file).unwrap().as_deref(), Some("sk-dev-second"));
+            erase(&file).unwrap();
+            assert_eq!(read(&file).unwrap(), None);
+            erase(&file).unwrap();
         }
     }
 }
 
+#[cfg(debug_assertions)]
+mod keychain {
+    use super::{key_file, KeyStore};
+    use std::path::PathBuf;
+
+    const DEV_KEY_FILE: &str = "conch.dev.key";
+
+    fn path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+        key_file::path(app, DEV_KEY_FILE)
+    }
+    pub fn local_file_present(app: &tauri::AppHandle) -> bool {
+        path(app).and_then(|file| key_file::read(&file)).map(|key| key.is_some()).unwrap_or(false)
+    }
+    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(local_file_present(app)) }
+    pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> { key_file::read(&path(app)?) }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<KeyStore, String> {
+        key_file::write(&path(app)?, key)?;
+        Ok(KeyStore::File)
+    }
+    pub fn erase(app: &tauri::AppHandle) -> Result<(), String> { key_file::erase(&path(app)?) }
+}
+
 #[cfg(all(not(debug_assertions), target_os = "macos"))]
 mod keychain {
-    use super::{ACCOUNT, SERVICE};
+    use super::{key_file, KeyStore, ACCOUNT, SERVICE};
+    use core_foundation_sys::base::{CFRelease, CFTypeRef, OSStatus};
+    use core_foundation_sys::dictionary::{CFDictionaryGetValue, CFDictionaryRef};
+    use core_foundation_sys::string::CFStringRef;
     use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
     use security_framework::passwords::{delete_generic_password, generic_password, set_generic_password, PasswordOptions};
+    use security_framework_sys::code_signing::{SecCodeCopySelf, SecCodeRef};
+    use std::path::PathBuf;
 
+    /// Fallback for executables without a stable code signature: the Keychain
+    /// entry is bound to the code hash, so after a rebuild macOS may refuse to
+    /// read or update it. This private file keeps the connection usable.
+    const LOCAL_KEY_FILE: &str = "conch.key";
+    const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
+
+    extern "C" {
+        fn SecCodeCopySigningInformation(code: SecCodeRef, flags: u32, info: *mut CFDictionaryRef) -> OSStatus;
+        static kSecCodeInfoTeamIdentifier: CFStringRef;
+    }
+
+    /// A Developer ID signature carries a TeamIdentifier, so the Keychain ACL
+    /// stays valid across app updates. Ad-hoc/unsigned builds have none: their
+    /// Keychain entries break on every rebuild, so skip the Keychain entirely
+    /// and use the private file (also avoids macOS authorization prompts).
+    fn keychain_identity_is_stable() -> bool {
+        static STABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *STABLE.get_or_init(|| unsafe {
+            let mut code: SecCodeRef = std::ptr::null_mut();
+            if SecCodeCopySelf(0, &mut code) != 0 || code.is_null() { return false; }
+            let mut info: CFDictionaryRef = std::ptr::null_mut();
+            let status = SecCodeCopySigningInformation(code, K_SEC_CS_SIGNING_INFORMATION, &mut info);
+            CFRelease(code as CFTypeRef);
+            if status != 0 || info.is_null() { return false; }
+            let team = CFDictionaryGetValue(info, kSecCodeInfoTeamIdentifier as *const std::ffi::c_void);
+            let stable = !team.is_null();
+            CFRelease(info as CFTypeRef);
+            stable
+        })
+    }
+
+    fn local_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+        key_file::path(app, LOCAL_KEY_FILE)
+    }
     /// Attribute-only lookup: the secret is never decrypted, so macOS does not
     /// raise the keychain authorization prompt just to report connection status.
-    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> {
-        let _ = app;
+    fn keychain_exists() -> Result<bool, String> {
         let found = ItemSearchOptions::new()
             .class(ItemClass::generic_password())
             .service(SERVICE)
@@ -241,31 +323,58 @@ mod keychain {
             Err(_) => Err("暂时读不到系统钥匙串".into()),
         }
     }
-    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
-        let _ = app;
-        set_generic_password(SERVICE, ACCOUNT, key.as_bytes()).map_err(|_| "这台机器暂时不能安全保存密钥：系统钥匙串不可用".into())
+    pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> {
+        if local_file_present(app) { return Ok(true); }
+        keychain_exists()
+    }
+    pub fn local_file_present(app: &tauri::AppHandle) -> bool {
+        local_path(app).and_then(|file| key_file::read(&file)).map(|key| key.is_some()).unwrap_or(false)
     }
     pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> {
-        let _ = app;
+        // The fallback file wins when present: it is only written after a
+        // Keychain failure, and a stale Keychain entry must not shadow it.
+        if let Ok(Some(key)) = local_path(app).and_then(|file| key_file::read(&file)) {
+            return Ok(Some(key));
+        }
         match generic_password(PasswordOptions::new_generic_password(SERVICE, ACCOUNT)) {
             Ok(bytes) => String::from_utf8(bytes).ok().map(Some).ok_or_else(|| "钥匙串里的密钥格式不可读".into()),
             Err(err) if err.code() == -25300 => Ok(None), // errSecItemNotFound
             Err(_) => Err("暂时读不到系统钥匙串".into()),
         }
     }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<KeyStore, String> {
+        // Only a stably signed build may use the Keychain; unsigned/ad-hoc
+        // builds always use the 0600 file so the key survives app updates
+        // without Keychain prompts.
+        if keychain_identity_is_stable() && set_generic_password(SERVICE, ACCOUNT, key.as_bytes()).is_ok() {
+            if let Ok(file) = local_path(app) { let _ = key_file::erase(&file); }
+            return Ok(KeyStore::Keychain);
+        }
+        // A signed build can still fail here (locked Keychain etc.). Do not
+        // prompt again by deleting the old entry: `read` prefers the fallback
+        // file, and "移除连接" cleans both stores.
+        key_file::write(&local_path(app)?, key)?;
+        Ok(KeyStore::File)
+    }
     pub fn erase(app: &tauri::AppHandle) -> Result<(), String> {
-        let _ = app;
-        match delete_generic_password(SERVICE, ACCOUNT) {
+        let file_result = local_path(app).and_then(|file| key_file::erase(&file));
+        let keychain_result = match delete_generic_password(SERVICE, ACCOUNT) {
             Ok(()) => Ok(()),
             Err(err) if err.code() == -25300 => Ok(()),
-            Err(_) => Err("暂时无法清除系统钥匙串条目".into()),
+            Err(_) => Err("暂时无法清除系统钥匙串条目".to_owned()),
+        };
+        match (file_result, keychain_result) {
+            // A leftover unreadable Keychain item must not block disconnecting.
+            (Ok(()), _) => Ok(()),
+            (Err(file_error), Ok(())) => Err(file_error),
+            (Err(file_error), Err(keychain_error)) => Err(format!("{keychain_error}，{file_error}")),
         }
     }
 }
 
 #[cfg(all(not(debug_assertions), target_os = "windows"))]
 mod keychain {
-    use super::{ACCOUNT, SERVICE};
+    use super::{KeyStore, ACCOUNT, SERVICE};
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
 
@@ -273,7 +382,8 @@ mod keychain {
         format!("{SERVICE}/{ACCOUNT}").encode_utf16().chain(std::iter::once(0)).collect()
     }
     pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(read(app)?.is_some()) }
-    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
+    pub fn local_file_present(_app: &tauri::AppHandle) -> bool { false }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<KeyStore, String> {
         let _ = app;
         // CREDENTIALW.TargetName is a mutable PWSTR, unlike the const PCWSTR the
         // query functions take — write through an owned, nul-terminated buffer.
@@ -285,7 +395,8 @@ mod keychain {
         cred.CredentialBlobSize = bytes.len() as u32;
         cred.CredentialBlob = bytes.as_ptr() as *mut u8;
         cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
-        unsafe { CredWriteW(&cred, 0).map_err(|_| "这台机器暂时不能安全保存密钥：Windows 凭据管理器不可用".into()) }
+        unsafe { CredWriteW(&cred, 0).map_err(|_| "这台机器暂时不能安全保存密钥：Windows 凭据管理器不可用".to_owned())?; }
+        Ok(KeyStore::Keychain)
     }
     pub fn read(app: &tauri::AppHandle) -> Result<Option<String>, String> {
         let _ = app;
@@ -315,7 +426,7 @@ mod keychain {
 
 #[cfg(all(not(debug_assertions), not(any(target_os = "macos", target_os = "windows"))))]
 mod keychain {
-    use super::{ACCOUNT, SERVICE};
+    use super::{KeyStore, ACCOUNT, SERVICE};
     use std::io::Write;
 
     fn run(args: &[&str], input: Option<&str>) -> Result<Option<String>, String> {
@@ -332,11 +443,12 @@ mod keychain {
         Ok(String::from_utf8(output.stdout).ok().map(|text| text.trim_end_matches(['\r', '\n']).to_owned()))
     }
     pub fn exists(app: &tauri::AppHandle) -> Result<bool, String> { Ok(read(app)?.is_some()) }
-    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
+    pub fn local_file_present(_app: &tauri::AppHandle) -> bool { false }
+    pub fn store(app: &tauri::AppHandle, key: &str) -> Result<KeyStore, String> {
         let _ = app;
         // Password goes over stdin, never in argv.
         match run(&["store", "--label=潮汐窗 · API Key", "service", SERVICE, "account", ACCOUNT], Some(key))? {
-            Some(_) => Ok(()),
+            Some(_) => Ok(KeyStore::Keychain),
             None => Err("这台机器暂时不能安全保存密钥：Secret Service 不可用".into()),
         }
     }
@@ -604,10 +716,30 @@ fn stored_string(entry: &Value, key: &str) -> Option<String> {
     entry.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-fn write_conch_store(store: &ConchStore, base_url: Option<&str>, model: Option<&str>, verified: bool, note: Option<&str>, max_tokens: u32, temperature: Option<f64>) -> Result<(), String> {
-    let value = json!({ "baseUrl": base_url, "model": model, "verified": verified, "note": note, "maxTokens": max_tokens, "temperature": temperature });
+fn write_conch_store(store: &ConchStore, base_url: Option<&str>, model: Option<&str>, verified: bool, note: Option<&str>, max_tokens: u32, temperature: Option<f64>, key_store: Option<KeyStore>) -> Result<(), String> {
+    let mut value = json!({ "baseUrl": base_url, "model": model, "verified": verified, "note": note, "maxTokens": max_tokens, "temperature": temperature });
+    if let Some(kind) = key_store { value["keyStore"] = json!(kind.as_str()); }
     store.set("conch", value);
     store.save().map_err(|e| e.to_string())
+}
+
+fn conch_state(configured: bool, verified: bool, key_usable: bool) -> &'static str {
+    if !configured { "unconfigured" } else if verified && key_usable { "connected" } else { "needs-check" }
+}
+
+/// Whether the key recorded by the last successful save can still be used.
+/// `KeyStore::File` is checked on disk (silent); `KeyStore::Keychain` only
+/// checks attributes so status never triggers a keychain password prompt.
+/// Legacy configs without a marker keep their old behaviour on Windows/Linux;
+/// on macOS release a leftover Keychain item may belong to an older unsigned
+/// binary, so it is reported as needing a check instead of falsely connected.
+fn key_available(app: &tauri::AppHandle, entry: &Value, key_present: bool) -> bool {
+    match KeyStore::parse(entry.get("keyStore").and_then(Value::as_str)) {
+        Some(KeyStore::File) => keychain::local_file_present(app),
+        Some(KeyStore::Keychain) => key_present,
+        Some(KeyStore::Keyless) => true,
+        None => if key_present { !cfg!(all(target_os = "macos", not(debug_assertions))) } else { true },
+    }
 }
 
 pub fn status(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
@@ -616,27 +748,32 @@ pub fn status(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     let base_url = stored_string(&entry, "baseUrl");
     let model = stored_string(&entry, "model");
     let (max_tokens, temperature) = stored_params(&entry);
-    // Presence only: macOS release builds read keychain attributes without
-    // decrypting the secret, and dev builds check the local file. An empty key
-    // is valid for local endpoints, so a missing key never fails status here.
+    // Presence only: never decrypt the secret or prompt just to report status.
     let key_present = keychain::exists(app).unwrap_or(false);
+    let key_usable = key_available(app, &entry, key_present);
     let configured = base_url.is_some() && (model.is_some() || key_present);
     let verified = entry.get("verified").and_then(Value::as_bool).unwrap_or(false);
     let note = entry.get("note").and_then(Value::as_str).map(str::to_owned);
-    let state = if !configured { "unconfigured" } else if verified { "connected" } else { "needs-check" };
+    let state = conch_state(configured, verified, key_usable);
     Ok(ConchStatus { configured, base_url: if configured { base_url } else { None }, model: if configured { model } else { None }, max_tokens, temperature, state: state.into(), note: if configured { note } else { None } })
 }
 
 /// Decide which key a save actually uses. Blank means "keep the saved key" —
 /// unless the Base URL changed, where re-entering is required so an old key is
-/// never silently sent to a new address.
-fn resolve_key_on_save(candidate: &str, stored_base: Option<&str>, new_base: &str, previous_key: Option<&str>) -> Result<String, ConchFailure> {
+/// never silently sent to a new address. If the old key cannot be read, a
+/// non-empty candidate still proceeds; a blank candidate asks for re-entry
+/// (only a never-configured connection may be saved as keyless).
+fn resolve_key_on_save(candidate: &str, stored_base: Option<&str>, new_base: &str, previous_key: Result<Option<String>, String>) -> Result<String, ConchFailure> {
     if !candidate.is_empty() { return Ok(candidate.to_owned()); }
-    if stored_base == Some(new_base) { return Ok(previous_key.unwrap_or_default().to_owned()); }
-    if previous_key.is_some() {
-        return Err(fail("key-required", "Base URL 已经更换，请重新填写 API Key；旧密钥不会自动发往新地址。"));
+    match previous_key {
+        Ok(Some(old)) => {
+            if stored_base == Some(new_base) { Ok(old) }
+            else { Err(fail("key-required", "Base URL 已经更换，请重新填写 API Key；旧密钥不会自动发往新地址。")) }
+        }
+        Ok(None) => Ok(String::new()),
+        Err(_) if stored_base.is_none() => Ok(String::new()),
+        Err(message) => Err(fail("keychain-unavailable", format!("{message}，请重新填写 API Key 后再保存。"))),
     }
-    Ok(String::new())
 }
 
 /// Validate a candidate base URL/key/model with one short real generation request,
@@ -649,8 +786,10 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
     let store = conch_store(&app)?;
     let previous = conch_entry(&store);
     let stored_base = stored_string(&previous, "baseUrl");
-    let previous_key = cached_key(&app).map_err(|message| fail("keychain-unavailable", message))?;
-    let key = resolve_key_on_save(api_key.trim(), stored_base.as_deref(), &base, previous_key.as_deref())?;
+    // A failed read must not block saving a freshly entered key: the candidate
+    // is validated and written even when the old entry is unreadable.
+    let previous_key = cached_key(&app);
+    let key = resolve_key_on_save(api_key.trim(), stored_base.as_deref(), &base, previous_key.clone())?;
     validate_key(&key)?;
     let (max_tokens, temperature) = (sanitize_max_tokens(max_tokens), sanitize_temperature(temperature));
     let candidate_model = model.trim();
@@ -662,17 +801,26 @@ pub async fn save_config(app: tauri::AppHandle, base_url: String, api_key: Strin
     let test_messages = vec![json!({ "role": "user", "content": "只回一个字：在" })];
     let _ = post_chat(&base, &key, &resolved_model, test_messages, 16, None, TEST_TIMEOUT)?;
     // Success: replace credential and store together; restore the old key if saving fails.
-    let key_result = if key.is_empty() { keychain::erase(&app) } else { keychain::store(&app, &key) };
-    key_result.map_err(|message| fail("keychain-unavailable", message))?;
+    let key_store = if key.is_empty() {
+        keychain::erase(&app).map_err(|message| fail("keychain-unavailable", message))?;
+        KeyStore::Keyless
+    } else {
+        keychain::store(&app, &key).map_err(|message| fail("keychain-unavailable", message))?
+    };
     remember_key((!key.is_empty()).then(|| key.clone()));
-    if let Err(error) = write_conch_store(&store, Some(&base), Some(&resolved_model), true, Some("已通过真实请求验证"), max_tokens, temperature) {
+    if let Err(error) = write_conch_store(&store, Some(&base), Some(&resolved_model), true, Some("已通过真实请求验证"), max_tokens, temperature, Some(key_store)) {
         let (previous_max, previous_temp) = stored_params(&previous);
-        match previous_key {
-            Some(old) => { let _ = keychain::store(&app, &old); remember_key(Some(old)); }
-            None => { let _ = keychain::erase(&app); remember_key(None); }
+        // Only a readable previous key can be restored; an unreadable one is
+        // left alone so it cannot clobber the store that just succeeded.
+        if let Ok(old_key) = previous_key {
+            match old_key {
+                Some(old) => { let _ = keychain::store(&app, &old); remember_key(Some(old)); }
+                None => { let _ = keychain::erase(&app); remember_key(None); }
+            }
         }
+        let previous_store = KeyStore::parse(previous.get("keyStore").and_then(Value::as_str));
         let _ = write_conch_store(&store, stored_string(&previous, "baseUrl").as_deref(), stored_string(&previous, "model").as_deref(),
-            previous.get("verified").and_then(Value::as_bool).unwrap_or(false), previous.get("note").and_then(Value::as_str), previous_max, previous_temp);
+            previous.get("verified").and_then(Value::as_bool).unwrap_or(false), previous.get("note").and_then(Value::as_str), previous_max, previous_temp, previous_store);
         return Err(fail("store-unavailable", format!("已验证，但没能保存设置：{error}")));
     }
     next_generation();
@@ -683,9 +831,21 @@ pub fn remove_config(app: &tauri::AppHandle) -> Result<ConchStatus, String> {
     let store = conch_store(app).map_err(|e| e.message)?;
     keychain::erase(app)?;
     remember_key(None);
-    write_conch_store(&store, None, None, false, None, MAX_OUTPUT_TOKENS, None)?;
+    write_conch_store(&store, None, None, false, None, MAX_OUTPUT_TOKENS, None, Some(KeyStore::Keyless))?;
     next_generation();
     status(app)
+}
+
+/// Resolve the key for an outbound request. A connection saved as keyless
+/// never touches the credential store, so a stale unreadable Keychain entry
+/// cannot block a local unauthenticated endpoint.
+fn request_key(app: &tauri::AppHandle, entry: &Value) -> Result<String, ConchFailure> {
+    if KeyStore::parse(entry.get("keyStore").and_then(Value::as_str)) == Some(KeyStore::Keyless) {
+        return Ok(String::new());
+    }
+    let key = cached_key(app).map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
+    validate_key(&key)?;
+    Ok(key)
 }
 
 /// One short turn. No fixed persona/system prompt, bounded context, optional images.
@@ -698,15 +858,14 @@ pub async fn ask(app: tauri::AppHandle, messages: Vec<ConchMessage>) -> Result<C
     let entry = conch_entry(&store);
     let base = stored_string(&entry, "baseUrl").ok_or_else(|| fail("no-key", "还没有设置 Base URL，先去设置里连上吧。"))?;
     let base = normalize_base_url(&base)?;
-    let key = cached_key(&app).map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
-    validate_key(&key)?;
+    let key = request_key(&app, &entry)?;
     let (max_tokens, temperature) = stored_params(&entry);
     let model = match stored_string(&entry, "model") {
         Some(model) => validate_model(&model)?,
         None => {
             let picked = fetch_models(&base, &key)?.into_iter().next()
                 .ok_or_else(|| fail("empty-models", "没有拿到可用模型，请到设置里填写模型 ID。"))?;
-            let _ = write_conch_store(&store, Some(&base), Some(&picked), true, None, max_tokens, temperature);
+            let _ = write_conch_store(&store, Some(&base), Some(&picked), true, None, max_tokens, temperature, None);
             picked
         }
     };
@@ -729,8 +888,7 @@ pub fn generate_image(app: &tauri::AppHandle, prompt: String, model: String) -> 
     let entry = conch_entry(&store);
     let base = stored_string(&entry, "baseUrl").ok_or_else(|| fail("no-key", "还没有配置海螺服务地址，请先到设置里填写 Base URL。"))?;
     let base = normalize_base_url(&base)?;
-    let key = cached_key(app).map_err(|message| fail("keychain-unavailable", message))?.unwrap_or_default();
-    validate_key(&key)?;
+    let key = request_key(app, &entry)?;
     let body = json!({ "model": model, "prompt": prompt, "n": 2, "size": "1024x1024", "response_format": "b64_json" });
     let mut request = agent(Duration::from_secs(90)).post(endpoint(&base, "images/generations"))
         .header("Content-Type", "application/json");
@@ -839,13 +997,39 @@ mod tests {
     }
     #[test]
     fn blank_key_keeps_saved_key_unless_base_url_changed() {
-        assert_eq!(resolve_key_on_save("sk-new", Some("https://a/v1"), "https://a/v1", Some("sk-old")).unwrap(), "sk-new");
-        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://a/v1", Some("sk-old")).unwrap(), "sk-old");
+        let saved = Ok(Some("sk-old".into()));
+        assert_eq!(resolve_key_on_save("sk-new", Some("https://a/v1"), "https://a/v1", saved.clone()).unwrap(), "sk-new");
+        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://a/v1", saved.clone()).unwrap(), "sk-old");
         // No stored key (local unauthenticated endpoint) stays keyless.
-        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://a/v1", None).unwrap(), "");
+        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://a/v1", Ok(None)).unwrap(), "");
         // A changed base URL must never inherit the old key silently.
-        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://b/v1", Some("sk-old")).unwrap_err().code, "key-required");
-        assert_eq!(resolve_key_on_save("", None, "https://b/v1", None).unwrap(), "");
+        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://b/v1", saved).unwrap_err().code, "key-required");
+        assert_eq!(resolve_key_on_save("", None, "https://b/v1", Ok(None)).unwrap(), "");
+    }
+    #[test]
+    fn unreadable_saved_key_does_not_block_a_new_key() {
+        let unreadable = || Err::<Option<String>, String>("暂时读不到系统钥匙串".into());
+        // A freshly entered key is saved even when the old store cannot be read.
+        assert_eq!(resolve_key_on_save("sk-new", Some("https://a/v1"), "https://a/v1", unreadable()).unwrap(), "sk-new");
+        // Blank key with an unreadable old key asks for re-entry instead of failing before saving.
+        let same_base = resolve_key_on_save("", Some("https://a/v1"), "https://a/v1", unreadable()).unwrap_err();
+        assert_eq!(same_base.code, "keychain-unavailable");
+        assert_eq!(resolve_key_on_save("", Some("https://a/v1"), "https://b/v1", unreadable()).unwrap_err().code, "keychain-unavailable");
+        // Never configured before: a stale unreadable entry must not block a keyless local endpoint.
+        assert_eq!(resolve_key_on_save("", None, "https://b/v1", unreadable()).unwrap(), "");
+    }
+    #[test]
+    fn key_store_markers_roundtrip_and_capabilities_are_honest() {
+        for kind in [KeyStore::Keychain, KeyStore::File, KeyStore::Keyless] {
+            assert_eq!(KeyStore::parse(Some(kind.as_str())), Some(kind));
+        }
+        assert_eq!(KeyStore::parse(None), None);
+        assert_eq!(KeyStore::parse(Some("other")), None);
+        // Connected requires both a successful verification and a usable key.
+        assert_eq!(conch_state(false, true, true), "unconfigured");
+        assert_eq!(conch_state(true, true, true), "connected");
+        assert_eq!(conch_state(true, true, false), "needs-check");
+        assert_eq!(conch_state(true, false, true), "needs-check");
     }
     #[test]
     fn busy_gate_releases_on_drop() {

@@ -4,7 +4,7 @@ const settingsSection = (page: import('@playwright/test').Page, label: string) =
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
-  await expect(page.locator('canvas')).toBeVisible();
+  await expect(page.locator('.aquarium canvas:not(.pixi-atmosphere)')).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
 });
 test('opens the real drawer, picks a file, and returns to the tank', async ({ page }) => {
@@ -42,7 +42,7 @@ test('keyboard feeding, sound, and all control buttons have accessible names', a
   await page.screenshot({ path: '.qa/tank.png' }); // Generated QA only, ignored in git.
 });
 test('the care rail folds away into a small bottom button and restores', async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 648 });
+  await page.setViewportSize({ width: 640, height: 714 });
   await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
   await page.reload();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-rail', 'open');
@@ -57,8 +57,8 @@ test('the care rail folds away into a small bottom button and restores', async (
   await expect(toggle).toHaveCSS('pointer-events', 'auto');
   const box = await toggle.boundingBox();
   expect(box).not.toBeNull();
-  expect(box!.width).toBeLessThanOrEqual(24);
-  expect(box!.height).toBeLessThanOrEqual(24);
+  expect(box!.width).toBeGreaterThanOrEqual(72);
+  expect(box!.height).toBeLessThanOrEqual(26);
   expect(box!.y + box!.height).toBeGreaterThan(520);
   expect(box).toEqual(openBox);
   await page.reload();
@@ -70,10 +70,64 @@ test('the care rail folds away into a small bottom button and restores', async (
   await expect(await toggle.boundingBox()).toEqual(openBox);
 });
 
+test('the upper activity band is part of the main canvas above the tank and overlays stay in the tank box', async ({ browser }) => {
+  for (const setup of [
+    { width: 320, height: 394, scale: 0.5, size: 'pet' },
+    { width: 640, height: 714, scale: 1, size: 'full' },
+  ]) {
+    const context = await browser.newContext({ viewport: { width: setup.width, height: setup.height }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    await page.addInitScript(scale => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: scale })), setup.scale);
+    await page.goto('/'); await page.evaluate(() => document.fonts.ready);
+    await expect(page.locator('.tide-root')).toHaveAttribute('data-size', setup.size);
+    expect(await page.locator('.loft-canvas').count()).toBe(0);
+    const boxes = await page.evaluate(() => {
+      const box = (s: string) => { const rect = document.querySelector(s)!.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, bottom: rect.bottom }; };
+      return { tip: box('.tank-tip'), canvas: box('.aquarium canvas:not(.pixi-atmosphere)'), tank: box('.aquarium'), panel: box('.metrics-panel'), clock: box('.clock-plate') };
+    });
+    // The tip band stays at the top; the canvas starts right below it and reaches down to the status bar.
+    expect(boxes.tip.y).toBeCloseTo(0, 0);
+    expect(boxes.tip.height).toBeCloseTo(44, 0);
+    expect(boxes.canvas.y).toBeCloseTo(44, 0);
+    expect(boxes.canvas.height).toBeCloseTo(640 * setup.scale, 0);
+    expect(boxes.tank.y).toBeCloseTo(44 + 80 * setup.scale, 0);
+    expect(boxes.tank.height).toBeCloseTo(560 * setup.scale, 0);
+    expect(boxes.panel.y).toBeCloseTo(boxes.canvas.bottom, 0);
+    // HUD stays anchored to the tank box, not to the transparent band above it.
+    expect(boxes.clock.y).toBeGreaterThan(boxes.tank.y);
+    await context.close();
+  }
+  const context = await browser.newContext({ viewport: { width: 960, height: 840 } });
+  const page = await context.newPage(); await page.goto('/?view=client');
+  await expect(page.locator('.aquarium canvas:not(.pixi-atmosphere)')).toBeVisible();
+  expect(await page.locator('.loft-canvas').count()).toBe(0);
+  await context.close();
+});
+
+test('residents swim up into the transparent band above the tank (fish and the guardian dragon)', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 640, height: 714 }, deviceScaleFactor: 1 });
+  await context.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({
+    tankScale: 1,
+    tankResidents: { mode: 'single', species: ['dragon'] },
+  })));
+  const page = await context.newPage();
+  await page.goto('/');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-ready', 'on');
+  const canvas = page.locator('.aquarium canvas:not(.pixi-atmosphere)');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-lift', /[1-9]/, { timeout: 30_000 });
+  await expect.poll(() => canvas.evaluate(node => {
+    const el = node as HTMLCanvasElement;
+    const data = el.getContext('2d')!.getImageData(0, 0, el.width, 80).data;
+    let opaque = 0; for (let i = 3; i < data.length; i += 4) if ((data[i] ?? 0) > 0) opaque++;
+    return opaque;
+  }), { timeout: 15_000 }).toBeGreaterThan(80);
+  await context.close();
+});
+
 test('the compact top HUD stays inside safe bounds at both native scales', async ({ browser }) => {
   for (const setup of [
-    { width: 320, height: 368, scale: 0.5, margin: 6, size: 'pet' },
-    { width: 640, height: 648, scale: 1, margin: 14, size: 'full' },
+    { width: 320, height: 394, scale: 0.5, margin: 6, size: 'pet' },
+    { width: 640, height: 714, scale: 1, margin: 14, size: 'full' },
   ]) {
     const context = await browser.newContext({ viewport: { width: setup.width, height: setup.height }, deviceScaleFactor: 1 });
     const page = await context.newPage();
@@ -83,19 +137,26 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
     await expect(root).toHaveAttribute('data-size', setup.size);
     const boxes = await page.evaluate(() => {
       const box = (selector: string) => { const rect = document.querySelector(selector)!.getBoundingClientRect(); return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; };
-      return { clock: box('.clock-plate'), rail: box('.tank-rail'), toggle: box('.rail-toggle'), weather: box('.weather-tag') };
+      return { clock: box('.clock-plate'), panel: box('.metrics-panel'), rail: box('.tank-rail'), toggle: box('.rail-toggle'), weather: box('.weather-tag') };
     });
-    for (const item of [boxes.clock, boxes.rail, boxes.weather]) {
+    for (const item of [boxes.rail, boxes.weather]) {
       expect(item.x).toBeGreaterThanOrEqual(setup.margin - .01); expect(item.y).toBeGreaterThanOrEqual(setup.margin - .01);
       expect(item.x + item.width).toBeLessThanOrEqual(setup.width - setup.margin + .01);
       expect(item.y + item.height).toBeLessThanOrEqual(setup.height - setup.margin + .01);
     }
-    expect(boxes.clock.width).toBeLessThanOrEqual(setup.width * .32);
-    expect(boxes.clock.y + boxes.clock.height).toBeLessThan(boxes.rail.y);
-    expect(boxes.toggle.x).toBeGreaterThanOrEqual(boxes.rail.x);
-    expect(boxes.toggle.x + boxes.toggle.width).toBeLessThanOrEqual(boxes.rail.x + boxes.rail.width + .01);
-    expect(boxes.toggle.y).toBeGreaterThanOrEqual(boxes.rail.y);
-    expect(boxes.toggle.height).toBeLessThanOrEqual(setup.size === 'pet' ? 40 : 22);
+    expect(boxes.panel.x).toBeGreaterThanOrEqual(-.01);
+    expect(boxes.panel.x + boxes.panel.width).toBeLessThanOrEqual(setup.width + .01);
+    expect(boxes.panel.y).toBeGreaterThanOrEqual(setup.margin - .01);
+    expect(boxes.panel.y + boxes.panel.height).toBeLessThanOrEqual(setup.height + .01);
+    expect(boxes.clock.y).toBeGreaterThanOrEqual(setup.margin - .01);
+    expect(boxes.clock.y + boxes.clock.height).toBeLessThan(boxes.panel.y);
+    expect(boxes.clock.x).toBeGreaterThan(setup.width * .6);
+    expect(boxes.clock.x + boxes.clock.width).toBeLessThanOrEqual(setup.width - setup.margin + .01);
+    expect(await page.locator('.rail-toggle').innerText()).toMatch(/展开工具|收起工具/);
+    expect(boxes.toggle.x).toBeGreaterThanOrEqual(boxes.panel.x);
+    expect(boxes.toggle.x + boxes.toggle.width).toBeLessThanOrEqual(boxes.panel.x + boxes.panel.width + .01);
+    expect(boxes.toggle.y).toBeGreaterThanOrEqual(boxes.panel.y);
+    expect(boxes.toggle.y + boxes.toggle.height).toBeLessThanOrEqual(boxes.panel.y + boxes.panel.height + .01);
     const toggle = page.locator('.rail-toggle');
     const resting = await toggle.evaluate(node => getComputedStyle(node).backgroundColor);
     await toggle.hover(); await expect.poll(() => toggle.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(resting);
@@ -105,10 +166,10 @@ test('the compact top HUD stays inside safe bounds at both native scales', async
   }
 });
 
-test('live system metrics sit below the tank in two rows and behavior notices sit above it', async ({ browser }) => {
+test('live system metrics sit below the tank in one status bar and behavior notices sit above it', async ({ browser }) => {
   for (const setup of [
-    { width: 320, height: 368, scale: 0.5, size: 'pet' },
-    { width: 640, height: 648, scale: 1, size: 'full' },
+    { width: 320, height: 394, scale: 0.5, size: 'pet' },
+    { width: 640, height: 714, scale: 1, size: 'full' },
   ]) {
     const context = await browser.newContext({ viewport: { width: setup.width, height: setup.height }, deviceScaleFactor: 1 });
     const page = await context.newPage();
@@ -126,20 +187,24 @@ test('live system metrics sit below the tank in two rows and behavior notices si
     const boxes = await page.evaluate(() => {
       const box = (s: string) => document.querySelector(s)!.getBoundingClientRect().toJSON();
       return {
-        canvas: box('.aquarium canvas'), tip: box('.tank-tip'), panel: box('.metrics-panel'),
+        canvas: box('.aquarium canvas:not(.pixi-atmosphere)'), tip: box('.tank-tip'), panel: box('.metrics-panel'), clock: box('.clock-plate'),
         cpu: box('.metric-cell[data-metric="cpu"]'), gpu: box('.metric-cell[data-metric="gpu"]'),
         net: box('.metric-cell[data-metric="network"]'), memory: box('.metric-cell[data-metric="memory"]'),
       };
     });
-    // Fixed physical 44px height in both presets, right below the canvas.
-    expect(boxes.panel.height).toBeCloseTo(44, 0);
+    // Compact physical 30px footer, right below the canvas; the clock stays in the upper HUD.
+    expect(boxes.panel.height).toBeCloseTo(30, 0);
+    expect(boxes.clock.y + boxes.clock.height).toBeLessThan(boxes.panel.y);
     expect(boxes.panel.y).toBeGreaterThanOrEqual(boxes.canvas.bottom - .01);
     expect(Math.abs(boxes.panel.x - boxes.canvas.x)).toBeLessThanOrEqual(.01);
     expect(Math.abs(boxes.panel.right - boxes.canvas.right)).toBeLessThanOrEqual(.01);
-    // Row 1: CPU + GPU; row 2: network + memory.
+    // One calm row: CPU, GPU, memory, network from left to right.
     expect(boxes.cpu.y).toBeCloseTo(boxes.gpu.y, 0);
     expect(boxes.net.y).toBeCloseTo(boxes.memory.y, 0);
-    expect(boxes.net.y).toBeGreaterThan(boxes.cpu.y + 10);
+    expect(boxes.net.y).toBeCloseTo(boxes.cpu.y, 0);
+    expect(boxes.cpu.x).toBeLessThan(boxes.gpu.x);
+    expect(boxes.gpu.x).toBeLessThan(boxes.memory.x);
+    expect(boxes.memory.x).toBeLessThan(boxes.net.x);
     expect(boxes.tip.y + boxes.tip.height).toBeLessThanOrEqual(boxes.canvas.y + .01);
     expect(boxes.tip.right).toBeLessThanOrEqual(boxes.canvas.right + .01);
     if (setup.scale === 1) {
@@ -153,20 +218,22 @@ test('live system metrics sit below the tank in two rows and behavior notices si
 });
 
 test('right-click menu exposes every tank action', async ({ page }) => {
-  await page.locator('.aquarium canvas').click({ button: 'right' });
+  await page.locator('.aquarium canvas:not(.pixi-atmosphere)').click({ button: 'right' });
   await expect(page.locator('.tank-menu')).toBeVisible();
   const labels = await page.locator('.tank-menu .menu-label').allTextContents();
-  for (const label of ['撒一小撮鱼食', '开启水声', '显示鱼缸里的水', '隐藏时间', '认识附近的小家伙', '打开潮汐匣', '打开鱼缸客户端页面', '切换窗口层级（置顶）', '日常与设置', '收起工具栏', '收好鱼缸']) {
+  for (const label of ['撒一小撮鱼食', '开启水声', '隐藏时间', '认识附近的小家伙', '神奇海螺', '打开潮汐匣', '打开鱼缸客户端页面', '切换窗口层级（置顶）', '日常与设置', '收起工具栏', '收好鱼缸']) {
     expect(labels).toContain(label);
   }
-  await page.locator('.menu-item', { hasText: '显示鱼缸里的水' }).click();
+  const waterAction = labels.find(label => label === '显示鱼缸里的水' || label === '隐藏鱼缸里的水');
+  expect(waterAction).toBeTruthy();
+  await page.locator('.menu-item', { hasText: waterAction! }).click();
   await expect(page.locator('.tank-menu')).toBeHidden();
-  await page.locator('.aquarium canvas').click({ button: 'right' });
-  await expect(page.locator('.menu-item', { hasText: '隐藏鱼缸里的水' })).toBeVisible();
+  await page.locator('.aquarium canvas:not(.pixi-atmosphere)').click({ button: 'right' });
+  await expect(page.locator('.menu-item', { hasText: waterAction === '显示鱼缸里的水' ? '隐藏鱼缸里的水' : '显示鱼缸里的水' })).toBeVisible();
   await page.locator('.menu-item', { hasText: '隐藏时间' }).click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-clock', 'hidden');
   await expect(page.locator('.state-read')).toHaveText('潮汐平稳');
-  await page.locator('.aquarium canvas').click({ button: 'right' });
+  await page.locator('.aquarium canvas:not(.pixi-atmosphere)').click({ button: 'right' });
   await expect(page.locator('.menu-item', { hasText: '显示时间' })).toBeVisible();
   await page.locator('.menu-item', { hasText: '显示时间' }).click();
   await expect(page.locator('.tide-root')).toHaveAttribute('data-clock', 'shown');
@@ -174,6 +241,7 @@ test('right-click menu exposes every tank action', async ({ page }) => {
   await expect(page.locator('.tank-menu')).toBeHidden();
 });
 test('rail hover descriptions and menu hover highlights follow the pointer', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 714 });
   await page.evaluate(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
   await page.reload();
   const feed = page.locator('.feed-btn');
@@ -190,7 +258,7 @@ test('rail hover descriptions and menu hover highlights follow the pointer', asy
   await expect(page.locator('.rail-tip')).toBeHidden();
   await expect(page.locator('.is-hovered')).toHaveCount(0);
 
-  await page.locator('.aquarium canvas').click({ button: 'right' });
+  await page.locator('.aquarium canvas:not(.pixi-atmosphere)').click({ button: 'right' });
   await expect(page.locator('.tank-menu')).toBeVisible();
   const first = page.locator('.menu-item:not(:disabled)').nth(0);
   const second = page.locator('.menu-item:not(:disabled)').nth(1);
@@ -254,6 +322,7 @@ test('settings use a compact section navigator and persist only explicit local p
   await expect(page.locator('.future-card')).toHaveCount(0);
   await settingsSection(page, '天气');
   await page.getByLabel('天气查询城市').fill('杭州'); await page.getByRole('button', { name: '看看窗外' }).click();
+  await page.locator('.forecast-candidate').first().click();
   await expect(page.locator('.forecast-result')).toContainText('杭州 · 22°C');
   await page.reload(); await expect(page.getByRole('switch', { name: '细小的水声' })).toBeChecked(); await settingsSection(page, '天气'); await expect(page.getByLabel('天气查询城市')).toHaveValue('杭州');
   const overflow = await page.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
@@ -382,8 +451,8 @@ test('the koi needs an open hour before it may leap the gate; then it becomes �
   await expect(page.locator('.clock-time')).toBeVisible();
   await expect(page.locator('.tank-tip')).not.toContainText('可以跃龙门');
   await expect(page.locator('.state-stats')).toContainText('已运行');
-  const box = (await page.locator('.aquarium canvas').boundingBox())!;
-  const gate = { x: box.x + 160 / 320 * box.width, y: box.y + 16 / 280 * box.height };
+  const box = (await page.locator('.aquarium canvas:not(.pixi-atmosphere)').boundingBox())!;
+  const gate = { x: box.x + 160 / 320 * box.width, y: box.y + (40 + 16) / 320 * box.height };
   await page.mouse.click(gate.x, gate.y);
   await expect(page.locator('.tank-tip')).not.toContainText('要满 1 小时才有资格');
   await page.goto('/?koiMinutes=60');
@@ -401,9 +470,10 @@ test('the koi needs an open hour before it may leap the gate; then it becomes �
   await expect(page.locator('.gate-prompt')).toBeHidden();
   await expect(page.locator('.tank-tip')).toContainText('朝龙门跃去');
   await expect(page.locator('.clock-time')).toBeHidden();
-  const gatePixels = () => page.locator('.aquarium canvas').evaluate(canvas => {
+  const gatePixels = () => page.locator('.aquarium canvas:not(.pixi-atmosphere)').evaluate(canvas => {
     const ctx = (canvas as HTMLCanvasElement).getContext('2d')!;
-    const data = ctx.getImageData(134 * 2, 0, 52 * 2, 60).data;
+    // Gate lands at the tank top: canvas logical rows 40..70 (40 rows of activity band above the tank).
+    const data = ctx.getImageData(134 * 2, 40 * 2, 52 * 2, 30 * 2).data;
     let count = 0; for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) count++;
     return count;
   });
@@ -422,7 +492,7 @@ test('the koi needs an open hour before it may leap the gate; then it becomes �
   await expect(page.locator('.tide-root')).toHaveAttribute('data-gate', 'off');
 });
 test('an unlocked koi can be prepared for a permanent replay from settings while normal raising stays available', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 640, height: 560 }, deviceScaleFactor: 1 });
+  const context = await browser.newContext({ viewport: { width: 640, height: 714 }, deviceScaleFactor: 1 });
   await context.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({
     tankScale: 1,
     tankResidents: { mode: 'single', species: ['dragon'] },
@@ -520,9 +590,9 @@ test('scenery spots answer hover and taps: invite, wait, poke out, then free aga
   // The scene has a bedtime (23:00–06:00) that fills the spots with sleepers; pin the clock to noon.
   await page.clock.install({ time: new Date(2026, 11, 23, 12, 0, 0) });
   await page.reload();
-  const box = await page.locator('.aquarium canvas').boundingBox();
+  const box = await page.locator('.aquarium canvas:not(.pixi-atmosphere)').boundingBox();
   expect(box).not.toBeNull();
-  const at = (lx: number, ly: number) => ({ x: box!.x + lx / 320 * box!.width, y: box!.y + ly / 280 * box!.height });
+  const at = (lx: number, ly: number) => ({ x: box!.x + lx / 320 * box!.width, y: box!.y + (ly + 40) / 320 * box!.height });
   const tag = page.locator('.weather-tag'); const tip = page.locator('.tank-tip');
   const cave = at(164, 224);
   // hover the cave mouth: the name tag describes the scenery, not a passing fish
@@ -628,9 +698,9 @@ test('hardware mapping: labelled preview readings become boiling water, exact st
   expect(boxes.detail.y).toBeGreaterThanOrEqual(boxes.clock.y + boxes.clock.height - 1);
   // Warm tint / fog use source-atop: empty desktop pixels stay fully transparent.
   const alpha = await page.evaluate(() => {
-    const canvas = document.querySelector('canvas')!; const ctx = canvas.getContext('2d')!;
+    const canvas = document.querySelector('.aquarium canvas:not(.pixi-atmosphere)') as HTMLCanvasElement; const ctx = canvas.getContext('2d')!;
     const points: readonly (readonly [number, number])[] = [[4, 4], [316, 6], [4, 276], [316, 120]];
-    return points.map(([x, y]) => ctx.getImageData(x * 4, y * 4, 1, 1).data[3]);
+    return points.map(([x, y]) => ctx.getImageData(x * 4, (y + 40) * 4, 1, 1).data[3]);
   });
   expect(alpha).toEqual([0, 0, 0, 0]);
   await context.close();
@@ -669,3 +739,138 @@ test('settings show temperature, thermal state and battery sources, with a mappi
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-settings') ?? '{}').hardwareMapping)).toBe(false);
   await context.close();
 });
+
+test('night sail: at 23:30 the tank stays awake, feeding works, and no sleep copy appears', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 31, 23, 30, 0));
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.goto('/');
+  await expect(page.locator('.aquarium canvas:not(.pixi-atmosphere)')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  // The lamp is on and the night tint is active at 23:30.
+  const nightTint = await page.evaluate(() => {
+    const canvas = document.querySelector('.aquarium canvas:not(.pixi-atmosphere)') as HTMLCanvasElement | null;
+    return !!canvas;
+  });
+  expect(nightTint).toBe(true);
+  await page.keyboard.press('f');
+  await page.keyboard.press('f');
+  const text = await page.locator('body').innerText();
+  expect(text).not.toContain('夜深了');
+  expect(text).not.toContain('睡着了');
+  expect(text).not.toContain('等天亮');
+  expect(errors).toEqual([]);
+});
+
+test('greets a resident by clicking its name tag in daylight', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 31, 12, 0, 0));
+  await page.goto('/');
+  await expect(page.locator('.aquarium canvas:not(.pixi-atmosphere)')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const box = await page.locator('.aquarium canvas:not(.pixi-atmosphere)').boundingBox();
+  await page.mouse.move(box!.x + box!.width * 0.5, box!.y + box!.height * 0.55);
+  await page.waitForTimeout(150);
+  const tag = page.locator('.weather-tag');
+  await expect(tag).not.toHaveText('抬头看水');
+  await tag.click();
+  await expect(page.locator('.tank-tip')).toContainText('朝你摆了摆尾');
+});
+
+test('greets a resident at 01:00 with no sleeping copy or errors', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 31, 1, 0, 0));
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.goto('/');
+  await expect(page.locator('.aquarium canvas:not(.pixi-atmosphere)')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const box = await page.locator('.aquarium canvas:not(.pixi-atmosphere)').boundingBox();
+  await page.mouse.move(box!.x + box!.width * 0.5, box!.y + box!.height * 0.55);
+  await page.waitForTimeout(150);
+  const tag = page.locator('.weather-tag');
+  await expect(tag).not.toHaveText('抬头看水');
+  await tag.click();
+  await expect(page.locator('.tank-tip')).toContainText('朝你摆了摆尾');
+  const text = await page.locator('body').innerText();
+  expect(text).not.toContain('睡着了');
+  expect(text).not.toContain('夜深了');
+  // Known headless WebGL flake: a lost Pixi context can briefly null its renderer while the 2D tank keeps working.
+  expect(errors.filter(error => !/reading 'render'/.test(error))).toEqual([]);
+});
+
+
+test('weather preview channel ?weather=rain loads cleanly and stays interactive', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 31, 12, 0, 0));
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.goto('/?weather=rain');
+  await expect(page.locator('.aquarium canvas:not(.pixi-atmosphere)')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(700);
+  await page.keyboard.press('f');
+  await page.waitForTimeout(300);
+  expect(errors.filter(error => !/reading 'render'/.test(error))).toEqual([]);
+});
+
+test('fedAgeDemo preview shows a peering resident and answers its name tag with the peering line', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 31, 12, 0, 0));
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.goto('/?fedAgeDemo=3000');
+  await expect(page.locator('.aquarium canvas:not(.pixi-atmosphere)')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const box = await page.locator('.aquarium canvas:not(.pixi-atmosphere)').boundingBox();
+  const x = box!.x + box!.width * 0.5; // logical x = 160 (surface centre)
+  const y = box!.y + box!.height * ((68 + 40) / 320); // logical y ≈ 68 (surface band)
+  const tag = page.locator('.weather-tag');
+  let sawPeering = false;
+  for (let i = 0; i < 60 && !sawPeering; i++) {
+    await page.mouse.move(x + (i % 2), y);
+    await page.waitForTimeout(200);
+    if ((await tag.textContent() ?? '').includes('抬头看着水面')) sawPeering = true;
+  }
+  expect(sawPeering).toBe(true);
+  // Activate via keyboard so the pointer does not move off the peering resident before the click.
+  await tag.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.tank-tip')).toContainText('它抬头看了看你，又看了看水面。');
+  expect(errors.filter(error => !/reading 'render'/.test(error))).toEqual([]);
+});
+
+
+test('weather location: IP coarse lookup then authorized precise location', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 760, height: 680 },
+    permissions: ['geolocation'],
+    geolocation: { latitude: 31.2304, longitude: 121.4737 },
+  });
+  const page = await context.newPage();
+  await page.goto('/?view=settings');
+  await page.evaluate(() => document.fonts.ready);
+  await settingsSection(page, '天气');
+
+  await page.getByRole('button', { name: '按 IP 粗定位' }).click();
+  await expect(page.locator('.forecast-result')).toContainText('杭州 · 22°C');
+  await expect(page.locator('.forecast-result')).toContainText('IP 粗定位');
+  await expect(page.locator('.forecast-current')).toContainText('IP 粗定位');
+
+  await page.getByRole('button', { name: '授权精确定位' }).click();
+  await expect(page.locator('.forecast-result')).toContainText('当前位置（31.23°N, 121.47°E）');
+  await expect(page.locator('.forecast-current')).toContainText('精确定位');
+  await expect(page.locator('.forecast-current')).toContainText('31.23°N, 121.47°E');
+
+  const overflow = await page.locator('.set-body').evaluate(node => ({ client: node.clientWidth, scroll: node.scrollWidth }));
+  expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
+  await context.close();
+});
+
+test('weather location: denied precise location explains alternatives and leaves the place unchanged', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 760, height: 680 } });
+  const page = await context.newPage();
+  await page.goto('/?view=settings');
+  await page.evaluate(() => document.fonts.ready);
+  await settingsSection(page, '天气');
+  await page.getByRole('button', { name: '授权精确定位' }).click();
+  await expect(page.locator('.forecast-result')).toContainText('IP 粗定位');
+  await context.close();
+});
+

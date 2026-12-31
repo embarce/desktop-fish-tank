@@ -237,22 +237,3 @@ pub fn idle_hint() -> (u64, Option<String>) {
     #[cfg(not(target_os = "macos"))]
     { (0, None) }
 }
-
-pub fn weather_hint(city: &str, transport: ureq::config::Config, allow_network: bool) -> Result<(String, Vec<crate::contract::Weather>), String> {
-    if !allow_network { return Err("未开启联网天气".into()); }
-    let agent: ureq::Agent = transport.into();
-    let place: String = city.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace() || *c == '-').take(48).collect();
-    if place.is_empty() { return Err("先填写城市".into()); }
-    let endpoint = format!("https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=zh&format=json", urlencoding::encode(&place));
-    let geo: serde_json::Value = agent.get(&endpoint).call().map_err(|_| "城市查询失败")?.body_mut().with_config().limit(128 * 1024).read_to_vec().ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("城市数据不可读")?;
-    let location = geo["results"].get(0).ok_or("没有找到这个城市，请用英文或拼音")?;
-    let lat = location["latitude"].as_f64().ok_or("缺少纬度")?.clamp(-90.0, 90.0);
-    let lon = location["longitude"].as_f64().ok_or("缺少经度")?.clamp(-180.0, 180.0);
-    let label = location["name"].as_str().unwrap_or("").chars().take(36).collect::<String>();
-    let endpoint = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code&timezone=auto&forecast_days=1");
-    let weather: serde_json::Value = agent.get(&endpoint).call().map_err(|_| "天气查询失败")?.body_mut().with_config().limit(128 * 1024).read_to_vec().ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("天气数据不可读")?;
-    let code = weather["current"]["weather_code"].as_u64().ok_or("缺少天气编码")?;
-    let kind = match code { 0 | 1 => "clear", 2 | 3 => "cloudy", 45 | 48 => "fog", 51..=67 | 80..=82 => "rain", 71..=77 | 85 | 86 => "snow", 95..=99 => "storm", _ => "wind" };
-    let temp = weather["current"]["temperature_2m"].as_f64().map(|v| format!(" · {v:.0}°C")).unwrap_or_default();
-    Ok((format!("{label}{temp}"), vec![match kind { "clear" => crate::contract::Weather::Clear, "cloudy" => crate::contract::Weather::Cloudy, "fog" => crate::contract::Weather::Fog, "rain" => crate::contract::Weather::Rain, "snow" => crate::contract::Weather::Snow, "storm" => crate::contract::Weather::Storm, _ => crate::contract::Weather::Wind }]))
-}

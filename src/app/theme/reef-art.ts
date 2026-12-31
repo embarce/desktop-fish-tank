@@ -6,7 +6,7 @@
  * brass diving helmet, depth silhouettes) while keeping the desktop-pet
  * transparent perimeter and every gameplay anchor in `domain/scenery.ts`:
  *   cave mouth (164, 226), kelp roots x 47–92, pink coral perch (247, 186),
- *   conch (94, 204), clam (210, 220), ruin pillar x 206 (rises only while 阿曜 coils).
+ *   conch (260, 246), clam (210, 220), ruin pillar x 206 (rises only while 阿曜 coils).
  *
  * `check-art.mjs` caps reef-base at 48 opaque colours and 0.12–0.70 coverage;
  * every fill below comes from the palette exported here.
@@ -179,53 +179,166 @@ function boulder(p: Pix, cx: number, cy: number, rx: number, ry: number, pal: Ro
   blit(p, g);
 }
 
-/** Background cliffs and distant fan silhouettes: low contrast, cool and dithered at the rim. */
+function hash2(a: number, b: number): number {
+  let h = Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/** Cool, low-contrast rock ramp for the distant side walls. */
+const WALL_PAL: RockPal = { ink: REEF.inkWater, dark: REEF.waterD, mid: REEF.waterM, light: REEF.waterL, hi: REEF.blue };
+
+/** Tall cliff block drawn like the foreground boulders, but muted so it recedes. */
+function wallBoulder(p: Pix, cx: number, cy: number, rx: number, ry: number, seed: number, detail = true): void {
+  const g = makePix();
+  organicEllipse(g, cx, cy, rx, ry, WALL_PAL.mid, seed, .13);
+  // top-lit band with a brighter shoulder on the upper-left
+  rect(g, cx - rx - 2, cy - ry - 2, rx * 2 + 4, Math.round(ry * .48), WALL_PAL.light, g);
+  rect(g, cx - rx - 2, cy - ry - 2, Math.round(rx * 1.2), Math.round(ry * .2), WALL_PAL.hi, g);
+  // shaded right flank and lower body
+  rect(g, cx + Math.round(rx * .34), cy - ry - 2, rx + 3, ry * 2 + 4, WALL_PAL.dark, g);
+  rect(g, cx - rx - 2, cy + Math.round(ry * .42), rx * 2 + 4, ry + 3, WALL_PAL.dark, g);
+  rect(g, cx - rx - 2, cy + Math.round(ry * .8), rx * 2 + 4, ry + 3, WALL_PAL.ink, g);
+  // stepped sedimentary ledges, broken unevenly so no two blocks read alike
+  const steps = Math.max(2, Math.round(ry / 11));
+  for (let i = 1; i <= steps; i++) {
+    const k = i / (steps + 1);
+    const yy = Math.round(cy - ry + ry * 2 * k);
+    const half = Math.round(rx * (1 - Math.abs(k - .5) * .85));
+    if (half < 4) continue;
+    const x0 = cx - half + (hash2(i, Math.round(seed * 17)) % 5);
+    const w = Math.round(half * (1.05 + (hash2(i, Math.round(seed * 23)) % 3) * .08));
+    rect(g, x0, yy, w, 1, k < .5 ? WALL_PAL.hi : WALL_PAL.light, g);
+    rect(g, x0, yy + 1, Math.round(w * .92), 1, WALL_PAL.dark, g);
+    if (hash2(i, Math.round(seed * 31)) % 2 === 0) rect(g, x0 + 3, yy + 2, Math.round(w * .55), 1, WALL_PAL.ink, g);
+  }
+  if (detail) {
+    // vertical fractures
+    line(g, cx - rx * .18, cy - ry * .45, cx - rx * .04, cy + ry * .28, WALL_PAL.ink, 1, g);
+    if (rx > 20) line(g, cx + rx * .28, cy - ry * .3, cx + rx * .36, cy + ry * .2, WALL_PAL.ink, 1, g);
+    // sparse encrusting life on the lit shoulder, mostly algae tones
+    scatter(Math.round(seed * 37 + 5), 7, (i, x, y) => {
+      if (!pxOpaque(g, x, y)) return;
+      put(g, x, y, i % 5 === 0 ? REEF.kelpD : i % 5 === 1 ? REEF.fanD : i % 5 === 2 ? REEF.kelp : i % 5 === 3 ? REEF.sandD : REEF.purpleD);
+    }, Math.round(cx - rx * .7), Math.round(cx + rx * .25), Math.round(cy - ry), Math.round(cy - ry * .45));
+  }
+  outline(g, WALL_PAL.ink);
+  blit(p, g);
+}
+
+/** Moss cushion that follows the curved crown of a block and spills strands over it. */
+function mossArc(g: Pix, cx: number, cy: number, halfW: number, thick: number, seed: number): void {
+  for (let dx = -halfW; dx <= halfW; dx++) {
+    const x = cx + dx;
+    const u = dx / (halfW + .01);
+    const env = Math.cos(u * Math.PI / 2);
+    if (env < .18) continue;
+    const y = cy + Math.round(u * u * 2.2);
+    const h = Math.max(1, Math.round(thick * env * (.72 + .5 * ((hash2(x, seed) % 100) / 100))));
+    for (let hh = 0; hh < h; hh++) {
+      const col = hh === h - 1 ? (x % 3 === 0 ? REEF.kelpHi : REEF.kelp) : hh === 0 ? REEF.kelpDD : REEF.kelpD;
+      put(g, x, y - 1 - hh, col);
+    }
+    if (hash2(x, seed + 9) % 4 === 0) {
+      const drop = 2 + (hash2(x, seed + 4) % 4);
+      for (let dd = 1; dd <= drop; dd++) {
+        if (pxOpaque(g, x, y + dd) && ((x + dd) & 1) === 0) put(g, x, y + dd, dd >= drop - 1 ? REEF.kelpD : REEF.kelpDD);
+      }
+    }
+  }
+}
+
+/** Low encrusting coral / barnacle patch hugging a block crown. */
+function crustArc(g: Pix, cx: number, cy: number, halfW: number, cols: readonly [string, string, string], seed: number): void {
+  for (let dx = -halfW; dx <= halfW; dx++) {
+    const x = cx + dx;
+    const k = 1 - Math.abs(dx) / (halfW + 1);
+    const y = cy + Math.round((dx / (halfW + .01)) ** 2 * 2.2);
+    const h = Math.max(1, Math.round(k * 2.6));
+    put(g, x, y - 1, cols[0]);
+    if (h >= 2) put(g, x, y - 2, cols[1]);
+    if (h >= 3) put(g, x, y - 3, (x + seed) % 2 === 0 ? cols[1] : cols[2]);
+    if (hash2(x, seed) % 4 === 0 && pxOpaque(g, x, y + 1)) put(g, x, y + 1, cols[2]);
+  }
+}
+
+/** Distant gorgonian silhouette: radial ribs with tiny side twigs, airy and near-monochrome. */
+function distantFan(g: Pix, ox: number, oy: number, s: number, seed: number): void {
+  const ribs = 5;
+  for (let i = 0; i < ribs; i++) {
+    const u = (i / (ribs - 1)) * 2 - 1;
+    const a = -Math.PI / 2 + u * .68 + Math.sin(seed + i) * .04;
+    const len = (i === 0 || i === ribs - 1 ? 13 : 17 - (i % 2) * 2) * s;
+    line(g, ox, oy, ox + Math.cos(a) * len, oy + Math.sin(a) * len, REEF.inkWater, i === 2 ? 2 : 1);
+    for (let k = 1; k <= 3; k++) {
+      const kk = k / 4;
+      const bx = ox + Math.cos(a) * len * kk, by = oy + Math.sin(a) * len * kk;
+      for (const side of [-1, 1]) {
+        const ta = a + side * .62;
+        const tl = (3.6 - k * .5) * s;
+        line(g, bx, by, bx + Math.cos(ta) * tl, by + Math.sin(ta) * tl, REEF.inkWater, 1);
+      }
+    }
+    put(g, Math.round(ox + Math.cos(a) * len), Math.round(oy + Math.sin(a) * len), REEF.inkWater);
+  }
+}
+
+/** Tall kelp silhouette anchored behind the wall foot. */
+function distantKelp(g: Pix, bx: number, by: number, height: number, phase: number, lean: number): void {
+  for (let i = 0; i < height; i += 2) {
+    const k = i / height;
+    const x = Math.round(bx + Math.sin(k * 3.4 + phase) * 3.5 * k + lean * k);
+    const y = by - i;
+    put(g, x, y, REEF.inkWater);
+    put(g, x, y + 1, REEF.inkWater);
+    if (k > .3 && i % 6 === 0) put(g, x + (Math.sin(k * 7 + phase) > 0 ? 1 : -1), y, REEF.waterD);
+  }
+}
+
+/** Background cliffs and distant silhouettes: cool, low-contrast, cleanly cropped by the tank frame. */
 function drawBackdrop(p: Pix): void {
   const g = makePix();
-  // Left stepped cliff, receding into the water
-  poly(g, [[0, 132], [10, 130], [10, 144], [22, 144], [22, 158], [36, 158], [36, 174], [50, 174], [50, 196], [62, 196], [62, 224], [0, 232]], REEF.waterM);
-  poly(g, [[0, 136], [10, 134], [10, 148], [22, 148], [22, 162], [36, 162], [36, 178], [50, 178], [50, 200], [62, 200], [62, 224], [0, 232]], REEF.waterD, g);
-  rect(g, 0, 132, 10, 2, REEF.waterL, g); rect(g, 22, 158, 14, 2, REEF.waterL, g);
-  rect(g, 50, 196, 12, 2, REEF.waterL, g);
-  // Right stepped cliff, slightly taller
-  poly(g, [[320, 108], [308, 108], [308, 126], [294, 126], [294, 144], [280, 144], [280, 164], [268, 164], [268, 184], [256, 184], [256, 212], [320, 232]], REEF.waterM);
-  poly(g, [[320, 114], [308, 114], [308, 130], [294, 130], [294, 148], [280, 148], [280, 168], [268, 168], [268, 188], [256, 188], [256, 212], [320, 232]], REEF.waterD, g);
-  rect(g, 308, 108, 12, 2, REEF.waterL, g); rect(g, 280, 164, 12, 2, REEF.waterL, g);
-  // Facet shading & crevices so the cliff reads as rock, not flat UI bars
-  scatter(51, 60, (i, x, y) => {
-    if (!pxOpaque(g, x, y)) return;
-    put(g, x, y, i % 3 === 0 ? REEF.waterM : i % 3 === 1 ? REEF.inkWater : REEF.waterD);
-  }, 0, 64, 132, 228);
-  scatter(57, 60, (i, x, y) => {
-    if (!pxOpaque(g, x, y)) return;
-    put(g, x, y, i % 3 === 0 ? REEF.waterM : i % 3 === 1 ? REEF.inkWater : REEF.waterD);
-  }, 256, 320, 108, 228);
-  // Dither away the outer 6 columns so the cliffs dissolve into the wallpaper
-  for (let y = 0; y < H; y++) for (let x = 0; x < 7; x++) {
-    if (pxOpaque(g, x, y) && ((x + y) & 1) === 0) g.data[(y * W + x) * 4 + 3] = 0;
-    if (pxOpaque(g, W - 1 - x, y) && ((x + y) & 1) === 0) g.data[(y * W + W - 1 - x) * 4 + 3] = 0;
-  }
-  // Mid-distance ridge behind the central mound
+
+  // ---- Left wall: tall spire by the frame stepping down through buttresses to the sand
+  wallBoulder(g, 10, 142, 20, 46, 1.3);   // spire
+  wallBoulder(g, 32, 158, 15, 28, 2.1);   // upper shoulder
+  wallBoulder(g, 18, 182, 28, 38, 3.4);   // main mass
+  wallBoulder(g, 48, 198, 17, 26, 4.2);   // low inner buttress
+  wallBoulder(g, 38, 218, 28, 24, 5.1, false); // buried foot
+  mossArc(g, 11, 97, 8, 4, 11);
+  mossArc(g, 32, 131, 10, 5, 23);
+  mossArc(g, 18, 145, 11, 4, 31);
+  mossArc(g, 47, 173, 10, 5, 43);
+  crustArc(g, 24, 144, 4, [REEF.pinkD, REEF.pink, REEF.pinkL], 7);
+  crustArc(g, 52, 172, 3, [REEF.purpleD, REEF.purple, REEF.purpleL], 9);
+  crustArc(g, 38, 210, 3, [REEF.sandD, REEF.sandM, REEF.sandL], 12);
+  distantFan(g, 31, 130, .72, 1);
+  distantFan(g, 45, 172, .55, 3);
+  distantKelp(g, 6, 236, 54, 1.2, 4);
+  distantKelp(g, 14, 236, 38, 2.8, 1);
+
+  // ---- Right wall: taller stack with a bold shelf beneath the frame
+  wallBoulder(g, 313, 130, 18, 46, 6.2);   // spire
+  wallBoulder(g, 294, 150, 15, 30, 7.1);   // upper shoulder
+  wallBoulder(g, 300, 180, 28, 40, 8.3);   // main mass
+  wallBoulder(g, 273, 196, 17, 28, 9.4);   // inner buttress over the pink coral
+  wallBoulder(g, 286, 216, 28, 26, 10.2, false); // buried foot
+  mossArc(g, 313, 85, 7, 4, 12);
+  mossArc(g, 292, 121, 10, 5, 25);
+  mossArc(g, 273, 169, 10, 5, 34);
+  mossArc(g, 296, 141, 9, 4, 47);
+  crustArc(g, 303, 139, 3, [REEF.pinkD, REEF.pink, REEF.pinkL], 8);
+  crustArc(g, 276, 168, 3, [REEF.purpleD, REEF.purple, REEF.purpleL], 10);
+  crustArc(g, 268, 212, 3, [REEF.sandD, REEF.sandM, REEF.sandL], 13);
+  distantFan(g, 293, 120, .78, 2);
+  distantFan(g, 272, 168, .58, 4);
+  distantKelp(g, 316, 236, 60, .8, -4);
+  distantKelp(g, 308, 236, 42, 2.4, -2);
+
+  // Mid-distance ridge behind the central mound, softened with a sparse top rim
   poly(g, [[86, 224], [104, 204], [124, 198], [146, 190], [188, 190], [214, 198], [236, 212], [248, 224]], REEF.waterD);
   rect(g, 122, 198, 26, 2, REEF.waterM, g); rect(g, 188, 191, 22, 2, REEF.waterM, g);
-  // Distant sea fan & kelp silhouettes on the cliffs (near-monochrome)
-  const silhouetteFan = (ox: number, oy: number, s: number, seed: number): void => {
-    const branch = (x: number, y: number, a: number, len: number, d: number, k: number): void => {
-      const nx = x + Math.cos(a) * len, ny = y + Math.sin(a) * len;
-      line(g, ox + x * s, oy + y * s, ox + nx * s, oy + ny * s, REEF.inkWater, d > 2 ? 2 : 1);
-      if (d === 0) return;
-      branch(nx, ny, a - .34, len * .72, d - 1, k + 1);
-      branch(nx, ny, a + .34, len * .72, d - 1, k + 2);
-    };
-    branch(0, 0, -Math.PI / 2, 11, 3, seed);
-  };
-  silhouetteFan(18, 178, .95, 1);
-  silhouetteFan(292, 160, 1.05, 3);
-  silhouetteFan(274, 200, .7, 5);
-  for (let i = 0; i < 5; i++) {
-    const bx = 8 + i * 8;
-    line(g, bx, 218, bx + Math.sin(i * 1.4) * 3, 186 - (i % 3) * 8, REEF.inkWater, 2);
-  }
+
   blit(p, g);
 }
 

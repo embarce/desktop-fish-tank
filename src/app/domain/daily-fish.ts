@@ -16,6 +16,8 @@ export interface DailyFishState {
   day: string;
   source: DailyFishSource | null;
   message: string;
+  /** True once this day's whisper has surfaced; survives switching the setting off. */
+  whisperedToday: boolean;
 }
 
 export interface DailyFishTick {
@@ -34,8 +36,13 @@ export type DailyFishEvent =
 
 export type DailyFishEffect = 'none' | 'show-local' | 'request-model' | 'show' | 'hide';
 
+/** Seed the calm-copy rotation by the user's local calendar day, not the UTC one. */
+export function dailyFishSeed(now = new Date()): number {
+  return Math.floor(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000);
+}
+
 export function createDailyFishState(day = ''): DailyFishState {
-  return { phase: 'waiting', day, source: null, message: '' };
+  return { phase: 'waiting', day, source: null, message: '', whisperedToday: false };
 }
 
 export function dailyFishEligible(facts: DailyFishFacts, hour: number): boolean {
@@ -91,27 +98,38 @@ export function validateModelWhisper(raw: string, locale: ResolvedLocale): strin
 }
 
 export function reduceDailyFish(state: DailyFishState, event: DailyFishEvent): { state: DailyFishState; effect: DailyFishEffect } {
+  // Closing while the model is still thinking must also settle the day, otherwise
+  // the in-flight callback is invalidated and the state would stay 'thinking' forever.
   if (event.type === 'dismissed') {
-    if (state.phase !== 'showing') return { state, effect: 'none' };
-    return { state: { ...state, phase: 'done' }, effect: 'hide' };
+    if (state.phase !== 'showing' && state.phase !== 'thinking') return { state, effect: 'none' };
+    return { state: { ...state, phase: 'done', whisperedToday: true }, effect: 'hide' };
   }
   if (event.type === 'model-ready') {
     if (state.phase !== 'thinking') return { state, effect: 'none' };
     const accepted = validateModelWhisper(event.text, event.locale);
     return {
-      state: { ...state, phase: 'showing', source: accepted ? 'model' : 'local', message: accepted ?? event.fallback },
+      state: { ...state, phase: 'showing', source: accepted ? 'model' : 'local', message: accepted ?? event.fallback, whisperedToday: true },
       effect: 'show',
     };
   }
   if (event.type === 'model-failed') {
     if (state.phase !== 'thinking') return { state, effect: 'none' };
-    return { state: { ...state, phase: 'showing', source: 'local', message: event.fallback }, effect: 'show' };
+    return { state: { ...state, phase: 'showing', source: 'local', message: event.fallback, whisperedToday: true }, effect: 'show' };
   }
   const input = event.input;
-  if (!input.enabled) return { state: { phase: 'disabled', day: input.day, source: null, message: '' }, effect: state.phase === 'showing' ? 'hide' : 'none' };
+  if (!input.enabled) {
+    // Turning the switch off must not forget that today's whisper already happened,
+    // otherwise turning it back on would hand out a second one on the same day.
+    const spent = state.day === input.day && (state.whisperedToday || state.phase === 'showing' || state.phase === 'thinking' || state.phase === 'done');
+    return {
+      state: { phase: 'disabled', day: input.day, source: null, message: '', whisperedToday: spent },
+      effect: state.phase === 'showing' || state.phase === 'thinking' ? 'hide' : 'none',
+    };
+  }
   if (state.day !== input.day) state = createDailyFishState(input.day);
   if (state.phase === 'done' || state.phase === 'showing' || state.phase === 'thinking') return { state, effect: 'none' };
+  if (state.whisperedToday) return { state: { ...state, phase: 'done' }, effect: 'none' };
   if (!dailyFishEligible(input.facts, input.hour)) return { state: { ...state, phase: 'waiting', source: null, message: '' }, effect: 'none' };
-  if (input.modelAllowed) return { state: { ...state, phase: 'thinking', source: null, message: '' }, effect: 'request-model' };
-  return { state: { ...state, phase: 'showing', source: 'local', message: pickDailyFish(input.facts, Math.floor(Date.now() / 86_400_000)) }, effect: 'show-local' };
+  if (input.modelAllowed) return { state: { ...state, phase: 'thinking', source: null, message: '', whisperedToday: true }, effect: 'request-model' };
+  return { state: { ...state, phase: 'showing', source: 'local', message: pickDailyFish(input.facts, dailyFishSeed()), whisperedToday: true }, effect: 'show-local' };
 }

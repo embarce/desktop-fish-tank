@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, getAllWindows } from '@tauri-apps/api/window';
 import { load } from '@tauri-apps/plugin-store';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, LanguagePreference, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress } from './model';
+import type { ClipboardEntry, ClipboardState, ConchAnswer, ConchFailure, ConchMessage, ConchStatus, DbStats, Environment, KoiState, LanguagePreference, MemoryRelief, MetricPoint, Settings, ShelfOrigin, ShelfUpdate, ShelvedFile, Snapshot, TransferProgress, WeatherPlace, WeatherState } from './model';
 import type { CompanionState } from './companion';
 import { blankSnapshot } from './tide';
 import { clampResidentSelection, DEFAULT_RESIDENT_SELECTION, residentSelectionFromTheme, type Layer, type LayerState } from './model';
@@ -16,6 +16,7 @@ import { defaultSceneryWorkspace, normalizeSceneryWorkspace, type SceneryWorkspa
 import { defaultEchoState, normalizeEchoState, type EchoState } from './focus';
 import { defaultSoundMix, normalizeSoundMix } from './sound';
 import type { FishWhisperModelFacts } from './daily-fish';
+import type { ClipboardPromptTask } from './clipboard-quick';
 
 const IN_TAURI = '__TAURI_INTERNALS__' in window;
 let previewLayer: LayerState = { effective: 'surfaces', requested: true, detail: 'app' };
@@ -23,10 +24,10 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   networkDownBps: 184320, networkUpBps: 24576, memoryPercent: 46,
   diskFreePercent: 38, batteryPercent: 76, charging: false, deviceTempC: null, thermalState: null, fanRpmPercent: null,
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
-export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
+export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: true,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
-  showWater: true, showClock: true,
-  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false, typingCompanion: false, fishWhisper: true, fishWhisperModel: false,
+  showWater: true, showClock: true, nightLamp: true, interactionIntensity: 'standard', rapportBehavior: true, autoLocateIp: true, locationSource: 'ip',
+  topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: true, typingCompanion: false, fishWhisper: true, fishWhisperModel: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
 /** Old stores lack the newer fields (or still carry tankTheme / dragon); heal them so stale preferences never break the tank.
@@ -39,7 +40,7 @@ function normalizeSettings(raw: LegacySettings | null | undefined): Settings {
     ? clampResidentSelection(raw.tankResidents)
     : residentSelectionFromTheme(raw?.tankTheme, raw?.dragon !== false);
   const { tankTheme: _legacyTheme, dragon: _legacyDragon, ...rest } = merged;
-  return { ...(rest as Settings), hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: merged.clipboardQuick === true, typingCompanion: merged.typingCompanion === true, fishWhisper: merged.fishWhisper !== false, fishWhisperModel: merged.fishWhisperModel === true, tankResidents: residents };
+  return { ...(rest as Settings), autoWeather: merged.autoWeather !== false, hardwareMapping: merged.hardwareMapping !== false, tankScale: clampTankScale(merged.tankScale), topBarHidden: merged.topBarHidden === true, language: clampLanguage(merged.language), soundMix: normalizeSoundMix(merged.soundMix), clipboardQuick: raw.clipboardQuick !== false, typingCompanion: merged.typingCompanion === true, fishWhisper: merged.fishWhisper !== false, fishWhisperModel: merged.fishWhisperModel === true, nightLamp: merged.nightLamp !== false, interactionIntensity: merged.interactionIntensity === 'quiet' || merged.interactionIntensity === 'active' ? merged.interactionIntensity : 'standard', rapportBehavior: merged.rapportBehavior !== false, autoLocateIp: merged.autoLocateIp !== false, locationSource: merged.locationSource === 'manual' || merged.locationSource === 'precise' ? merged.locationSource : 'ip', tankResidents: residents };
 }
 function clampLanguage(value: unknown): LanguagePreference { return value === 'zh-CN' || value === 'en' ? value : 'system'; }
 /** Mirrors `DEFAULT_TANK_SCALE` / `MIN_TANK_SCALE` / `MAX_TANK_SCALE` in `src-tauri/src/window.rs`.
@@ -179,12 +180,12 @@ export async function copyClipboardEntry(id: number): Promise<void> {
   if (!entry) throw new Error('这条剪贴板记录已不存在');
   try { await navigator.clipboard?.writeText(entry.preview); } catch { /* preview only; clipboard permission may be denied */ }
 }
-export async function quickClipboardAction(id: number, task: 'translate' | 'explain' | 'summarize', locale: string): Promise<ConchAnswer> {
+export async function quickClipboardAction(id: number, task: ClipboardPromptTask, locale: string): Promise<ConchAnswer> {
   if (isTauri()) return invoke<ConchAnswer>('clipboard_quick_action', { id, task, locale });
   await new Promise(resolve => setTimeout(resolve, 300));
   const entry = mockClipboard.find(row => row.id === id);
   const source = entry?.preview ?? 'A small demo passage from the clipboard.';
-  const result = task === 'translate' ? `[demo translation] ${source}` : task === 'explain' ? `[demo explanation] ${source}` : `[demo summary] ${source}`;
+  const result = task === 'translate' ? `[demo translation] ${source}` : task === 'explain' ? `[demo explanation] ${source}` : task === 'summarize' ? `[demo summary] ${source}` : `[demo reply] ${source}`;
   if (navigator.clipboard) { try { await navigator.clipboard.writeText(result); } catch { /* preview permission */ } }
   return { text: result, truncated: false };
 }
@@ -314,6 +315,10 @@ export async function onSnapshot(callback: (s: Snapshot) => void): Promise<Unlis
 export async function presentShelf(open: boolean): Promise<void> {
   if (isTauri()) await invoke('set_shelf_open', { open });
 }
+/** Let native clicks pass through the transparent loft band above the tank while no modal sheet covers it. */
+export async function setLoftPassthrough(armed: boolean): Promise<void> {
+  if (isTauri()) await invoke('set_loft_passthrough', { armed });
+}
 export async function onTankLayer(callback: (state: LayerState) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<LayerState>('tank-layer', event => callback(event.payload)) : async () => {};
 }
@@ -334,22 +339,27 @@ export async function onPorterDrop(callback: (notice: PorterDropNotice) => void)
   return () => window.removeEventListener('lantern-porter-drop', handler);
 }
 
-export interface TypingStatus { supported: boolean; trusted: boolean; enabled: boolean; active: boolean; }
+export interface TypingStatus { enabled: boolean; active: boolean; }
 export async function typingStatus(): Promise<TypingStatus> {
   if (isTauri()) return invoke<TypingStatus>('typing_status');
-  return { supported: false, trusted: false, enabled: false, active: false };
+  return { enabled: false, active: false };
 }
 export async function setTypingEnabled(enabled: boolean): Promise<TypingStatus> {
   if (isTauri()) return invoke<TypingStatus>('typing_set_enabled', { enabled });
-  if (enabled) throw new Error('浏览器预览不模拟系统级输入监听');
-  return typingStatus();
+  return { enabled, active: false };
 }
 export async function setTypingActive(active: boolean): Promise<void> {
   if (isTauri()) await invoke('typing_set_active', { active });
 }
-export async function onTypingMilestone(callback: () => void): Promise<UnlistenFn> {
-  if (isTauri()) return listen('typing-milestone', () => callback());
-  const handler = () => callback();
+export interface TypingMilestonePayload {
+  count: number;
+  rhythm: 'idle' | 'steady' | 'brisk';
+  volume: 'calm' | 'some' | 'swell';
+  bloom: boolean;
+}
+export async function onTypingMilestone(callback: (payload: TypingMilestonePayload) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<TypingMilestonePayload>('typing-milestone', event => callback(event.payload));
+  const handler = (event: Event) => callback((event as CustomEvent<TypingMilestonePayload>).detail ?? { count: 1, rhythm: 'steady', volume: 'some', bloom: false });
   window.addEventListener('lantern-typing-milestone', handler);
   return () => window.removeEventListener('lantern-typing-milestone', handler);
 }
@@ -395,6 +405,35 @@ export async function copyText(text: string): Promise<void> {
 export async function getWeather(city: string | null): Promise<Environment> {
   if (isTauri()) return invoke<Environment>('set_weather', { city });
   return { weather: city ? 'rain' : null, hint: city ? `${city} · 22°C` : null, updatedAt: '' };
+}
+const previewWeatherKind = (): WeatherState['kind'] => {
+  const value = new URLSearchParams(location.search).get('weather');
+  return value === 'clear' || value === 'cloudy' || value === 'rain' || value === 'fog' || value === 'snow' || value === 'wind' || value === 'storm' ? value : 'unknown';
+};
+/** Coarse city-level place from the caller's public IP (desktop only; preview returns a demo place). */
+export async function weatherLocateIp(): Promise<WeatherPlace> {
+  if (isTauri()) return invoke<WeatherPlace>('weather_locate_ip');
+  return { name: '杭州', admin1: '浙江', country: '中国', latitude: 30.25, longitude: 120.17 };
+}
+export async function weatherGeocode(query: string): Promise<WeatherPlace[]> {
+  if (isTauri()) return invoke<WeatherPlace[]>('weather_geocode', { query });
+  const name = query.trim() || '预览城市';
+  return [
+    { name, admin1: '演示省', country: '中国', latitude: 30.25, longitude: 120.17 },
+    { name, admin1: '演示市', country: '中国', latitude: 39.9, longitude: 116.4 },
+  ];
+}
+export async function weatherSetPlace(place: WeatherPlace): Promise<WeatherState> {
+  if (isTauri()) return invoke<WeatherState>('weather_set_place', { place });
+  const kind = previewWeatherKind() === 'unknown' ? 'rain' : previewWeatherKind();
+  return { kind, intensity: 0.8, isDay: true, temperatureC: 22, place, fetchedAtSecs: Math.floor(Date.now() / 1000) };
+}
+export async function weatherState(): Promise<WeatherState> {
+  if (isTauri()) return invoke<WeatherState>('weather_state');
+  const kind = previewWeatherKind();
+  return kind === 'unknown'
+    ? { kind: 'unknown', intensity: 0, isDay: true, temperatureC: null, place: null, fetchedAtSecs: 0 }
+    : { kind, intensity: 0.8, isDay: true, temperatureC: 22, place: null, fetchedAtSecs: Math.floor(Date.now() / 1000) };
 }
 
 /** Keep the native instant-drag monitor in sync with the pointer's hover target. */

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test('Tide Palette opens clipboard with C, searches and copies with Enter', async ({ page }) => {
   await page.goto('/');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-ready', 'on');
   await page.keyboard.press('c');
   await expect(page.locator('.palette-sheet')).toBeVisible();
   await expect(page.locator('.palette-tab[aria-selected="true"]')).toHaveText('剪贴板');
@@ -14,6 +15,7 @@ test('Tide Palette opens clipboard with C, searches and copies with Enter', asyn
 
 test('Tide Palette actions run from the keyboard and Escape closes the top layer', async ({ page }) => {
   await page.goto('/');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-ready', 'on');
   await page.keyboard.press('Control+k');
   await expect(page.locator('.palette-sheet')).toBeVisible();
   await expect(page.locator('.palette-tab[aria-selected="true"]')).toHaveText('动作');
@@ -27,6 +29,7 @@ test('Tide Palette actions run from the keyboard and Escape closes the top layer
 
 test('tank size can be switched from Tide Palette without opening settings', async ({ page }) => {
   await page.goto('/');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-ready', 'on');
   await page.keyboard.press('Control+k');
   await page.locator('.palette-search').fill('切换鱼缸大小');
   await page.keyboard.press('Enter');

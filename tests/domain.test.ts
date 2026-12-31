@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blankSnapshot, fixed, nextMode, reading, tide, viewScale } from '../src/app/domain/tide';
-import { creatureFrame, PELLET_LAND_Y, Pond, SWIM } from '../src/app/domain/pond';
+import { creatureFrame, LIFT_TOP_Y, PELLET_LAND_Y, Pond, SWIM } from '../src/app/domain/pond';
 import { clampResidentSelection, DEFAULT_FISH_ROSTER, DEFAULT_RESIDENT_SELECTION, DEFAULT_RESIDENT_ROSTER, MAX_MIXED_SPECIES, residentRoster, residentSelectionFromTheme, RESIDENT_SPECIES, SPECIES_GROUPS, type ResidentSelection } from '../src/app/domain/model';
 import { clamPixForOpen, creatureDesign, creaturePix } from '../src/app/theme/art';
 import { clearDockPosition, layerControl } from '../src/app/domain/ponder';
@@ -9,6 +9,12 @@ import { BLESSINGS, koiCountdownText, koiQualified, koiStage, koiYoungText, pick
 import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion } from '../src/app/domain/companion';
 import { creatureClimate, createHabitatState, evolveHabitat, HardwareQuoteDirector, habitatStatus, pickHardwareQuote, type HabitatState, type HabitatTransition } from '../src/app/domain/habitat';
 import type { Snapshot } from '../src/app/domain/model';
+import type { NightClock } from '../src/app/domain/dayclock';
+
+/** Day clock used by most motion tests (no night tint, full tempo). */
+const DAY: NightClock = { mix: 0, tempo: 1, deep: false };
+const NIGHT: NightClock = { mix: 1, tempo: 0.85, deep: false };
+const DEEP: NightClock = { mix: 1, tempo: 0.7, deep: true };
 
 function sample(changes: Partial<ReturnType<typeof blankSnapshot>> = {}) { return { ...blankSnapshot(), cpuPercent: 20, memoryPercent: 40, ...changes }; }
 describe('tide mapping', () => {
@@ -42,20 +48,20 @@ describe('pond deterministic model', () => {
     for (let i = 0; i < 20; i++) pond.feed();
     expect(pond.pellets.length).toBeLessThanOrEqual(14);
     // pellets fall to the reef and the school gets to them (surge/calm both allowed)
-    for (let i = 0; i < 900; i++) pond.step(1 / 30, 'calm', false, false);
+    for (let i = 0; i < 900; i++) pond.step(1 / 30, 'calm', DAY, false);
     expect(pond.pellets.filter(p => p.rest).every(p => p.y === 226)).toBe(true);
     expect(pond.pellets.length).toBeLessThan(14);
     expect(pond.fish.length).toBe(fishCount);
   });
   it('sends only a few hungry fish and lets them snatch pellets mid-water', () => {
     const p = new Pond(); p.reset(); const dt = 1 / 60;
-    for (let i = 0; i < 180; i++) p.step(dt, 'calm', false, false);
+    for (let i = 0; i < 180; i++) p.step(dt, 'calm', DAY, false);
     p.feed();
     const chasers = new Set<number>(); let maxChasers = 0, midAir = 0;
     let last = p.pellets.map(x => x.id);
     for (let i = 0; i < 60 * 12 && p.pellets.length; i++) {
       const before = new Map(p.pellets.map(x => [x.id, x.y]));
-      p.step(dt, 'calm', false, false);
+      p.step(dt, 'calm', DAY, false);
       const active = p.fish.filter(f => f.target !== 0);
       active.forEach(f => chasers.add(f.id)); maxChasers = Math.max(maxChasers, active.length);
       const ids = p.pellets.map(x => x.id);
@@ -71,19 +77,19 @@ describe('pond deterministic model', () => {
     const p = new Pond(); p.reset(); const dt = 1 / 60;
     for (let round = 0; round < 20; round++) {
       p.feed(); expect(p.pellets.length).toBeLessThanOrEqual(14);
-      for (let i = 0; i < 24; i++) p.step(dt, 'calm', false, false);
+      for (let i = 0; i < 24; i++) p.step(dt, 'calm', DAY, false);
     }
     let rested = 0;
-    for (let i = 0; i < 60 * 45; i++) { p.step(dt, 'calm', false, false); rested = Math.max(rested, p.pellets.length); }
+    for (let i = 0; i < 60 * 45; i++) { p.step(dt, 'calm', DAY, false); rested = Math.max(rested, p.pellets.length); }
     expect(rested).toBeLessThanOrEqual(14);
     expect(p.pellets).toHaveLength(0);
   });
-  it('clamps a huge simulation step to the reef swim field', () => { const p = new Pond(); p.reset(); p.step(10, 'surge', false, false); for (const f of p.fish) { expect(f.x).toBeGreaterThanOrEqual(SWIM.xMin); expect(f.x).toBeLessThanOrEqual(SWIM.xMax); expect(f.y).toBeGreaterThanOrEqual(SWIM.yMin); expect(f.y).toBeLessThanOrEqual(SWIM.yMax); } });
+  it('clamps a huge simulation step to the reef swim field', () => { const p = new Pond(); p.reset(); p.step(10, 'surge', DAY, false); for (const f of p.fish) { expect(f.x).toBeGreaterThanOrEqual(SWIM.xMin); expect(f.x).toBeLessThanOrEqual(SWIM.xMax); expect(f.y).toBeGreaterThanOrEqual(SWIM.yMin); expect(f.y).toBeLessThanOrEqual(SWIM.yMax); } });
   it('stays inside the pixel swim field for burst inputs and ignores duplicate taps', () => {
     const pond = new Pond(); pond.reset(); pond.tap(160, 140); pond.tap(160.4, 140.4);
-    for (let i = 0; i < 700; i++) { pond.step(.7, 'surge', false, false); for (const fish of pond.fish) { expect(Number.isFinite(fish.x + fish.y)).toBe(true); expect(fish.x).toBeGreaterThanOrEqual(SWIM.xMin); expect(fish.x).toBeLessThanOrEqual(SWIM.xMax); expect(fish.y).toBeGreaterThanOrEqual(SWIM.yMin); expect(fish.y).toBeLessThanOrEqual(SWIM.yMax); } }
-    pond.step(.016, 'calm', true, true);
-    expect(pond.fish.every(fish => fish.stage === 'asleep')).toBe(true);
+    for (let i = 0; i < 700; i++) { pond.step(.7, 'surge', DAY, false); for (const fish of pond.fish) { expect(Number.isFinite(fish.x + fish.y)).toBe(true); expect(fish.x).toBeGreaterThanOrEqual(SWIM.xMin); expect(fish.x).toBeLessThanOrEqual(SWIM.xMax); expect(fish.y).toBeGreaterThanOrEqual(LIFT_TOP_Y); expect(fish.y).toBeLessThanOrEqual(SWIM.yMax); } }
+    pond.step(.016, 'calm', DAY, true);
+    expect(pond.fish.every(fish => fish.stage === 'calm' || fish.stage === 'busy' || fish.stage === 'surge')).toBe(true);
     expect(pond.focusNearest(160, 140).name).toBeTruthy();
   });
   it('clear water starts with no pellets and a fresh school: six fish plus the dragon-seed koi, no dragon yet', () => { const p = new Pond(); p.reset(); expect(p.pellets).toHaveLength(0); expect(p.fish).toHaveLength(7); expect(new Set(p.fish.map(f => f.kind)).size).toBe(6); expect(p.fish.filter(f => f.kind === 'koi')).toHaveLength(1); expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(0); expect(p.bubbles).toHaveLength(0); expect(p.sparks).toHaveLength(0); });
@@ -93,7 +99,7 @@ describe('pond deterministic model', () => {
     const speeds = p.fish.map(() => [] as number[]); const flips = p.fish.map(() => 0);
     const maxSteps = p.fish.map(() => 0); let minSep = Infinity;
     for (let i = 0; i < 3600; i++) {
-      p.step(dt, 'calm', false, false);
+      p.step(dt, 'calm', DAY, false);
       p.fish.forEach((f, k) => {
         let da = f.angle - prevAngle[k]!; while (da > Math.PI) da -= Math.PI * 2; while (da < -Math.PI) da += Math.PI * 2;
         maxSteps[k] = Math.max(maxSteps[k]!, Math.abs(da)); prevAngle[k] = f.angle;
@@ -118,20 +124,20 @@ describe('pond deterministic model', () => {
   it('holds the neutral glide frame between beats and swims fast to food', () => {
     const p = new Pond(); p.reset(); const dt = 1 / 60;
     let glide = 0, beats = 0;
-    for (let i = 0; i < 600; i++) p.step(dt, 'calm', false, false); // let the first heading settle
-    for (let i = 0; i < 900; i++) { p.step(dt, 'calm', false, false); for (const f of p.fish) { if (f.intensity < .16) glide++; else beats++; } }
+    for (let i = 0; i < 600; i++) p.step(dt, 'calm', DAY, false); // let the first heading settle
+    for (let i = 0; i < 900; i++) { p.step(dt, 'calm', DAY, false); for (const f of p.fish) { if (f.intensity < .16) glide++; else beats++; } }
     expect(glide / (glide + beats)).toBeGreaterThan(.35);
     expect(beats / (glide + beats)).toBeGreaterThan(.35);
     p.feed(); let fastest = 0;
-    for (let i = 0; i < 600 && p.pellets.length; i++) { p.step(dt, 'calm', false, false); fastest = Math.max(fastest, ...p.fish.map(f => f.speed)); }
+    for (let i = 0; i < 600 && p.pellets.length; i++) { p.step(dt, 'calm', DAY, false); fastest = Math.max(fastest, ...p.fish.map(f => f.speed)); }
     expect(fastest).toBeGreaterThan(32);
     expect(p.pellets.length).toBeLessThan(4);
   });
-  it('settles near the reef and slows down after bedtime', () => {
+  it('keeps cruising through deep night with no asleep stage', () => {
     const p = new Pond(); p.reset();
-    for (let i = 0; i < 1500; i++) p.step(1 / 60, 'calm', true, false);
-    expect(p.fish.every(f => f.stage === 'asleep')).toBe(true);
-    expect(p.fish.every(f => f.y > 165 && f.speed < 16)).toBe(true);
+    for (let i = 0; i < 1500; i++) p.step(1 / 60, 'calm', DEEP, false);
+    expect(p.fish.every(f => f.stage === 'calm')).toBe(true);
+    expect(p.fish.every(f => Number.isFinite(f.x + f.y) && f.speed > 0)).toBe(true);
   });
   it('swaps residents through single, single-species and mixed selections with the guardian dragon as an optional species', () => {
     const p = new Pond({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon'] }, true); p.reset();
@@ -200,11 +206,11 @@ describe('pond deterministic model', () => {
       expect(p.fish.filter(f => f.kind === 'dragon')).toHaveLength(selection.species.includes('dragon') ? 1 : 0);
       p.tap(160, 140); p.feed();
       for (let i = 0; i < 600; i++) {
-        p.step(1 / 60, 'calm', false, false);
+        p.step(1 / 60, 'calm', DAY, false);
         for (const f of p.fish) {
           expect(Number.isFinite(f.x + f.y + f.angle + f.speed)).toBe(true);
           expect(f.x).toBeGreaterThanOrEqual(SWIM.xMin); expect(f.x).toBeLessThanOrEqual(SWIM.xMax);
-          expect(f.y).toBeGreaterThanOrEqual(SWIM.yMin); expect(f.y).toBeLessThanOrEqual(SWIM.yMax);
+          expect(f.y).toBeGreaterThanOrEqual(LIFT_TOP_Y); expect(f.y).toBeLessThanOrEqual(SWIM.yMax);
         }
       }
       expect(p.pellets.length).toBeLessThan(4);
@@ -212,17 +218,17 @@ describe('pond deterministic model', () => {
   });
   it('leaves golden dragon sparks only while the guardian dragon is in the tank', () => {
     const p = new Pond({ mode: 'single', species: ['dragon'] }, true); p.reset();
-    for (let i = 0; i < 240; i++) p.step(1 / 60, 'calm', false, false);
+    for (let i = 0; i < 240; i++) p.step(1 / 60, 'calm', DAY, false);
     expect(p.sparks.length).toBeGreaterThan(0);
     expect(p.fish.some(f => f.kind === 'dragon')).toBe(true);
     p.setResidents({ mode: 'single', species: ['clown'] });
     expect(p.sparks).toHaveLength(0);
     expect(p.fish.some(f => f.kind === 'dragon')).toBe(false);
-    for (let i = 0; i < 300; i++) p.step(1 / 60, 'calm', false, false);
+    for (let i = 0; i < 300; i++) p.step(1 / 60, 'calm', DAY, false);
     expect(p.sparks).toHaveLength(0);
     p.setResidents({ mode: 'single', species: ['dragon'] });
     expect(p.sparks).toHaveLength(0);
-    for (let i = 0; i < 300; i++) p.step(1 / 60, 'calm', false, false);
+    for (let i = 0; i < 300; i++) p.step(1 / 60, 'calm', DAY, false);
     expect(p.sparks.length).toBeGreaterThan(0);
   });
   it('normalises resident selections and expands rosters for single, single-species and mixed schools', () => {
@@ -263,15 +269,15 @@ describe('pond deterministic model', () => {
 });
 
 describe('scenery spots: hiding, kelp, cave and occupancy', () => {
-  const stepFor = (pond: Pond, seconds: number, tempo: 'calm' | 'busy' | 'surge' = 'calm', asleep = false): void => {
+  const stepFor = (pond: Pond, seconds: number, tempo: 'calm' | 'busy' | 'surge' = 'calm', clock: NightClock = DAY): void => {
     const dt = 1 / 60;
-    for (let i = 0; i < Math.round(seconds * 60); i++) pond.step(dt, tempo, asleep, false);
+    for (let i = 0; i < Math.round(seconds * 60); i++) pond.step(dt, tempo, clock, false);
   };
-  const stepUntil = (pond: Pond, done: () => boolean, maxSeconds: number, asleep = false): boolean => {
+  const stepUntil = (pond: Pond, done: () => boolean, maxSeconds: number, clock: NightClock = DAY): boolean => {
     const dt = 1 / 60;
     for (let i = 0; i < Math.round(maxSeconds * 60); i++) {
       if (done()) return true;
-      pond.step(dt, 'calm', asleep, false);
+      pond.step(dt, 'calm', clock, false);
     }
     return done();
   };
@@ -313,21 +319,21 @@ describe('scenery spots: hiding, kelp, cave and occupancy', () => {
     expect(pond.fish.every(f => f.hide === null)).toBe(true);
   });
 
-  it('tucks residents into the cave, kelp and coral at night and lets them out in the morning', () => {
+  it('still lets residents be called into and out of spots at night, with no sleeping outcome', () => {
     const pond = new Pond(); pond.reset();
-    stepFor(pond, 25, 'calm', true);
     for (const spot of SPOTS) {
-      const occupant = pond.spotOccupant(spot.id);
-      expect(occupant, spot.id).not.toBeNull();
-      expect(occupant!.hide).toMatchObject({ mode: 'sleep', phase: 'inside' });
-      expect([occupant!.x, occupant!.y]).toEqual(spot.anchor);
+      const call = pond.tap(spot.hit.x, spot.hit.y);
+      expect(call).toMatchObject({ kind: 'spot', spot: spot.id, action: 'called' });
+      expect(stepUntil(pond, () => pond.spotOccupant(spot.id)?.hide?.phase === 'inside', 12, NIGHT), spot.id).toBe(true);
+      const occupant = pond.spotOccupant(spot.id)!;
+      expect(occupant.hide).toMatchObject({ mode: 'visit', phase: 'inside' });
+      expect([occupant.x, occupant.y]).toEqual(spot.anchor);
+      expect(pond.fish.every(f => f.stage === 'calm')).toBe(true);
+      // Tapping an occupied spot at night pokes the resident straight back out.
+      expect(pond.tap(spot.hit.x, spot.hit.y)).toMatchObject({ kind: 'spot', spot: spot.id, action: 'poke' });
+      expect(stepUntil(pond, () => pond.fish.every(f => f.hide === null), 12, NIGHT), spot.id).toBe(true);
+      expect(pond.spotOccupant(spot.id)).toBeNull();
     }
-    expect(pond.fish.every(f => f.stage === 'asleep' && f.y > 165 && f.speed < 16)).toBe(true);
-    // poking a sleeper only earns a sleepy bubble; nobody is chased out of bed
-    expect(pond.tap(164, 224)).toMatchObject({ kind: 'spot', spot: 'cave', action: 'sleeping' });
-    expect(pond.spotOccupant('cave')).not.toBeNull();
-    // morning: everyone slips back out and the spots are free again
-    expect(stepUntil(pond, () => SPOTS.every(s => pond.spotOccupant(s.id) === null) && pond.fish.every(f => f.hide === null), 20)).toBe(true);
   });
 
   it('lets an idle resident drift into a spot on its own once the school has settled', () => {
@@ -352,7 +358,7 @@ describe('scenery spots: hiding, kelp, cave and occupancy', () => {
         const result = pond.tap(164, 168); // open water: outside every spot's hit circle
         if (result.kind === 'water' && result.hid) outcome = result;
       }
-      if (!outcome) pond.step(1 / 60, 'calm', false, false);
+      if (!outcome) pond.step(1 / 60, 'calm', DAY, false);
     }
     expect(outcome).not.toBeNull();
     expect(outcome!.kind === 'water' ? outcome!.hid : null).toEqual({ name: '栗子', spot: 'cave' });
@@ -420,7 +426,7 @@ describe('whale-maid swimmer 小鲸', () => {
     expect(pond.fish.filter(f => f.kind === 'swimmer-blue')).toHaveLength(3);
     pond.tap(160, 140); pond.feed();
     for (let i = 0; i < 600; i++) {
-      pond.step(1 / 60, 'calm', false, false);
+      pond.step(1 / 60, 'calm', DAY, false);
       for (const f of pond.fish) {
         expect(Number.isFinite(f.x + f.y + f.angle + f.speed)).toBe(true);
         expect(f.x).toBeGreaterThanOrEqual(SWIM.xMin); expect(f.x).toBeLessThanOrEqual(SWIM.xMax);
@@ -428,6 +434,139 @@ describe('whale-maid swimmer 小鲸', () => {
       }
     }
     expect(pond.pellets.length).toBeLessThan(4);
+  });
+});
+
+describe('upper activity band', () => {
+  it('lets fish swim up above the tank and later return to the water', () => {
+    const pond = new Pond(); pond.reset();
+    let wentUp = false, cameBack = false;
+    for (let i = 0; i < 60 * 45; i++) {
+      pond.step(1 / 60, 'calm', DAY, false);
+      const fish = pond.fish.find(f => f.lift);
+      if (fish && fish.y < -4) wentUp = true;
+      if (!wentUp) continue;
+      if (pond.fish.some(f => !f.lift)) cameBack = true;
+    }
+    expect(wentUp).toBe(true);
+    expect(cameBack).toBe(true);
+  });
+  it('lets the guardian dragon rise into the band with its whole body following', () => {
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    let wentUp = false;
+    for (let i = 0; i < 60 * 30; i++) { pond.step(1 / 60, 'calm', DAY, false); if (pond.fish[0]!.y < -4) wentUp = true; }
+    expect(wentUp).toBe(true);
+    expect(pond.fish[0]!.y).toBeGreaterThanOrEqual(LIFT_TOP_Y - 1);
+  });
+});
+
+describe('guardian dragon in the upper activity band', () => {
+  it('surfaces in one smooth arc and dives back without folding its body', () => {
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    const dragon = pond.fish[0]!;
+    let lifted = false, returned = false, minY = Infinity, bend = 0, frames = 0;
+    for (let i = 0; i < 60 * 45; i++) {
+      pond.step(1 / 60, 'calm', DAY, false);
+      if (dragon.lift) lifted = true;
+      if (dragon.lift && dragon.y < 0) {
+        frames++;
+        minY = Math.min(minY, dragon.y);
+        const nodes = pond.dragonSpine()!;
+        for (let k = 1; k + 1 < nodes.length; k++) {
+          const a = nodes[k - 1]!, b = nodes[k]!, c = nodes[k + 1]!;
+          const a1 = Math.atan2(b.y - a.y, b.x - a.x), a2 = Math.atan2(c.y - b.y, c.x - b.x);
+          let d = Math.abs(a2 - a1); if (d > Math.PI) d = 2 * Math.PI - d;
+          bend = Math.max(bend, d * 180 / Math.PI);
+        }
+      }
+      if (lifted && !dragon.lift && dragon.y >= SWIM.yMin) returned = true;
+    }
+    expect(lifted).toBe(true);
+    expect(frames).toBeGreaterThan(60);            // stays out in the band long enough to read as a glide
+    expect(minY).toBeLessThan(-10);                // head and shoulders really rise above the waterline
+    expect(bend).toBeLessThan(16);                 // spine curves stay gentle: no kinks or loops
+    expect(returned).toBe(true);
+    expect(dragon.y).toBeGreaterThanOrEqual(LIFT_TOP_Y - 1);
+  });
+  it('finishes every pillar wrap in the water, never starting one while the tail is still in the band', () => {
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    const dragon = pond.fish[0]!; const body = dragon.dragon!;
+    let prevCoil = false, wraps = 0, turns = 0, restSeen = false;
+    for (let i = 0; i < 60 * 150; i++) {
+      pond.step(1 / 60, 'calm', DAY, false);
+      if (body.coil && !prevCoil) {
+        wraps++;
+        turns = 0; restSeen = false;
+        // The whole spine is below the waterline when the wrap begins; otherwise the body would be dragged straight out of the band.
+        expect(Math.min(...body.trail.map(p => p.y))).toBeGreaterThanOrEqual(2);
+        expect(dragon.lift).toBeNull();
+      }
+      if (body.coil) {
+        turns = Math.max(turns, body.coil.turned / (2 * Math.PI));
+        if (body.coil.phase === 'rest') restSeen = true;
+      } else if (prevCoil) {
+        // A wrap is never cut short by the clock: it completes its full turns and settles into a rest first.
+        expect(turns).toBeGreaterThanOrEqual(2.1);
+        expect(restSeen).toBe(true);
+      }
+      prevCoil = !!body.coil;
+    }
+    expect(wraps).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('guardian dragon in the upper activity band', () => {
+  it('surfaces in one smooth arc and dives back without folding its body', () => {
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    const dragon = pond.fish[0]!;
+    let lifted = false, returned = false, minY = Infinity, bend = 0, frames = 0;
+    for (let i = 0; i < 60 * 45; i++) {
+      pond.step(1 / 60, 'calm', DAY, false);
+      if (dragon.lift) lifted = true;
+      if (dragon.lift && dragon.y < 0) {
+        frames++;
+        minY = Math.min(minY, dragon.y);
+        const nodes = pond.dragonSpine()!;
+        for (let k = 1; k + 1 < nodes.length; k++) {
+          const a = nodes[k - 1]!, b = nodes[k]!, c = nodes[k + 1]!;
+          const a1 = Math.atan2(b.y - a.y, b.x - a.x), a2 = Math.atan2(c.y - b.y, c.x - b.x);
+          let d = Math.abs(a2 - a1); if (d > Math.PI) d = 2 * Math.PI - d;
+          bend = Math.max(bend, d * 180 / Math.PI);
+        }
+      }
+      if (lifted && !dragon.lift && dragon.y >= SWIM.yMin) returned = true;
+    }
+    expect(lifted).toBe(true);
+    expect(frames).toBeGreaterThan(60);            // stays out in the band long enough to read as a glide
+    expect(minY).toBeLessThan(-10);                // head and shoulders really rise above the waterline
+    expect(bend).toBeLessThan(16);                 // spine curves stay gentle: no kinks or loops
+    expect(returned).toBe(true);
+    expect(dragon.y).toBeGreaterThanOrEqual(LIFT_TOP_Y - 1);
+  });
+  it('finishes every pillar wrap in the water, never starting one while the tail is still in the band', () => {
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    const dragon = pond.fish[0]!; const body = dragon.dragon!;
+    let prevCoil = false, wraps = 0, turns = 0, restSeen = false;
+    for (let i = 0; i < 60 * 150; i++) {
+      pond.step(1 / 60, 'calm', DAY, false);
+      if (body.coil && !prevCoil) {
+        wraps++;
+        turns = 0; restSeen = false;
+        // The whole spine is below the waterline when the wrap begins; otherwise the body would be dragged straight out of the band.
+        expect(Math.min(...body.trail.map(p => p.y))).toBeGreaterThanOrEqual(2);
+        expect(dragon.lift).toBeNull();
+      }
+      if (body.coil) {
+        turns = Math.max(turns, body.coil.turned / (2 * Math.PI));
+        if (body.coil.phase === 'rest') restSeen = true;
+      } else if (prevCoil) {
+        // A wrap is never cut short by the clock: it completes its full turns and settles into a rest first.
+        expect(turns).toBeGreaterThanOrEqual(2.1);
+        expect(restSeen).toBe(true);
+      }
+      prevCoil = !!body.coil;
+    }
+    expect(wraps).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -440,11 +579,11 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     for (const coilIn of [1e9, 0.1]) {
       const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
       const dragon = pond.fish[0]!; dragon.dragon!.coilIn = coilIn;
-      for (let i = 0; i < 120; i++) pond.step(dt, 'calm', false, false);
+      for (let i = 0; i < 120; i++) pond.step(dt, 'calm', DAY, false);
       let prev = pond.dragonSpine()!.map(n => ({ x: n.x, y: n.y }));
       let worst = 0, headStep = 0;
       for (let i = 0; i < 60 * 30; i++) {
-        pond.step(dt, 'calm', false, false);
+        pond.step(dt, 'calm', DAY, false);
         const nodes = pond.dragonSpine()!;
         nodes.forEach((n, k) => {
           const step = Math.hypot(n.x - prev[k]!.x, n.y - prev[k]!.y);
@@ -452,8 +591,9 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
         });
         prev = nodes.map(n => ({ x: n.x, y: n.y }));
       }
-      // (a travelling wave makes the tail swing a little wider than the head; the spin bug was 6–10×)
-      expect(worst, `coilIn=${coilIn}`).toBeLessThan(headStep * 2.5);
+      // (a travelling wave makes the tail swing a little wider than the head; the spin bug was 6–10×.
+      // A fast U-turn after surfacing swings the tail further still, but stays far below the spin bug.)
+      expect(worst, `coilIn=${coilIn}`).toBeLessThan(headStep * 3.5);
     }
   });
   it('answers a tapped pillar by wrapping it, with part of the body hidden behind the column', () => {
@@ -461,13 +601,15 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     const dragon = pond.fish[0]!; const body = dragon.dragon!;
     const pillar = PILLARS[0]!;
     expect(pond.dragonSpine()).toHaveLength(90);
-    expect(pond.focusNearest(pillar.x, 150)).toMatchObject({ name: pillar.label, latin: pillar.latin });
-    expect(pond.tap(pillar.x, 150)).toMatchObject({ kind: 'pillar', pillar: pillar.id, action: 'summoned' });
+    // Only the low base is drawn while the ruin sleeps in the sand, so open water above it is not the pillar.
+    expect(pond.focusNearest(pillar.x, 150).name).not.toBe(pillar.label);
+    expect(pond.focusNearest(pillar.x, pillar.bottom - 2)).toMatchObject({ name: pillar.label, latin: pillar.latin });
+    expect(pond.tap(pillar.x, pillar.bottom - 2)).toMatchObject({ kind: 'pillar', pillar: pillar.id, action: 'summoned' });
     expect(body.coil).toMatchObject({ pillar: 0 });
     const theta0 = body.coil!.theta;
     let behind = 0, front = 0, turns = 0, closest = Infinity;
     for (let i = 0; i < 60 * 14; i++) {
-      pond.step(dt, 'calm', false, false);
+      pond.step(dt, 'calm', DAY, false);
       if (!body.coil) break;
       turns = Math.max(turns, (body.coil.theta - theta0) / (Math.PI * 2));
       const nodes = pond.dragonSpine()!;
@@ -485,18 +627,23 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     const pillar = PILLARS[0]!;
     expect(pond.pillarPresence()).toBe(0);
-    expect(pond.tap(pillar.x, 150)).toMatchObject({ kind: 'pillar', pillar: pillar.id, action: 'summoned' });
-    for (let i = 0; i < 60 * 2.2; i++) pond.step(dt, 'calm', false, false);
+    expect(pond.focusNearest(pillar.x, 150).name).not.toBe(pillar.label);
+    expect(pond.tap(pillar.x, pillar.bottom - 2)).toMatchObject({ kind: 'pillar', pillar: pillar.id, action: 'summoned' });
+    for (let i = 0; i < 60 * 2.2; i++) pond.step(dt, 'calm', DAY, false);
     expect(pond.pillarPresence()).toBeGreaterThan(.95);
+    // Once the shaft is out, the full column answers hover and taps.
+    expect(pond.focusNearest(pillar.x, 150)).toMatchObject({ name: pillar.label, latin: pillar.latin });
     // Once the dragon lets go, the column lingers briefly and then sinks back into the sand.
     pond.fish[0]!.dragon!.coil = null;
     pond.fish[0]!.dragon!.coilIn = 999;
-    for (let i = 0; i < 60 * 4; i++) pond.step(dt, 'calm', false, false);
+    for (let i = 0; i < 60 * 4; i++) pond.step(dt, 'calm', DAY, false);
     expect(pond.pillarPresence()).toBe(0);
+    expect(pond.focusNearest(pillar.x, 150).name).not.toBe(pillar.label);
     // Reduced motion snaps to the visible state without an animation.
-    expect(pond.tap(pillar.x, 150)).toMatchObject({ kind: 'pillar', action: 'summoned' });
-    pond.step(dt, 'calm', false, true);
+    expect(pond.tap(pillar.x, pillar.bottom - 2)).toMatchObject({ kind: 'pillar', action: 'summoned' });
+    pond.step(dt, 'calm', DAY, true);
     expect(pond.pillarPresence()).toBe(1);
+    expect(pond.focusNearest(pillar.x, 150)).toMatchObject({ name: pillar.label, latin: pillar.latin });
   });
   it('goes looking for a pillar on its own, lets go again, and only a dragon in the tank answers', () => {
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
@@ -504,54 +651,41 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     body.coilIn = .05;
     let coiled = false, released = false;
     for (let i = 0; i < 60 * 40; i++) {
-      pond.step(dt, 'calm', false, false);
+      pond.step(dt, 'calm', DAY, false);
       if (body.coil) coiled = true; else if (coiled) released = true;
     }
     expect(coiled).toBe(true); expect(released).toBe(true);
     expect(body.wraps).toBeGreaterThanOrEqual(1);
-    // a school without the guardian dragon: the pillar only ripples
+    // a school without the guardian dragon: the pillar only ripples; open water above the buried shaft is plain water
     pond.setResidents({ mode: 'single', species: ['clown'] });
     expect(pond.dragonSpine()).toBeNull();
-    expect(pond.tap(PILLARS[0]!.x, 150)).toMatchObject({ kind: 'pillar', pillar: PILLARS[0]!.id, action: 'none' });
-    // bedtime: the dragon coils around a pillar to sleep, and a tap on the pillar does not wake it
+    for (let i = 0; i < 60 * 4; i++) pond.step(dt, 'calm', DAY, false);
+    expect(pond.pillarPresence()).toBe(0);
+    expect(pond.tap(PILLARS[0]!.x, 150).kind).toBe('water');
+    expect(pond.tap(PILLARS[0]!.x, PILLARS[0]!.bottom - 2)).toMatchObject({ kind: 'pillar', pillar: PILLARS[0]!.id, action: 'none' });
+    // Night has no all-night roost: the dragon stays free-swimming and a pillar tap always summons it.
     const night = new Pond({ mode: 'single', species: ['dragon'] }, true); night.reset();
-    for (let i = 0; i < 180; i++) night.step(dt, 'calm', true, false);
+    for (let i = 0; i < 180; i++) night.step(dt, 'calm', NIGHT, false);
+    expect(night.fish[0]!.dragon!.coil).toBeNull();
+    expect(night.tap(PILLARS[0]!.x, PILLARS[0]!.bottom - 2)).toMatchObject({ kind: 'pillar', pillar: PILLARS[0]!.id, action: 'summoned' });
     expect(night.fish[0]!.dragon!.coil).not.toBeNull();
-    expect(night.tap(PILLARS[0]!.x, 150)).toMatchObject({ kind: 'pillar', action: 'sleeping' });
     expect(night.fish[0]!.dragon!.coil?.phase).toBe('wrap');
   });
-  it('sleeps coiled around a pillar all night instead of circling below it, then lets go in the morning', () => {
+  it('wraps and lets go by its daytime rhythm at night, with no permanent roost', () => {
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
-    const dragon = pond.fish[0]!; const body = dragon.dragon!;
-    pond.step(dt, 'calm', true, false);
-    // At bedtime the roost starts at the foot of a pillar and winds upward.
-    expect(body.coil).not.toBeNull();
-    expect(body.coil).toMatchObject({ phase: 'wrap', dir: 1, roost: true });
-    const pillar = PILLARS[body.coil!.pillar]!;
-    expect(body.coil!.y).toBeGreaterThanOrEqual(Math.min(pillar.bottom - 14, 225) - .01);
-    const startY = body.coil!.y;
-    for (let i = 0; i < 60 * 60; i++) pond.step(dt, 'calm', true, false);
-    expect(body.coil).not.toBeNull();
-    expect(body.coil!.phase).toBe('rest');
-    const nodes = pond.dragonSpine()!;
-    // Part of the body hides behind the column and part wraps in front of it.
-    expect(nodes.filter(n => n.z < 0).length).toBeGreaterThan(8);
-    expect(nodes.filter(n => n.z >= 0).length).toBeGreaterThan(8);
-    // It climbed from the foot: the head rests in the upper half of the pillar, above the tail.
-    expect(startY - dragon.y).toBeGreaterThan(70);
-    expect(dragon.y).toBeLessThan((pillar.top + pillar.bottom) / 2);
-    expect(dragon.y).toBeGreaterThan(pillar.top);
-    expect(nodes[0]!.y).toBeLessThan(nodes[nodes.length - 1]!.y - 40);
-    expect(Math.abs(dragon.x - pillar.x)).toBeLessThan(pillar.halfWidth + 12);
-    // The roost holds through the whole night: no release, no drifting away.
-    const restY = dragon.y, restX = dragon.x;
-    for (let i = 0; i < 60 * 120; i++) pond.step(dt, 'calm', true, false);
-    expect(body.coil?.phase).toBe('rest');
-    expect(dragon.x).toBe(restX); expect(dragon.y).toBe(restY);
-    // Morning: it wakes, lingers on the pillar for a few breaths, then swims off.
-    let released = false;
-    for (let i = 0; i < 60 * 25; i++) { pond.step(dt, 'calm', false, false); if (!body.coil) { released = true; break; } }
+    const body = pond.fish[0]!.dragon!;
+    let coiled = false, released = false, rested = false;
+    for (let i = 0; i < 60 * 110; i++) {
+      pond.step(dt, 'calm', NIGHT, false);
+      if (body.coil) { coiled = true; if (body.coil.phase === 'rest') rested = true; }
+      else if (coiled) released = true;
+    }
+    expect(coiled).toBe(true);
+    expect(rested).toBe(true);
     expect(released).toBe(true);
+    expect(body.wraps).toBeGreaterThanOrEqual(1);
+    // Any time of night a pillar tap still summons it at once.
+    expect(pond.tap(PILLARS[0]!.x, PILLARS[0]!.bottom - 2)).toMatchObject({ kind: 'pillar', action: 'summoned' });
   });
 });
 
@@ -639,7 +773,7 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
     let ascended = false, landed = false, gateHeld = false, maxFireworks = 0;
     for (let i = 0; i < 60 * 12 && !landed; i++) {
-      pond.step(1 / 60, 'calm', false, false);
+      pond.step(1 / 60, 'calm', DAY, false);
       if (pond.drainEvents().some(e => e.kind === 'ascended')) ascended = true;
       if (ascended && pond.ceremony()) gateHeld = true;
       maxFireworks = Math.max(maxFireworks, pond.fireworks.length);
@@ -663,7 +797,7 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     const pond = new Pond(); pond.reset();
     pond.setKoiState(60 * 60, false); pond.drainEvents();
     expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
-    for (let i = 0; i < 30; i++) pond.step(1 / 60, 'calm', false, false);
+    for (let i = 0; i < 30; i++) pond.step(1 / 60, 'calm', DAY, false);
     expect(pond.cancelLeap()).toBe(true);
     expect(pond.drainEvents()).toEqual([{ kind: 'leap-cancelled' }]);
     expect(pond.fish.some(f => f.koi)).toBe(true);
@@ -695,13 +829,93 @@ describe('dragon-seed koi: growth, the gate and the unlock', () => {
     pond.setReplayReady(true);
     expect(pond.gateReady()).toBe(true);
   });
-  it('lets a sleeping koi leap at night and keeps the default lanes for the six fish', () => {
+  it('lets the koi leap at night and keeps the default lanes for the six fish', () => {
     const pond = new Pond(); pond.reset();
     const lanes = pond.fish.filter(f => f.kind !== 'koi').map(f => [f.hx, f.hy]);
     expect(lanes).toEqual([[104, 132], [138, 108], [116, 166], [178, 112], [210, 146], [84, 108]]);
     pond.setKoiState(60 * 60, false); pond.drainEvents();
-    for (let i = 0; i < 60 * 30; i++) pond.step(1 / 60, 'calm', true, false);
+    for (let i = 0; i < 60 * 30; i++) pond.step(1 / 60, 'calm', NIGHT, false);
     expect(pond.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
+  });
+
+  describe('night sail: no sleep, low stimulation but full response', () => {
+    it('eats a pinch within seconds at night and never sets an asleep stage', () => {
+      const p = new Pond(); p.reset();
+      for (let i = 0; i < 120; i++) p.step(1 / 60, 'calm', NIGHT, false);
+      p.feed(4);
+      let sawAsleep = false;
+      for (let i = 0; i < 60 * 14 && p.pellets.length; i++) {
+        p.step(1 / 60, 'calm', NIGHT, false);
+        if (p.fish.some(f => (f.stage as string) === 'asleep')) sawAsleep = true;
+      }
+      expect(p.pellets).toHaveLength(0);
+      expect(sawAsleep).toBe(false);
+      expect(p.fish.every(f => f.stage === 'calm')).toBe(true);
+    });
+
+    it('softens a water tap at full night to about 0.6× the daytime startle', () => {
+      const day = new Pond(); day.reset();
+      const night = new Pond(); night.reset();
+      day.step(1 / 60, 'calm', DAY, false); night.step(1 / 60, 'calm', NIGHT, false);
+      day.tap(160, 140); night.tap(160, 140);
+      const maxDay = Math.max(...day.fish.map(f => f.startle));
+      const maxNight = Math.max(...night.fish.map(f => f.startle));
+      expect(maxDay).toBeGreaterThan(0);
+      expect(maxNight).toBeGreaterThan(0);
+      expect(maxNight / maxDay).toBeCloseTo(0.6, 2);
+    });
+
+    it('calls and pokes residents at night without a sleeping outcome', () => {
+      const p = new Pond(); p.reset();
+      expect(p.tap(164, 224)).toMatchObject({ kind: 'spot', spot: 'cave', action: 'called' });
+      let inside = false;
+      for (let i = 0; i < 60 * 12; i++) {
+        if (p.spotOccupant('cave')?.hide?.phase === 'inside') { inside = true; break; }
+        p.step(1 / 60, 'calm', NIGHT, false);
+      }
+      expect(inside).toBe(true);
+      expect(p.tap(164, 224)).toMatchObject({ kind: 'spot', spot: 'cave', action: 'poke' });
+    });
+
+    it('summons the dragon at night and reports none when there is no dragon', () => {
+      const withDragon = new Pond({ mode: 'single', species: ['dragon'] }, true); withDragon.reset();
+      expect(withDragon.tap(PILLARS[0]!.x, PILLARS[0]!.bottom - 2)).toMatchObject({ kind: 'pillar', pillar: PILLARS[0]!.id, action: 'summoned' });
+      const plain = new Pond(); plain.reset();
+      expect(plain.tap(PILLARS[0]!.x, PILLARS[0]!.bottom - 2)).toMatchObject({ kind: 'pillar', pillar: PILLARS[0]!.id, action: 'none' });
+    });
+
+    it('cruises near 0.7× the daytime speed at deep-night tempo', () => {
+      const average = (clock: NightClock): number => {
+        const p = new Pond(); p.reset();
+        for (let i = 0; i < 600; i++) p.step(1 / 60, 'calm', clock, false);
+        let sum = 0, n = 0;
+        for (let i = 0; i < 60 * 30; i++) {
+          p.step(1 / 60, 'calm', clock, false);
+          for (const f of p.fish) { sum += f.speed; n++; }
+        }
+        return sum / n;
+      };
+      const ratio = average(DEEP) / average(DAY);
+      expect(ratio).toBeGreaterThan(0.65);
+      expect(ratio).toBeLessThan(0.75);
+    });
+
+    it('behaves the same under reduced motion at night: cruising and eating stay normal', () => {
+      const p = new Pond(); p.reset();
+      for (let i = 0; i < 120; i++) p.step(1 / 60, 'calm', NIGHT, true);
+      expect(p.fish.every(f => f.stage === 'calm' && f.speed > 0)).toBe(true);
+      p.feed(3);
+      for (let i = 0; i < 60 * 16 && p.pellets.length; i++) p.step(1 / 60, 'calm', NIGHT, true);
+      expect(p.pellets).toHaveLength(0);
+    });
+
+    it('lets a qualified koi tap the gate into a leap at night', () => {
+      const p = new Pond(); p.reset();
+      p.setKoiState(60 * 60, false);
+      for (let i = 0; i < 120; i++) p.step(1 / 60, 'calm', NIGHT, false);
+      p.drainEvents();
+      expect(p.beginGateLeap()).toMatchObject({ kind: 'gate', action: 'leap' });
+    });
   });
 });
 
@@ -1040,7 +1254,7 @@ describe('habitat bubbles, budget caps and evolution independence', () => {
   });
   it('keeps the global pool under the hard cap while heat, pressure, feeding and clicks overlap', () => {
     const pond = new Pond(); pond.reset();
-    for (let i = 0; i < 60 * 4; i++) pond.step(1 / 60, 'surge', false, false, hot());
+    for (let i = 0; i < 60 * 4; i++) pond.step(1 / 60, 'surge', DAY, false, hot());
     expect(pond.bubbles.length).toBeLessThanOrEqual(56);
     expect(pond.bubbles.filter(b => b.source === 'heat').length).toBeLessThanOrEqual(40);
     expect(pond.bubbles.filter(b => b.source === 'heat').length).toBeGreaterThan(8);
@@ -1049,14 +1263,14 @@ describe('habitat bubbles, budget caps and evolution independence', () => {
     expect(pond.bubbles.length).toBeLessThanOrEqual(64);
     const user = pond.bubbles.filter(b => b.source === 'user');
     expect(user.length).toBeGreaterThan(0);
-    pond.step(1 / 60, 'surge', false, false, hot());
+    pond.step(1 / 60, 'surge', DAY, false, hot());
     expect(pond.bubbles.filter(b => b.source === 'user').length).toBeGreaterThanOrEqual(user.length - 1);
     expect(pond.bubbles.length).toBeLessThanOrEqual(64);
   });
   it('caps bubbles at 24 under reduced motion while still showing a boiling water state', () => {
     const pond = new Pond(); pond.reset();
-    pond.step(1 / 60, 'surge', false, true, hot());
-    for (let i = 0; i < 300; i++) pond.step(1 / 60, 'surge', false, true, hot());
+    pond.step(1 / 60, 'surge', DAY, true, hot());
+    for (let i = 0; i < 300; i++) pond.step(1 / 60, 'surge', DAY, true, hot());
     expect(pond.bubbles.length).toBeLessThanOrEqual(24);
     expect(pond.bubbles.some(b => b.source === 'heat')).toBe(true);
   });
@@ -1064,11 +1278,11 @@ describe('habitat bubbles, budget caps and evolution independence', () => {
     const pond = new Pond(); pond.reset();
     pond.setKoiState(1234, false);
     let pops = 0;
-    for (let i = 0; i < 60 * 5; i++) { pond.step(1 / 60, 'surge', false, false, hot()); pops = Math.max(pops, pond.pops.length); }
+    for (let i = 0; i < 60 * 5; i++) { pond.step(1 / 60, 'surge', DAY, false, hot()); pops = Math.max(pops, pond.pops.length); }
     expect(pops).toBeGreaterThan(0);
     expect(pond.koiInfo()?.seconds).toBe(1234);
     pond.feed();
-    for (let i = 0; i < 60 * 3; i++) pond.step(1 / 60, 'surge', false, false, hot());
+    for (let i = 0; i < 60 * 3; i++) pond.step(1 / 60, 'surge', DAY, false, hot());
     expect(pond.pellets.length).toBeLessThan(1);
   });
 });

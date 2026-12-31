@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test('Tide Audio lives in the tank window, exposes five tracks and persists its mix while starting muted', async ({ page }) => {
   await page.goto('/');
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-ready', 'on');
   await page.keyboard.press('Shift+M');
   const sheet = page.locator('.mixer-sheet');
   await expect(sheet).toBeVisible();
@@ -16,6 +17,7 @@ test('Tide Audio lives in the tank window, exposes five tracks and persists its 
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await page.reload();
+  await expect(page.locator('.tide-root')).toHaveAttribute('data-ready', 'on');
   await page.keyboard.press('Shift+M');
   await expect(page.locator('.mixer-sheet-row').filter({ hasText: '水面雨滴' }).locator('input[type=range]')).toHaveValue('72');
   await expect(page.locator('.mixer-sheet-warm')).toHaveValue('tape');

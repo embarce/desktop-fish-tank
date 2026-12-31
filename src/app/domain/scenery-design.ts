@@ -99,7 +99,7 @@ function sceneryObject(kind: SceneryObjectKind, x: number, y: number, enabled = 
 export function defaultSceneryObjects(): SceneryObject[] {
   return [
     sceneryObject('shipwreck', 236, 205, false, 'back'),
-    sceneryObject('conch', 94, 204, true, 'front'),
+    sceneryObject('conch', 276, 246, true, 'front'),
     sceneryObject('pillar-west', 206, 104, true, 'back'),
   ];
 }
@@ -278,7 +278,14 @@ export function importSceneryPackage(workspace: SceneryWorkspace, raw: unknown, 
 export function normalizeSceneryWorkspace(raw: unknown): SceneryWorkspace {
   if (!raw || typeof raw !== 'object') return defaultSceneryWorkspace();
   const value = raw as Partial<SceneryWorkspace>;
-  const designs = Array.isArray(value.designs) ? value.designs.filter(item => item && typeof item.id === 'string' && Array.isArray(item.props)).map(item => ({ ...item, props: item.props.map(clampSceneryProp), objects: Array.isArray(item.objects) ? item.objects.map(clampSceneryObject) : defaultSceneryObjects(), customAssets: Array.isArray(item.customAssets) ? item.customAssets : [] })) : [];
+  const designs = Array.isArray(value.designs) ? value.designs.filter(item => item && typeof item.id === 'string' && Array.isArray(item.props)).map(item => ({
+    ...item,
+    props: item.props.map(clampSceneryProp),
+    // Upgrade the original built-in shell for existing installations too.
+    objects: (Array.isArray(item.objects) ? item.objects.map(clampSceneryObject) : defaultSceneryObjects()).map(object =>
+      object.kind === 'conch' && object.x === 94 && object.y === 204 ? { ...object, x: 276, y: 246 } : object),
+    customAssets: Array.isArray(item.customAssets) ? item.customAssets : [],
+  })) : [];
   if (!designs.length) return defaultSceneryWorkspace();
   const activeId = designs.some(item => item.id === value.activeId) ? value.activeId ?? designs[0]!.id : designs[0]!.id;
   return { formatVersion: 1, revision: Number.isFinite(value.revision) ? Number(value.revision) : 1, activeId, designs };

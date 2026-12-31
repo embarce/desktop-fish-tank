@@ -351,3 +351,46 @@ git tag -a vX.Y.Z -m "vX.Y.Z 简述"
 
 ### 16.5 回退
 - 想回到合并前的本地分支：`git checkout master`（停在 v0.4.1）；回退脚本 `回退版本.command` 会自动列出 `v0.2.3`。
+
+---
+
+## 17. 互动改造（夜航 + 互动升级，2026-12-31）
+
+### 17.1 范围
+- 按 `docs/INTERACTION_REFACTOR_PLAN.md` 落地 M0–M7：删除全部夜间睡眠；夜晚改为低刺激、高回应的「夜航」；光标好奇/伴游/惊散/别闹了；名字标签「打个招呼」；时段基线与转场、重逢；久未喂食的惦记与讨食；Open-Meteo 天气源升级与鱼群天气行为；书写节奏档位；缸级默契行为。
+- 不改化龙/进化/物种/饥饿/鱼食上限/开缸时长；不新增系统权限、不自动定位、不内置密钥、不新增常驻货币或打卡。
+
+### 17.2 主要变化
+- **夜航**：`pond.ts` 删除 `sleeping/resting`、`assignSleepers`、`HideMode 'sleep'`、`SLEEP_SPOTS`、`roost` 等整条睡眠线；`step(dt, tempo, night, reduced, habitat)` 只按 `night.mix/tempo/deep` 调整惊散幅度、趋光与节奏；夜灯 `nightLamp`（21:00 亮、深宵 70%、06:00 灭）；全部「夜深了/睡着了/等天亮」文案移除。
+- **光标与招呼**：10Hz 指针存在采样；`FishMood` 状态机；`pond.greet` 冷却/连续点击游开/全缸同秒单回应；`focusNearest` 返回 `fishId`。
+- **夜航增强**：守灯专注三档 + 吃完黄金鱼粮最亮 60 秒；趋光 `gather-light`；夜光浮游/夜光尾 20 秒（≤3 条）；发光涟漪与气泡；夜聊微光泡。
+- **时段与重逢**：`dayclock.ts` 六段与曲线；晨上浮、暮靠礁、夜间趋灯；2.5 秒转场；离开 ≥30 分钟重逢招呼（会话 ≤4 次）。
+- **惦记与讨食**：`fedAge` 仅按可见时间累计（封顶 6 小时），持久化为 `EchoState.fedAgeSeconds`；20/45/100 分钟三档 `lookup`/`beg`；任意一粒食被吃到立即清零；专注中不招募；数值规则不变。
+- **天气源**：新增 `src-tauri/src/weather.rs`（Open-Meteo geocoding `count=5`、补全字段、归一化优先序、6 小时 TTL、`meta` 缓存 `weather_state_v1`）；命令 `weather_geocode / weather_set_place / weather_state`；设置页候选点选、自动刷新（仅前台可见每 45 分钟，默认开）与 CC BY 4.0 署名；`pond.setWeather` 驱动雨圈啄食/雷惊下潜/晴/雾/雪/风基线，深宵减半、未知中性。
+- **书写节奏**：`typing.rs` 内存时间戳环（30 分钟、≤120 条）输出 `rhythm/volume/bloom`；里程碑掉 1 或 3 粒浮游，`swell` 持续 90 秒；无内容/无落盘。
+- **默契（M7）**：`EchoState.rapport/rapportDay/rapportMask` 本地 0–100，只增不减，每日首次喂食/招呼/叫栖位各 +1（≤+3/天），设置项「默契行为」默认开、可关闭；影响：胆大鱼 +1、静止光标主动探看、重逢保底、招呼冷却减半、老友同行 2–3 条；不显示进度条、无衰减/断签。
+
+### 17.3 验收
+- TS 17 个测试文件 229 条全绿（含新增 dayclock/interaction/pointer/night/phase/feeding/weather/typing/rapport 测试）；Rust `cargo test --lib` 50 通过 / 4 忽略（新增 weather 5、typing 5）；`npm run build` 通过。
+- Playwright：70 通过 / 1 跳过 / 1 失败（唯一失败为基线已知的透明水角 alpha 断言，与本次无关）；新增 23:30/01:00/12:00 招呼、天气预览、`?fedAgeDemo` 讨食、`tests/browser/interaction-qa.spec.ts` 截图矩阵（`.qa/interaction/`，16 张）。
+- `pond.step` 单帧耗时约 19–26 µs（9 鱼，含深宵+雨/雷+指针），远低于 16.6 ms 帧预算。
+
+---
+
+## 18. 位置获取三级策略（2026-12-31）
+
+### 18.1 目标
+- 让用户不用先填城市也能看见窗外天气，同时保留手动填写全球城市与授权精确定位；不后台持续定位、不内置密钥。
+
+### 18.2 实现
+- **IP 粗定位（默认首次）**：Rust `weather::ip_locate` 请求 `ipwho.is`（失败回退 `ipinfo.io`），仅取城市/省/国家/经纬度；再经 Open-Meteo geocoding（`language=zh`、坐标差 ≤0.8°）本地化中文名。命令 `weather_locate_ip`。首次启动且无缓存地点、`autoLocateIp`（默认开）时自动查一次；设置页「按 IP 粗定位」可随时主动触发。
+- **手动全球城市**：沿用 `weather_geocode`（`count=5`）候选点选，输入中英文皆可；`forecastCity` 只由手动选择更新；`locationSource = manual/precise/ip` 只存本地用于显示来源。
+- **授权精确定位**：设置页「授权精确定位」→ `location.ts` 的 `requestPreciseLocation` 调 `navigator.geolocation.getCurrentPosition`（`enableHighAccuracy:false`、10 秒超时、`maximumAge` 5 分钟，不 `watchPosition`）→ `precisePlace(lat, lon)` 生成「当前位置（31.23°N, 121.47°E）」→ `weather_set_place` 查询并缓存。macOS 增加 `src-tauri/Info.plist` 的 `NSLocationWhenInUseUsageDescription`。
+- **设置页**：天气区改为位置卡片（当前地点与来源、IP 粗定位按钮 + 启动开关、授权精确定位按钮、手动全球城市表单与候选、自动刷新 45 分钟（隐藏即停、不重新定位）、Open-Meteo 署名）。
+- **错误处理**：拒绝/不可用/超时均给中文说明并指向 IP 粗定位或手动城市；不重试不弹二次窗；IP 失败提示手动填写；`unknown`/过期保持中性。
+
+### 18.3 验收
+- Rust `cargo test --lib` 51 通过 / 4 忽略（新增 `parse_ipwho_place` / `parse_ipinfo_place` / 精确 `hint_line` 用例）。
+- TS 新增 `tests/location.test.ts` 6 条；总测试文件 18、全部通过。
+- 浏览器新增 `weather location: IP coarse lookup then authorized precise location` 与 `denied precise location...` 两条，原设置页手动城市与持久化回归通过。
+- 文档：`docs/WEATHER_SOURCES.md` §11、`docs/CREDITS.md`、README 中英、wiki 中英、互动稿 §9.1 已同步。

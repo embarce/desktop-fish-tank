@@ -215,6 +215,16 @@ pub struct EchoState {
     pub pending_golden_feed: bool,
     pub daily_feed_count: u32,
     pub daily_feed_day: String,
+    /// Visible seconds since a resident last ate (0..21600). Older saved states default to 0.
+    #[serde(default)]
+    pub fed_age_seconds: u32,
+    /// Tank-level rapport (0..100), local day of the last gain, and a 3-bit mask of today's gains.
+    #[serde(default)]
+    pub rapport: u32,
+    #[serde(default)]
+    pub rapport_day: String,
+    #[serde(default)]
+    pub rapport_mask: u32,
 }
 
 impl Default for EchoState {
@@ -226,6 +236,10 @@ impl Default for EchoState {
             pending_golden_feed: false,
             daily_feed_count: 0,
             daily_feed_day: String::new(),
+            fed_age_seconds: 0,
+            rapport: 0,
+            rapport_day: String::new(),
+            rapport_mask: 0,
         }
     }
 }
@@ -253,7 +267,7 @@ pub struct CompanionProgress {
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum Weather { Clear, Cloudy, Rain, Fog, Snow, Wind, Storm }
+pub enum Weather { Clear, Cloudy, Rain, Fog, Snow, Wind, Storm, Unknown }
 
 /// Local-only conch configuration status. Never carries a key or a key suffix.
 #[derive(Debug, Clone, Serialize, PartialEq)]

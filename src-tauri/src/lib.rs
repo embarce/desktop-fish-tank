@@ -9,6 +9,7 @@ mod memory;
 mod metrics;
 mod native;
 mod porter;
+mod weather;
 mod window;
 mod typing;
 
@@ -28,7 +29,7 @@ const HISTORY_DEFAULT: u32 = 120;
 const MAX_CODEX_BYTES: usize = 5_000_000;
 
 pub struct AppState {
-    snapshot: Mutex<Snapshot>, environment: Mutex<Environment>,
+    snapshot: Mutex<Snapshot>, environment: Mutex<Environment>, weather: Mutex<weather::WeatherState>,
     worker: Arc<porter::Worker>, porter_dir: Arc<std::path::PathBuf>,
     art_manifest: Mutex<ArtManifest>, layer_op: Mutex<()>,
     _settings: Arc<tauri_plugin_store::Store<tauri::Wry>>,
@@ -299,6 +300,10 @@ fn prepare_koi_leap(app: AppHandle) -> Result<(), String> {
     app.emit("koi-leap-prepared", ()).map_err(|_| "无法通知鱼缸准备迎门".to_string())
 }
 
+/// Arm or disarm click-through for the transparent loft band above the tank.
+#[tauri::command]
+fn set_loft_passthrough(armed: bool) { window::set_loft_passthrough(armed); }
+
 /// Resize the tank window to a scale of its full 640×560 layout and re-park it in
 /// the bottom-right corner. The tank window owns the matching CSS scale, so the
 /// clamped value is echoed back as an event instead of being applied twice.
@@ -339,7 +344,7 @@ fn system_locale() -> Vec<String> {
 fn typing_status(state: State<'_, AppState>) -> typing::TypingStatus { state.typing.status() }
 
 #[tauri::command]
-fn typing_set_enabled(state: State<'_, AppState>, enabled: bool) -> Result<typing::TypingStatus, String> {
+fn typing_set_enabled(state: State<'_, AppState>, enabled: bool) -> typing::TypingStatus {
     typing::set_enabled(&state.typing, enabled)
 }
 
@@ -358,6 +363,10 @@ fn echo_state(state: State<'_, AppState>) -> Result<EchoState, String> {
     echo.gold_scale = echo.tide_glow >= 100;
     echo.daily_feed_count = echo.daily_feed_count.min(99);
     echo.daily_feed_day.truncate(echo.daily_feed_day.len().min(10));
+    echo.fed_age_seconds = echo.fed_age_seconds.min(21_600);
+    echo.rapport = echo.rapport.min(100);
+    echo.rapport_day.truncate(echo.rapport_day.len().min(10));
+    echo.rapport_mask = echo.rapport_mask.min(7);
     Ok(echo)
 }
 
@@ -370,6 +379,10 @@ fn echo_save(state: State<'_, AppState>, echo: EchoState) -> Result<(), String> 
     echo.gold_scale = echo.tide_glow >= 100;
     echo.daily_feed_count = echo.daily_feed_count.min(99);
     echo.daily_feed_day.truncate(echo.daily_feed_day.len().min(10));
+    echo.fed_age_seconds = echo.fed_age_seconds.min(21_600);
+    echo.rapport = echo.rapport.min(100);
+    echo.rapport_day.truncate(echo.rapport_day.len().min(10));
+    echo.rapport_mask = echo.rapport_mask.min(7);
     let json = serde_json::to_string(&echo).map_err(|_| "无法保存专注状态".to_string())?;
     state.db.with(|conn| db::meta_set(conn, ECHO_STATE_KEY, &json))
 }
@@ -509,16 +522,75 @@ fn porter_remove(app: AppHandle, state: State<'_, AppState>, id: u64) -> Result<
     Ok(())
 }
 
+const WEATHER_STATE_KEY: &str = "weather_state_v1";
+
+fn now_secs() -> u64 { chrono::Utc::now().timestamp().max(0) as u64 }
+
+/// Store a fresh weather state in memory and in the local `meta` cache, keeping the legacy
+/// Environment view in sync for older callers.
+fn remember_weather(state: &State<'_, AppState>, next: weather::WeatherState) -> Result<weather::WeatherState, String> {
+    let json = serde_json::to_string(&next).map_err(|_| "天气状态无法保存".to_string())?;
+    state.db.with(|conn| db::meta_set(conn, WEATHER_STATE_KEY, &json))?;
+    let env = Environment {
+        weather: weather::contract_weather(&weather::fresh_kind(&next, now_secs())),
+        hint: Some(weather::hint_line(&next)),
+        updated_at: now(),
+    };
+    *state.environment.lock().unwrap() = env;
+    *state.weather.lock().unwrap() = next.clone();
+    Ok(next)
+}
+
 #[tauri::command]
 fn set_weather(state: State<'_, AppState>, city: Option<String>) -> Result<Environment, String> {
-    let next = if let Some(city) = city {
-        let hint = tauri::async_runtime::block_on(async move {
-            tauri::async_runtime::spawn_blocking(move || native::weather_hint(&city, ureq::config::Config::builder().timeout_global(Some(std::time::Duration::from_secs(7))).build(), true)).await.map_err(|_| "天气查询失败")?
-        })?;
-        Environment { weather: hint.1.first().copied(), hint: Some(hint.0), updated_at: now() }
-    } else { Environment { weather: None, hint: None, updated_at: now() } };
-    *state.environment.lock().unwrap() = next.clone();
-    Ok(next)
+    if city.is_none() {
+        let cleared = weather::WeatherState::default();
+        let json = serde_json::to_string(&cleared).map_err(|_| "天气状态无法保存".to_string())?;
+        state.db.with(|conn| db::meta_set(conn, WEATHER_STATE_KEY, &json))?;
+        *state.weather.lock().unwrap() = cleared;
+        let next = Environment { weather: None, hint: None, updated_at: now() };
+        *state.environment.lock().unwrap() = next.clone();
+        return Ok(next);
+    }
+    let query = city.unwrap();
+    let fetched = tauri::async_runtime::block_on(async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            let places = weather::geocode(&query)?;
+            let place = places.into_iter().next().ok_or("没有找到这个城市，请用英文或拼音")?;
+            weather::fetch_place(&place)
+        }).await.map_err(|_| "天气查询失败".to_string())?
+    })?;
+    remember_weather(&state, fetched)?;
+    Ok(state.environment.lock().unwrap().clone())
+}
+
+/// Up to five candidate places for a city name so the user can pick the right one.
+#[tauri::command]
+fn weather_geocode(query: String) -> Result<Vec<weather::WeatherPlace>, String> {
+    weather::geocode(&query)
+}
+
+/// Coarse city-level place derived from the caller's public IP (ipwho.is, fallback ipinfo.io).
+/// Never precise and never runs unless the user's settings or the first-run flow ask for it.
+#[tauri::command]
+async fn weather_locate_ip() -> Result<weather::WeatherPlace, String> {
+    tauri::async_runtime::spawn_blocking(weather::ip_locate).await.map_err(|_| "IP 定位失败，请手动填写城市".to_string())?
+}
+
+/// Fetch the current reading for a chosen place and cache it locally.
+#[tauri::command]
+fn weather_set_place(state: State<'_, AppState>, place: weather::WeatherPlace) -> Result<weather::WeatherState, String> {
+    let fetched = tauri::async_runtime::block_on(async move {
+        tauri::async_runtime::spawn_blocking(move || weather::fetch_place(&place)).await.map_err(|_| "天气查询失败".to_string())?
+    })?;
+    remember_weather(&state, fetched)
+}
+
+/// Cached weather state; readings older than six hours come back as `unknown`.
+#[tauri::command]
+fn weather_state(state: State<'_, AppState>) -> weather::WeatherState {
+    let stored = state.weather.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    weather::with_freshness(stored, now_secs())
 }
 
 // --- dragon-seed koi, the guardian dragon's lock, and companion counters -----
@@ -688,7 +760,9 @@ async fn clipboard_quick_action(app: AppHandle, state: State<'_, AppState>, id: 
         "explain" if en => "Explain the error or code below briefly. Return only the explanation.",
         "explain" => "简要解释下面的报错或代码。只返回解释，不要重复原文。",
         "summarize" if en => "Summarize the text below in a few concise bullets. Return only the summary.",
-        _ => "用几句话总结下面的文本。只返回总结，不要重复原文。",
+        "summarize" => "用几句话总结下面的文本。只返回总结，不要重复原文。",
+        "ask" if en => "Read the text below and respond helpfully in a sentence or two. Return only the reply.",
+        _ => "读一读下面这段文字，用简体中文简要回应或说明。只返回回答，不要重复原文。",
     };
     let prompt = format!("{instruction}\n\n---\n{bounded}");
     let answer = conch::ask(app, vec![ConchMessage { role: "user".into(), text: prompt, images: vec![] }]).await?;
@@ -809,7 +883,7 @@ pub fn run() {
                 _ => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![open_client_window, arm_tank_drag, tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, fish_whisper_model, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, evolution_broadcast, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section, open_tank_mixer])
+        .invoke_handler(tauri::generate_handler![open_client_window, arm_tank_drag, tank_layer_state, set_tank_layer, begin_tank_drag, set_tank_drag_regions, prepare_koi_leap, set_tank_scale, set_loft_passthrough, set_shelf_open, notify_settings, web_diagnostics, system_locale, typing_status, typing_set_enabled, typing_set_active, echo_state, echo_save, clipboard_kind, snapshot, environment, sample_now, shelf, porter_pick, porter_stage, porter_copy, porter_remove, set_weather, weather_geocode, weather_locate_ip, weather_set_place, weather_state, pick_art, metrics_history, metrics_clear_history, storage_stats, relieve_memory, clipboard_state, clipboard_history, clipboard_copy, clipboard_delete, clipboard_clear_history, clipboard_clear_system, clipboard_set_paused, clipboard_quick_action, fish_whisper_model, koi_state, koi_progress, koi_clear, koi_unlock, companion_state, companion_progress, codex_state, codex_save, species_catalog_seed, open_species_window, species_generate_image, evolution_broadcast, scenery_workspace, scenery_workspace_save, conch_status, conch_models, conch_save_config, conch_remove_config, conch_ask, conch_cancel, conch_open, conch_hide, open_settings_section, open_tank_mixer])
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("porter");
             fs::create_dir_all(&cache_dir)?;
@@ -822,22 +896,30 @@ pub fn run() {
             let database = Arc::new(db::Database::open(&db_path)?);
             let clipboard_runtime = clipboard::Runtime::new(&database);
             let typing_runtime = typing::Runtime::new();
-            typing::install(app.handle().clone(), typing_runtime.clone());
             let ledger = porter::Ledger::load(&database, &cache_dir);
             let manifest: ArtManifest = serde_json::from_str(include_str!("../../src/assets/art/manifest.json")).map_err(|e| e.to_string())?;
             let _ = ArtSlot::parse(serde_json::to_value(&manifest)?)?;
             let sampler_stop = Arc::new(AtomicBool::new(false));
+            let cached_weather: weather::WeatherState = database.with(|conn| db::meta_get(conn, WEATHER_STATE_KEY)).ok().flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+            let cached_kind = weather::fresh_kind(&cached_weather, now_secs());
+            let initial_environment = if cached_weather.fetched_at_secs > 0 {
+                Environment { weather: weather::contract_weather(&cached_kind), hint: Some(weather::hint_line(&cached_weather)), updated_at: now() }
+            } else {
+                Environment { weather: None, hint: None, updated_at: now() }
+            };
             app.manage(AppState {
                 snapshot: Mutex::new(Snapshot { revision: 0, sampled_at: now(), cpu_percent: None, gpu_percent: None, network_down_bps: None, network_up_bps: None, memory_percent: None, disk_free_percent: None, battery_percent: None, charging: None, device_temp_c: None, thermal_state: None, fan_rpm_percent: None, focus_minutes: 0, platform: Platform::current(), errors: vec!["cpu".into(), "gpu".into(), "memory".into(), "disk".into(), "battery".into(), "charging".into(), "temperature".into(), "thermal-state".into()] }),
-                environment: Mutex::new(Environment { weather: None, hint: None, updated_at: now() }),
+                environment: Mutex::new(initial_environment),
+                weather: Mutex::new(cached_weather),
                 worker: Arc::new(porter::Worker { inner: Mutex::new(ledger) }), porter_dir: Arc::new(cache_dir), art_manifest: Mutex::new(manifest),
                 layer_op: Mutex::new(()), _settings: build_store(app.handle())?,
                 db: database.clone(), db_path, clipboard: clipboard_runtime.clone(),
                 memory_busy: Arc::new(AtomicBool::new(false)), sampler_stop: sampler_stop.clone(),
-                typing: typing_runtime,
+                typing: typing_runtime.clone(),
                 shelf_prev_layer: Mutex::new(None),
             });
-            clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime);
+            clipboard::spawn_watcher(app.handle().clone(), database, clipboard_runtime, typing_runtime);
             spawn_sampler(app.handle().clone(), sampler_stop);
             Ok(())
         }).on_window_event(window::on_window_event);

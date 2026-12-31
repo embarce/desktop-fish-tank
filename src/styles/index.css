@@ -1,40 +1,88 @@
 :root {
   font-synthesis: none;
   color-scheme: dark;
-  /* Deep-sea pixel HUD palette shared by the tank overlay, shelf drawer and settings. */
-  --sea-950: #04161b;
-  --sea-900: #0a2128;
-  --sea-850: #0f2c35;
-  --sea-800: #143842;
-  --sea-700: #1d4c57;
-  --sea-600: #2c6b76;
-  --sea-500: #3f8a93;
-  --cream-100: #f7efd9;
-  --cream-200: #e4d9be;
-  --mist-300: #a9c8be;
-  --mist-400: #7fa39a;
-  --gold-200: #ffe6ab;
-  --gold-300: #f2ca84;
-  --gold-400: #e0b168;
-  --gold-700: #7d5a27;
-  --mint-300: #93e6cd;
-  --coral-400: #f07a86;
+
+  /* ---- Deep-dive palette (UI_REDESIGN_PLAN) ---------------------------------- */
+  /* Blue carries interaction, coral carries attention, champagne carries reward.
+     Reef teal stays a small secondary accent so the old mint-green never dominates. */
+  --abyss-950: #081521;
+  --abyss-900: #102435;
+  --abyss-800: #18364a;
+  --ocean-500: #54b9d3;
+  --reef-300: #8cd9d1;
+  --coral-400: #f08a72;
+  --pearl-300: #e9c47a;
+  --salt-100: #f2f4f1;
+  --tide-300: #a8bbc5;
+
+  /* Derived tokens: surfaces, lines, text roles, focus and elevation. */
+  --abyss-850: #142c3f;
+  --ocean-400: #6cc7dd;
+  --ocean-600: #3b9db8;
+  --ocean-tint: rgba(84, 185, 211, .14);
+  --ocean-tint-strong: rgba(84, 185, 211, .22);
+  --reef-tint: rgba(140, 217, 209, .12);
+  --pearl-tint: rgba(233, 196, 122, .12);
+  --coral-tint: rgba(240, 138, 114, .14);
+  --tide-400: #7d94a3;
+  --tide-500: #5d7383;
+  --salt-200: #dbe3e6;
+  --line-1: rgba(140, 217, 209, .12);
+  --line-2: rgba(140, 217, 209, .2);
+  --line-3: rgba(140, 217, 209, .34);
+  --glass-bg: rgba(12, 30, 46, .82);
+  --glass-bg-strong: rgba(8, 21, 33, .94);
+  --glass-bg-soft: rgba(16, 36, 53, .62);
+  --shadow-1: 0 1px 2px rgba(2, 10, 18, .32), 0 3px 10px rgba(2, 10, 18, .24);
+  --shadow-2: 0 10px 28px rgba(2, 10, 18, .42), 0 1px 0 rgba(255, 255, 255, .04) inset;
+  --shadow-3: 0 18px 48px rgba(2, 10, 18, .55);
+  --focus-ring: 0 0 0 3px rgba(84, 185, 211, .32);
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  /* ---- Legacy names kept as aliases so untouched inline styles follow the new
+     palette; new rules should use the semantic tokens above. ------------------- */
+  --sea-950: var(--abyss-950);
+  --sea-900: var(--abyss-900);
+  --sea-850: var(--abyss-850);
+  --sea-800: var(--abyss-800);
+  --sea-700: #21475e;
+  --sea-600: #2b5670;
+  --sea-500: #3e7e96;
+  --cream-100: var(--salt-100);
+  --cream-200: var(--salt-200);
+  --mist-300: var(--tide-300);
+  --mist-400: var(--tide-400);
+  --gold-200: #f6dfae;
+  --gold-300: var(--pearl-300);
+  --gold-400: #d6ae62;
+  --gold-700: #6b5124;
+  --mint-300: #86d6ce;
   --leaf-300: #a8d77a;
-  --font-ui: "Noto Serif SC Variable", "Songti SC", serif;
-  --font-pixel: "Silkscreen", "Bricolage Grotesque Variable", "Noto Serif SC Variable", monospace;
+
+  /* Clean desktop UI type: system sans for titles and body, pixel only for tiny
+     numbers and short pixel-art labels. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", sans-serif;
+  --font-pixel: "Silkscreen", "Bricolage Grotesque Variable", monospace;
 }
-html[data-font='latin'] { --font-ui: "Bricolage Grotesque Variable", "Avenir Next", sans-serif; }
+
+html[data-font='latin'] { --font-ui: "Bricolage Grotesque Variable", -apple-system, "Avenir Next", "Helvetica Neue", sans-serif; }
 html[data-font='latin'] body { font-family: var(--font-ui); }
 * { box-sizing: border-box; }
-html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; font-family: var(--font-ui); }
 #app { width: 100%; height: 100%; }
-html[data-view='settings'], html[data-view='settings'] body { background-color: var(--sea-900); color-scheme: dark; }
-html[data-view='settings'] body { font-family: var(--font-ui); }
-button, input { font: inherit; }
+html[data-view='settings'], html[data-view='settings'] body,
+html[data-view='species'], html[data-view='species'] body,
+html[data-view='conch'], html[data-view='conch'] body { background-color: var(--abyss-950); color-scheme: dark; }
+html[data-view='settings'] body, html[data-view='species'] body, html[data-view='conch'] body { font-family: var(--font-ui); color: var(--salt-100); }
+button, input, textarea, select { font: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled) { cursor: pointer; }
 button:disabled { cursor: default; opacity: .42; }
-:focus-visible { outline: 2px solid var(--gold-200); outline-offset: 3px; }
-::selection { background: var(--gold-300); color: var(--sea-900); }
+:focus-visible { outline: 2px solid var(--ocean-500); outline-offset: 2px; }
+::selection { background: rgba(84, 185, 211, .34); color: var(--salt-100); }
 
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }

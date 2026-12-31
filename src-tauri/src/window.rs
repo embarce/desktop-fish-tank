@@ -40,18 +40,59 @@ fn drag_region_at(x: f64, y: f64) -> bool {
 }
 
 /// The aquarium keeps its 640×560 logical layout (a 2× backing for the
-/// 320×280 pixel grid) and scales with the tank preset. The tip band above and
-/// the two-row metrics bar below the tank stay at a fixed readable physical size
-/// in both presets, so the window is `TANK_WIDTH * scale` by
-/// `TANK_HEIGHT * scale + TIP_HEIGHT + METRICS_HEIGHT`. Must stay in sync with
-/// `tauri.conf.json` (`windows[0].width/height`) and `.tide-root` in `tank.ts`.
+/// 320×280 pixel grid) and scales with the tank preset. The transparent upper
+/// activity band and the 30px status bar scale/stay fixed respectively, so the
+/// window is `TANK_WIDTH * scale` by
+/// `(TANK_HEIGHT + LOFT_HEIGHT) * scale + TIP_HEIGHT + METRICS_HEIGHT`.
+/// Layout top-to-bottom: notice band (44px) → upper activity band
+/// (`80px * scale`) → tank (scaled) → status bar (30px).
+/// Must stay in sync with `tauri.conf.json` (`windows[0].width/height`) and
+/// `.tide-root` in `tank.ts`.
 const TIP_HEIGHT: f64 = 44.0;
-const METRICS_HEIGHT: f64 = 44.0;
+const METRICS_HEIGHT: f64 = 30.0;
+/// 40 logical px at the 2× backing scale: the loft where a few fish come up to play.
+const LOFT_HEIGHT: f64 = 80.0;
 const TANK_WIDTH: f64 = 640.0;
 const TANK_HEIGHT: f64 = 560.0;
 
 fn window_size(scale: f64) -> (f64, f64) {
-    (TANK_WIDTH * scale, TANK_HEIGHT * scale + TIP_HEIGHT + METRICS_HEIGHT)
+    (TANK_WIDTH * scale, (TANK_HEIGHT + LOFT_HEIGHT) * scale + TIP_HEIGHT + METRICS_HEIGHT)
+}
+
+/// Armed by the web view whenever the loft band is purely decorative (no modal
+/// sheet covering the window). The band only carries visiting pixel fish, so it
+/// must let clicks fall through to whatever is behind the tank.
+static LOFT_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+
+pub fn set_loft_passthrough(armed: bool) { LOFT_PASSTHROUGH.store(armed, Ordering::SeqCst); }
+
+/// Poll the cursor while the tank is visible and toggle native mouse pass-through
+/// on the transparent top band. `set_ignore_cursor_events` applies to the whole
+/// window, so the hit test is derived from the real window frame each tick and
+/// only flips when the pointer actually crosses the band's bottom edge.
+fn start_loft_passthrough(app: AppHandle) {
+    let _ = std::thread::Builder::new().name("loft-passthrough".into()).spawn(move || {
+        let mut ignoring = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+            let Some(tank) = app.get_webview_window("tank") else { continue; };
+            if !tank.is_visible().unwrap_or(false) {
+                if ignoring { let _ = tank.set_ignore_cursor_events(false); ignoring = false; }
+                continue;
+            }
+            let (Ok(pos), Ok(size), Ok(cursor)) = (tank.outer_position(), tank.outer_size(), tank.cursor_position()) else { continue; };
+            let scale = size.width as f64 / TANK_WIDTH;
+            // Everything above the tank is a transparent view (notice strip + activity band),
+            // so clicks there belong to whatever sits behind the tank window.
+            let band = TIP_HEIGHT + LOFT_HEIGHT * scale;
+            let left = pos.x as f64;
+            let top = pos.y as f64;
+            let inside = LOFT_PASSTHROUGH.load(Ordering::SeqCst)
+                && cursor.x >= left && cursor.x < left + size.width as f64
+                && cursor.y >= top && cursor.y < top + band;
+            if inside != ignoring && tank.set_ignore_cursor_events(inside).is_ok() { ignoring = inside; }
+        }
+    });
 }
 /// Gap kept between the tank and the right/bottom edge of the work area.
 const TANK_MARGIN: f64 = 13.0;
@@ -262,6 +303,7 @@ pub fn configure(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     // the Dock. Apply the higher level last so the generic setter can't undo it.
     #[cfg(target_os = "macos")]
     if let Ok(ptr) = tank.ns_window() { unsafe { native_tank::configure(ptr); } }
+    start_loft_passthrough(app.clone());
     Ok(())
 }
 

@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Pond } from '../src/app/domain/pond';
 import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, normalizeEchoState, pauseFocus, resumeFocus, startFocus, tickFocus } from '../src/app/domain/focus';
 
+/** Day clock for pond steps (no night tint). */
+const DAY = { mix: 0, tempo: 1, deep: false } as const;
+
 describe('Tide Focus state', () => {
   it('starts, pauses, resumes and cancels without losing remaining seconds', () => {
     const start = 1_000_000;
@@ -60,7 +63,7 @@ describe('Golden Morsel pond behaviour', () => {
     expect(pond.pellets[0]).toMatchObject({ kind: 'golden', x: 160 });
     const events = [];
     for (let i = 0; i < 60 * 40; i++) {
-      pond.step(1 / 60, 'calm', false, false);
+      pond.step(1 / 60, 'calm', DAY, false);
       events.push(...pond.drainEvents());
       if (events.some(event => event.kind === 'golden-eaten' || event.kind === 'golden-expired')) break;
     }
@@ -77,7 +80,7 @@ describe('typing plankton pond behaviour', () => {
     expect(pond.pellets[0]).toMatchObject({ kind: 'plankton', y: 58 });
     const events = [];
     for (let i = 0; i < 60 * 14; i++) {
-      pond.step(1 / 60, 'calm', false, false);
+      pond.step(1 / 60, 'calm', DAY, false);
       events.push(...pond.drainEvents());
       if (events.some(event => event.kind === 'plankton-eaten')) break;
     }

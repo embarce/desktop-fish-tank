@@ -17,6 +17,12 @@ export interface EchoState {
   pendingGoldenFeed: boolean;
   dailyFeedCount: number;
   dailyFeedDay: string;
+  /** Visible seconds since any resident last ate (0..21600); feeds only the look-up / beg mood. */
+  fedAgeSeconds: number;
+  /** Tank-level rapport 0..100 (never decreases), the local day it was last gained on, and a 3-bit mask of today's gained kinds. */
+  rapport: number;
+  rapportDay: string;
+  rapportMask: number;
 }
 
 export interface FocusTick { state: EchoState; completed: boolean; }
@@ -29,7 +35,7 @@ export function defaultFocusState(durationMinutes: FocusDuration = 25): FocusSta
 }
 
 export function defaultEchoState(): EchoState {
-  return { focus: defaultFocusState(), tideGlow: 0, goldScale: false, pendingGoldenFeed: false, dailyFeedCount: 0, dailyFeedDay: '' };
+  return { focus: defaultFocusState(), tideGlow: 0, goldScale: false, pendingGoldenFeed: false, dailyFeedCount: 0, dailyFeedDay: '', fedAgeSeconds: 0, rapport: 0, rapportDay: '', rapportMask: 0 };
 }
 
 export function normalizeEchoState(value: unknown): EchoState {
@@ -51,6 +57,10 @@ export function normalizeEchoState(value: unknown): EchoState {
     pendingGoldenFeed: raw.pendingGoldenFeed === true,
     dailyFeedCount: clamp(Math.round(Number(raw.dailyFeedCount) || 0), 0, 99),
     dailyFeedDay: typeof raw.dailyFeedDay === 'string' ? raw.dailyFeedDay.slice(0, 10) : '',
+    fedAgeSeconds: clamp(Math.round(Number(raw.fedAgeSeconds) || 0), 0, 21600),
+    rapport: clamp(Math.round(Number(raw.rapport) || 0), 0, 100),
+    rapportDay: typeof raw.rapportDay === 'string' ? raw.rapportDay.slice(0, 10) : '',
+    rapportMask: clamp(Math.round(Number(raw.rapportMask) || 0), 0, 7),
   };
 }
 

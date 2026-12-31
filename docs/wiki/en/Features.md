@@ -25,8 +25,12 @@ Three **perches** — the **rock cave**, the **left seaweed clump**, and the **r
 
 - Click an empty perch to invite the nearest eligible resident in for a while; click again and it peeks out and swims away.
 - A fish startled by a click on the water ducks into nearby empty cover for 2–3 seconds; falling food lures it out early.
-- At night one resident is assigned to each of the cave, seaweed and coral to sleep, emerging at dawn. About 80 seconds after opening the tank, an idle resident may visit a perch on its own.
+- Nobody sleeps at night: the lamp comes on at 21:00, the water darkens and cruising slows, while feeding, tapping and perches all work as usual. About 80 seconds after opening the tank, an idle resident may visit a perch on its own.
 - Hovering identifies the scenery and its occupant; the cave clips and darkens its occupant to the opening, and seaweed sway responds to system pace, nighttime and hiding state.
+- Rest the pointer on the water for 0.4 s and one or two bold residents drift over to look (1.5–3.5 s); a steady sweep earns one escort (up to 3 s); a quick swipe softly startles nearby fish (three in four seconds makes the school keep its distance). Clicking a name tag says hello: the fish turns, flicks its tail and bubbles.
+- Long without food (20 / 45 / 100 visible minutes) residents glance up at the surface, gather to ask, and occasionally hop a splash; a single eaten pellet resets the clock, and hunger/growth rules never change.
+- Three ways to choose a place: a one-time city-level IP lookup on first run (can be disabled), manual search of any city worldwide with up to five candidates, or clicking "Allow precise location" to ask the system for permission once; never continuous background tracking.
+- Weather comes from Open-Meteo: clear / rain (1–2 fish peck rain rings every 6–10 s) / fog / snow / wind / storm (a short 4 s dive) each add light behaviour, halved in deep night; readings older than 6 hours or unknown stay neutral.
 
 Full coordinates and copy live in [SCENERY.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/SCENERY.md).
 
@@ -40,8 +44,8 @@ The guardian dragon **Ayao** starts locked. Raise a **dragon koi** with 60 minut
 | --- | --- |
 | CPU / memory | Calm / active / urgent states that change cruising speed, mist and status text |
 | Free disk space | Displays available percentage; does not drive fish state |
-| Local time | Rest from 23:00–06:00; darker water at night |
-| City weather | Manual lookup in Settings (Open-Meteo); adds rain tint and fine rain particles |
+| Local time | Six-phase rhythm (dawn / day / dusk / evening / night / deep night): lamp at 21:00, deep-night tempo ~0.7×; fish stay awake and interactive (night sail) |
+| City weather | IP coarse lookup / manual worldwide city search / authorized precise location in Settings (weather data from Open-Meteo); adds rain tint and fine rain particles |
 | Uptime / companion days | HUD shows current session time, cumulative runtime and companion days; Settings shows today's time and first meeting timestamp |
 
 Missing metrics are never faked as zero. Thresholds and edge cases are documented in [HARDWARE_MAPPING.md](https://github.com/embarce/desktop-fish-tank/blob/master/docs/HARDWARE_MAPPING.md).
@@ -55,4 +59,4 @@ The top-right toolbar can collapse/expand the right vertical bar, drag the windo
 
 ## 7. Local data
 
-Preferences live in `aquarium.json`; sampling history, plain-text clipboard history, Tide Shelf records and evolution/uptime timers all live in local `lantern-tide.sqlite3` (WAL, mode `0600`). Weather is fetched over the network only when you explicitly request a city — no background location, no implicit upload. Clipboard history is supported on macOS only, stored unencrypted, and can be paused or cleared in Settings.
+Preferences live in `aquarium.json`; sampling history, plain-text clipboard history, Tide Shelf records and evolution/uptime timers all live in local `lantern-tide.sqlite3` (WAL, mode `0600`). Weather networking is limited to the chosen place and Open-Meteo requests; triggering IP lookup sends your IP to ipwho.is / ipinfo.io. No continuous background location, no implicit upload. Clipboard history is supported on macOS only, stored unencrypted, and can be paused or cleared in Settings.

@@ -47,6 +47,41 @@ describe('daily fish whisper', () => {
     expect(Object.keys(facts).sort()).toEqual(['dragonUnlocked', 'filesBand', 'focusBand', 'hardwareBand', 'koiStage', 'locale', 'openMinutesBand', 'weatherKind']);
   });
 
+  it('closing while the model is thinking settles the day instead of sticking in thinking', () => {
+    const input: DailyFishTick = { enabled: true, hour: 19, day: '2026-12-25', facts: base, modelAllowed: true };
+    const thinking = reduceDailyFish(createDailyFishState('2026-12-25'), { type: 'tick', input });
+    const closed = reduceDailyFish(thinking.state, { type: 'dismissed' });
+    expect(closed.effect).toBe('hide');
+    expect(closed.state.phase).toBe('done');
+    expect(reduceDailyFish(closed.state, { type: 'model-ready', text: '迟到的句子', locale: 'zh-CN', fallback: '本地句子' }).effect).toBe('none');
+    const later = reduceDailyFish(closed.state, { type: 'tick', input: { ...input, modelAllowed: false } });
+    expect(later.effect).toBe('none');
+    expect(later.state.phase).toBe('done');
+  });
+
+  it('does not whisper twice in one day after toggling the switch off and on', () => {
+    const on: DailyFishTick = { enabled: true, hour: 19, day: '2026-12-25', facts: base, modelAllowed: false };
+    const off: DailyFishTick = { ...on, enabled: false };
+    const shown = reduceDailyFish(createDailyFishState('2026-12-25'), { type: 'tick', input: on });
+    const disabled = reduceDailyFish(shown.state, { type: 'tick', input: off });
+    expect(disabled.effect).toBe('hide');
+    const reenabled = reduceDailyFish(disabled.state, { type: 'tick', input: on });
+    expect(reenabled.effect).toBe('none');
+    expect(reenabled.state.phase).toBe('done');
+    // A fresh day after being switched off still gets its whisper.
+    const nextDay = reduceDailyFish(disabled.state, { type: 'tick', input: { ...on, day: '2026-12-26' } });
+    expect(nextDay.effect).toBe('show-local');
+  });
+
+  it('still considers a disabled whisper on a new day after being shown yesterday', () => {
+    const off: DailyFishTick = { enabled: false, hour: 19, day: '2026-12-26', facts: base, modelAllowed: false };
+    const yesterdayDone = { ...createDailyFishState('2026-12-25'), phase: 'done' as const, source: 'local' as const, message: '昨晚', whisperedToday: true };
+    const disabled = reduceDailyFish(yesterdayDone, { type: 'tick', input: off });
+    expect(disabled.state.phase).toBe('disabled');
+    const on: DailyFishTick = { ...off, enabled: true };
+    expect(reduceDailyFish(disabled.state, { type: 'tick', input: on }).effect).toBe('show-local');
+  });
+
   it('turns off completely and does not request or show a whisper', () => {
     const input: DailyFishTick = { enabled: false, hour: 19, day: '2026-12-25', facts: base, modelAllowed: false };
     const result = reduceDailyFish({ ...createDailyFishState('2026-12-25'), phase: 'showing' }, { type: 'tick', input });

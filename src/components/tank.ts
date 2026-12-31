@@ -1,6 +1,7 @@
-import { Pond, type PondEvent, type TapOutcome } from '../app/domain/pond';
+import { Pond, type Fish, type PointerPresence, type PondEvent, type TapOutcome } from '../app/domain/pond';
 import { CONCH, PILLARS, SPOT_BY_ID, type PillarDef } from '../app/domain/scenery';
-import type { ConchStatus } from '../app/domain/model';
+import type { ConchStatus, WeatherState } from '../app/domain/model';
+import { EMPTY_WEATHER_STATE, weatherBand } from '../app/domain/weather';
 import { KOI_STAGE_LABELS, koiAgeText, koiCountdownText, koiStageUpText, koiYoungText, pickBlessing } from '../app/domain/ascension';
 import { formatClock, formatDuration, localDay, rollCompanionDay, tickCompanion, type CompanionState } from '../app/domain/companion';
 import { tide, viewScale } from '../app/domain/tide';
@@ -14,16 +15,19 @@ import { el, ICON } from '../app/lib/dom';
 import { clipTime, formatBytes } from '../app/domain/status';
 import { ACHIEVEMENT_BY_ID, SYSTEM_SPECIES, activeCreature, compiledVisual, completeKoiAscension, formOf, speciesById, type CodexState } from '../app/domain/species';
 import { activeScenery, sceneryConch, sceneryPillars, type SceneryDesign, type SceneryObject } from '../app/domain/scenery-design';
-import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintClock, paintConch, paintDragonGate, paintNightLights, paintPillarLightning, paintPillars, paintReefBase, paintReefMotion, paintWater, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
+import { describeResidentSelection, LOFT_LOGICAL, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintDragonGate, paintLanternBody, paintLanternGlow, paintNightLights, paintPillarLightning, paintPillars, paintReefBase, paintReefMotion, paintWater, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
 import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme, registerSceneryAssets } from '../app/theme/scenery-design-art';
 import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
 import { mountConch } from './conch';
 import { cancelFocus, consumeGoldenFeed, defaultEchoState, focusRemaining, FOCUS_DURATIONS, pauseFocus, resumeFocus, startFocus, tickFocus, type EchoState, type FocusDuration } from '../app/domain/focus';
 import { locale, onLocaleChange, t } from '../app/i18n';
-import { coarseFacts, createDailyFishState, pickDailyFish, reduceDailyFish, type DailyFishFacts, type DailyFishState } from '../app/domain/daily-fish';
-import { classifyClipboard, type ClipboardTask } from '../app/domain/clipboard-quick';
+import { coarseFacts, createDailyFishState, dailyFishSeed, pickDailyFish, reduceDailyFish, type DailyFishFacts, type DailyFishState } from '../app/domain/daily-fish';
+import { classifyClipboardPrompt } from '../app/domain/clipboard-quick';
 import { applySoundPreset, SOUND_PRESETS, updateSoundChannel, type SoundMix } from '../app/domain/sound';
+import { nightClockOf, timeStateAt, type DayPeriod, type TimeState } from '../app/domain/dayclock';
+import { gainRapportState, lampForFocus, pointerBand, REUNION_GAP } from '../app/domain/interaction';
+import { needsIpLocate } from '../app/domain/location';
 
 export async function mountTank(root: HTMLElement, variant: 'float' | 'client' = 'float'): Promise<void> {
   const isClient = variant === 'client';
@@ -32,7 +36,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   let activePillars: readonly PillarDef[] = PILLARS;
   let conchObject: SceneryObject | null = { id: 'conch', kind: 'conch', enabled: true, x: CONCH.sprite.x, y: CONCH.sprite.y, layer: 'front', scale: 1, flip: false };
   const scene = el('div', { class: 'aquarium', 'aria-label': '潮汐窗的像素礁石岛', role: 'group' });
-  const canvas = el('canvas', { width: LOGICAL_W * RENDER_SCALE, height: LOGICAL_H * RENDER_SCALE, 'aria-hidden': 'true' });
+  // The canvas carries both the transparent upper activity band and the 320×280 tank below it.
+  const canvas = el('canvas', { width: LOGICAL_W * RENDER_SCALE, height: (LOGICAL_H + LOFT_LOGICAL) * RENDER_SCALE, 'aria-hidden': 'true' });
   const button = (label: string, icon: string, cls: string) => {
     const node = el('button', { type: 'button', 'data-tip': label, 'aria-label': label, class: `ivory-btn ${cls}` }); node.innerHTML = ICON(icon as 'feed'); return node;
   };
@@ -42,8 +47,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const gripDots = el('span', { class: 'grip-dots', 'aria-hidden': 'true' });
   gripDots.innerHTML = '<i></i><i></i><i></i><i></i><i></i><i></i>';
   const dragHandle = el('div', { class: 'drag-grip', 'aria-hidden': 'true', title: '按住拖动鱼缸', 'data-tip': '按住拖动鱼缸' }, [gripDots, el('span', { class: 'control-label' }, ['拖动'])]);
-  const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' });
-  railToggle.innerHTML = ICON('collapse');
+  const railToggle = el('button', { type: 'button', class: 'rail-toggle', 'aria-label': '收起工具栏', 'aria-pressed': 'false' }, [el('span', { class: 'rail-toggle-label' }, ['收起工具']), el('span', { class: 'rail-toggle-icon', 'aria-hidden': 'true' })]);
   railToggle.dataset['tip'] = '收起工具栏';
   // Kept detached only so legacy helpers stay harmless; visible controls live on the bottom toolbar.
   const hideTopBar = el('button', { type: 'button', class: 'topbar-hide', 'aria-label': '隐藏右上角工具栏', 'data-tip': '隐藏工具栏' });
@@ -53,15 +57,20 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   topbarReveal.innerHTML = ICON('show');
   const clockTime = el('time', { class: 'clock-time' });
   const clockDate = el('span', { class: 'clock-date' });
+  const clockFocusText = el('span', { class: 'clock-focus-text' });
+  const clockFocus = el('span', { class: 'clock-focus' }, [clockFocusText]);
+  clockFocus.hidden = true;
+  const clockProgressFill = el('i');
+  const clockProgress = el('span', { class: 'clock-progress', 'aria-hidden': 'true' }, [clockProgressFill]);
   const petRun = el('span', { class: 'pet-run' }), petDays = el('span', { class: 'pet-days' });
   const petStats = el('button', { type: 'button', class: 'pet-stats', 'aria-label': '陪伴记录' }, [petRun, petDays]);
-  const clockFace = el('button', { type: 'button', class: 'clock-face', 'aria-label': '当前时间，点击打开潮汐专注' }, [clockTime, clockDate]);
+  const clockFace = el('button', { type: 'button', class: 'clock-face', 'aria-label': '当前时间，点击打开潮汐专注' }, [clockTime, clockDate, clockFocus, clockProgress]);
   const gatePrompt = el('button', { type: 'button', class: 'gate-prompt', 'aria-label': '鱼跃龙门：请下龙门，让阿鲤跃过去', title: '点击请下龙门，让阿鲤跃过去' }, [
     el('span', { class: 'gate-prompt-title' }, ['鱼跃龙门']),
     el('span', { class: 'gate-prompt-hint' }, ['点击迎门']),
   ]);
-  const clockPlate = el('div', { class: 'clock-plate' }, [clockFace, petStats, gatePrompt]);
-  const hudBar = el('div', { class: 'hud-bar' }, [brand, clockPlate]);
+  const clockPlate = el('div', { class: 'clock-plate' }, [clockFace, petStats]);
+  const hudBar = el('div', { class: 'hud-bar' }, [brand, clockPlate, gatePrompt]);
   const stateLine = el('span', { class: 'state-read' });
   const stateStats = el('span', { class: 'state-stats' });
   const stateDetail = el('div', { class: 'state-detail', id: 'state-detail' });
@@ -89,14 +98,16 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const railActions = el('div', { class: 'rail-actions' });
   const feedButton = button('撒一小撮鱼食（F）', 'feed', 'feed-btn'); feedButton.setAttribute('aria-keyshortcuts', 'F'); feedButton.dataset['tip'] = '撒一小撮鱼食（F）· 看小鱼来抢食';
   const ampButton = button('开启水声（M）', 'sound', 'amp-btn'); ampButton.setAttribute('aria-keyshortcuts', 'M'); ampButton.dataset['tip'] = '开启水声（M）· 细小的水流声（Shift+M 混音）';
+  const conchToolButton = button('打开海螺（G）', 'conch', 'conch-btn'); conchToolButton.setAttribute('aria-keyshortcuts', 'G'); conchToolButton.dataset['tip'] = '打开海螺（G）· 问一句，合上就结束';
   const scoopButton = button('打开潮汐匣', 'scoop', 'scoop-btn'); scoopButton.innerHTML = ICON('scoop'); scoopButton.setAttribute('aria-label', '打开潮汐匣'); scoopButton.setAttribute('aria-expanded', 'false'); scoopButton.dataset['tip'] = '打开潮汐匣 · 暂放文件与剪贴板'; scoopButton.setAttribute('aria-controls', 'shelf');
   const pinButton = button('显示窗口层级', 'pin', 'pin-btn'); pinButton.setAttribute('aria-pressed', 'false'); pinButton.dataset['tip'] = '置顶到普通窗口与 Dock 之上';
   const speciesButton = button('物种志', 'species', 'species-btn'); speciesButton.dataset['tip'] = '物种志 · 图鉴、养成与造景';
   const clientButton = button('打开鱼缸客户端页面', 'window', 'client-btn'); clientButton.dataset['tip'] = '打开独立鱼缸客户端窗口';
   const gearButton = button('日常与设置', 'gear', 'gear-btn'); gearButton.dataset['tip'] = '日常与设置 · 调整小鱼与偏好';
   const closeButton = button(isClient ? '关闭客户端窗口' : '收好鱼缸（Escape）', 'close', 'close-btn'); closeButton.dataset['tip'] = isClient ? '关闭客户端窗口' : '收好鱼缸（Esc）· 暂时藏起来';
-  railActions.append(feedButton, ampButton, el('span', { class: 'rail-gap' }), scoopButton, pinButton, speciesButton, clientButton, gearButton, closeButton);
+  railActions.append(feedButton, ampButton, el('span', { class: 'rail-gap' }), scoopButton, conchToolButton, pinButton, speciesButton, clientButton, gearButton, closeButton);
   rail.append(railActions);
+  if (isClient) rail.append(railToggle);
   const tip = el('div', { class: 'tank-tip', role: 'status' });
   const bannerTitle = el('strong', { class: 'banner-title' }, ['鱼跃龙门']);
   const bannerLine = el('span', { class: 'banner-line' });
@@ -107,26 +118,54 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     el('strong', {}, [t('drop.prompt')]),
   ]);
   const fishWhisperIcon = el('span', { class: 'fish-whisper-icon', 'aria-hidden': 'true' });
-  fishWhisperIcon.innerHTML = '<svg viewBox="0 0 16 12" shape-rendering="crispEdges"><path fill="#93e6cd" d="M1 5h2V3h2v2h6V3h2v2h2v2h-2v2h-2V7H5v2H3V7H1z"/><path fill="#e8fff7" d="M10 5h1v1h-1z"/><path fill="#f2ca84" d="M13 4h1v4h-1z"/></svg>';
+  fishWhisperIcon.innerHTML = '<svg viewBox="0 0 16 12" shape-rendering="crispEdges"><path fill="#8cd9d1" d="M1 5h2V3h2v2h6V3h2v2h2v2h-2v2h-2V7H5v2H3V7H1z"/><path fill="#f2f4f1" d="M10 5h1v1h-1z"/><path fill="#e9c47a" d="M13 4h1v4h-1z"/></svg>';
   const fishWhisperCopy = el('span', { class: 'fish-whisper-copy' });
   const fishWhisperDots = el('span', { class: 'fish-whisper-dots', 'aria-hidden': 'true' }, [el('i'), el('i'), el('i')]);
   const fishWhisperClose = el('button', { type: 'button', class: 'fish-whisper-close', 'aria-label': t('common.close') }, ['×']);
   const fishWhisper = el('aside', { class: 'fish-whisper', role: 'status', 'aria-live': 'polite', hidden: true }, [fishWhisperIcon, fishWhisperCopy, fishWhisperDots, fishWhisperClose]);
+  const clipQuickMark = el('span', { class: 'clip-quick-mark', 'aria-hidden': 'true' });
+  clipQuickMark.innerHTML = ICON('conch');
+  const clipQuickTitle = el('strong', { class: 'clip-quick-title' });
   const clipQuickText = el('span', { class: 'clip-quick-text' });
   const clipQuickAction = el('button', { type: 'button', class: 'clip-quick-action' });
-  const clipQuickClose = el('button', { type: 'button', class: 'clip-quick-close', 'aria-label': t('common.close') }, ['×']);
-  const clipQuick = el('aside', { class: 'clip-quick', role: 'status', 'aria-live': 'polite', hidden: true }, [clipQuickText, clipQuickAction, clipQuickClose]);
-  const conchButton = el('button', { type: 'button', class: 'conch-hit', 'aria-label': CONCH.tip, 'data-tip': CONCH.tip, title: CONCH.tip });
+  const clipQuickClose = el('button', { type: 'button', class: 'clip-quick-close' }, ['×']);
+  const clipQuick = el('aside', { class: 'clip-quick', role: 'status', 'aria-live': 'polite', hidden: true }, [
+    clipQuickMark, el('span', { class: 'clip-quick-copy' }, [clipQuickTitle, clipQuickText]), clipQuickAction, clipQuickClose,
+  ]);
+  const conchRipple = el('span', { class: 'conch-ripple', 'aria-hidden': 'true' });
+  const conchButton = el('button', { type: 'button', class: 'conch-hit', 'aria-label': CONCH.tip, 'data-tip': CONCH.tip, title: CONCH.tip }, [conchRipple]);
+  const conchHintClose = el('button', { type: 'button', class: 'conch-hint-x', 'aria-label': '不再提示海螺入口', title: '不再显示提示' }, ['×']);
+  const conchHint = el('div', { class: 'conch-hint', hidden: true, role: 'status' }, [
+    el('span', { class: 'conch-hint-dot', 'aria-hidden': 'true' }),
+    el('span', { class: 'conch-hint-text' }, ['问问海螺']),
+    conchHintClose,
+  ]);
+  const conchStatusDot = el('span', { class: 'conch-status-dot', 'aria-hidden': 'true' });
+  const conchStatusText = el('span', { class: 'conch-status-text' });
+  const conchStatusChip = el('span', { class: 'conch-status', 'aria-hidden': 'true' }, [conchStatusDot, conchStatusText]);
   const positionConchButton = (): void => {
     const item = conchObject;
     conchButton.hidden = !item?.enabled;
     conchButton.style.pointerEvents = item?.enabled ? 'auto' : 'none';
+    conchHint.hidden = true;
+    conchHint.classList.remove('show');
+    conchStatusChip.classList.toggle('available', !!item?.enabled);
     if (!item?.enabled) return;
     const centerX = item.x + CONCH.sprite.w / 2, centerY = item.y + CONCH.sprite.h / 2;
     conchButton.style.left = `${(centerX - CONCH.hit.r) * RENDER_SCALE}px`;
     conchButton.style.top = `${(centerY - CONCH.hit.r) * RENDER_SCALE}px`;
     conchButton.style.width = `${CONCH.hit.r * 2 * RENDER_SCALE}px`;
     conchButton.style.height = `${CONCH.hit.r * 2 * RENDER_SCALE}px`;
+    // Keep the hint inside the tank width (the conch sits near the right edge) and clear of the hotspot.
+    const scale = Number(root.querySelector<HTMLElement>('.tide-root')?.style.getPropertyValue('--tank-scale')) || 1;
+    const hintHalf = 52 / scale;
+    const hintX = Math.min(640 - hintHalf - 4, Math.max(hintHalf + 4, centerX * RENDER_SCALE));
+    conchHint.style.left = `${hintX}px`;
+    conchHint.style.top = `${Math.max(60, (item.y - 28) * RENDER_SCALE)}px`;
+    // The status label sits to the right of the shell, clear of the bottom care rail at both scales.
+    const statusX = item.x > 230 ? item.x - 52 : item.x + CONCH.sprite.w + 6;
+    conchStatusChip.style.left = `${statusX * RENDER_SCALE}px`;
+    conchStatusChip.style.top = `${Math.max(20, item.y - 24) * RENDER_SCALE}px`;
   };
   const conchAtLayout = (x: number, y: number): boolean => {
     if (!conchObject?.enabled) return false;
@@ -134,27 +173,30 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     return Math.abs(x - centerX) <= CONCH.hit.r && Math.abs(y - centerY) <= CONCH.hit.r;
   };
   positionConchButton();
-  const metricCell = (key: string, label: string) => {
+  const metricCell = (key: string, labelKey: 'metrics.cpu' | 'metrics.gpu' | 'metrics.memory') => {
     const val = el('span', { class: 'metric-val' }, ['—']);
+    const label = el('span', { class: 'metric-label' }, [t(labelKey)]);
     return { key, val, node: el('div', { class: 'metric-cell', 'data-metric': key, 'data-level': 'none' }, [
-      el('span', { class: 'metric-label' }, [label]), val,
+      label, val,
     ]) };
   };
-  const cpuCell = metricCell('cpu', 'CPU');
-  const gpuCell = metricCell('gpu', 'GPU');
-  const memoryCell = metricCell('memory', '内存');
-  const netDown = el('span', { class: 'net-val' }, ['↓ —']);
-  const netUp = el('span', { class: 'net-val' }, ['↑ —']);
+  const cpuCell = metricCell('cpu', 'metrics.cpu');
+  const gpuCell = metricCell('gpu', 'metrics.gpu');
+  const memoryCell = metricCell('memory', 'metrics.memory');
+  const netDownValue = el('span', { class: 'net-num' }, ['—']);
+  const netUpValue = el('span', { class: 'net-num' }, ['—']);
+  const netDown = el('span', { class: 'net-val' }, [el('span', { class: 'net-arrow', 'aria-hidden': 'true' }, ['↓']), ' ', netDownValue]);
+  const netUp = el('span', { class: 'net-val' }, [el('span', { class: 'net-arrow', 'aria-hidden': 'true' }, ['↑']), ' ', netUpValue]);
   const netCell = el('div', { class: 'metric-cell metric-net', 'data-metric': 'network' }, [
-    el('span', { class: 'metric-label' }, ['网络']),
+    el('span', { class: 'metric-label' }, [t('metrics.network')]),
     el('span', { class: 'net-row' }, [netDown, netUp]),
   ]);
-  // Two compact rows below the canvas: CPU / GPU, then network / memory.
-  const metricsPanel = el('aside', { class: 'metrics-panel', 'aria-label': '系统实时占用' }, [
-    cpuCell.node, gpuCell.node, netCell, memoryCell.node,
-  ]);
+  // One continuous status bar below the canvas: CPU / GPU / memory / network, then the rail toggle.
+  // In the standalone client window the toggle stays with the bottom rail instead of the hidden bar.
+  const frontierCells = [cpuCell.node, gpuCell.node, memoryCell.node, netCell];
+  const metricsPanel = el('aside', { class: 'metrics-panel', 'aria-label': '系统实时占用' }, isClient ? frontierCells : [...frontierCells, railToggle]);
   const contextMenu = el('div', { class: 'tank-menu', role: 'menu', 'aria-label': '鱼缸功能菜单', 'aria-hidden': 'true' });
-  scene.append(canvas, top, caption, weatherTag, conchButton, rail, railToggle, banner, dropVeil, fishWhisper, clipQuick);
+  scene.append(canvas, top, caption, weatherTag, conchButton, conchHint, conchStatusChip, rail, banner, dropVeil, fishWhisper, clipQuick);
   let pixiAtmosphere: import('../app/render/pixi-atmosphere').PixiAtmosphere | null = null;
   try {
     const { createPixiAtmosphere } = await import('../app/render/pixi-atmosphere');
@@ -282,15 +324,140 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   root.append(el('main', { class: 'tide-root', 'data-mode': 'float', 'data-view': variant, 'data-focus': 'off', 'data-palette': 'off', 'data-mixer': 'off' }, [scene, drawer, focusSheet, paletteSheet, mixerSheet, tip, metricsPanel]), contextMenu);
   const shell = root.querySelector<HTMLElement>('.tide-root')!;
   let selectedPondFish: ReturnType<Pond['focusNearest']> | null = null;
+  // Pointer presence (10 Hz sample, 120 ms speed EMA). Logical coordinates only; never stored or sent.
+  const pointer: PointerPresence = { x: 0, y: 0, speed: 0, inside: false, holdSeconds: 0, movedLx: 0, state: 'rest' };
+  let pointerSampleAt = 0, pointerSampleX = 0, pointerSampleY = 0;
+  const clearPointerPresence = (): void => {
+    if (!pointer.inside && pointer.state === 'rest') return;
+    pointer.inside = false; pointer.speed = 0; pointer.state = 'rest'; pointer.holdSeconds = 0; pointer.movedLx = 0;
+    pointerSampleAt = 0; pond.setPointer(null);
+  };
+  const samplePointer = (p: { x: number; y: number }, inside: boolean, now: number): void => {
+    if (!inside) { clearPointerPresence(); return; }
+    if (pointerSampleAt === 0) {
+      pointerSampleAt = now; pointerSampleX = p.x; pointerSampleY = p.y;
+      pointer.x = p.x; pointer.y = p.y; pointer.speed = 0; pointer.state = 'rest'; pointer.inside = true;
+      pond.setPointer(pointer);
+      if (pendingReunion) fireReunion();
+      return;
+    }
+    if (now - pointerSampleAt < 100) return;
+    const dt = Math.max(0.02, Math.min(0.5, (now - pointerSampleAt) / 1000));
+    const inst = Math.hypot(p.x - pointerSampleX, p.y - pointerSampleY) / dt;
+    pointer.speed += (inst - pointer.speed) * Math.min(1, dt / 0.12);
+    pointer.x = p.x; pointer.y = p.y; pointer.state = pointerBand(pointer.speed); pointer.inside = true;
+    pointerSampleAt = now; pointerSampleX = p.x; pointerSampleY = p.y;
+    pond.setPointer(pointer);
+  };
 
   let snapshot: Snapshot = { ...bridge.MOCK_SNAPSHOT }; let selectedFish: string | null = null;
   let settings: Settings = { ...bridge.defaultSettings }; let environment: Environment = { weather: null, hint: null, updatedAt: '' };
+  let weatherState: WeatherState = { ...EMPTY_WEATHER_STATE };
+  let weatherView = weatherBand(null);
+  const applyWeatherState = (next: WeatherState): void => {
+    const previous = weatherView;
+    weatherState = next;
+    weatherView = weatherBand(next);
+    const known = weatherView.fresh && weatherView.kind !== 'unknown';
+    if (known && previous.fresh && previous.kind !== 'unknown' && previous.kind !== weatherView.kind
+      && mode === 'float' && !document.hidden && !reduced()) pond.beginWeatherTransition();
+    environment = {
+      weather: known ? weatherView.kind : null,
+      hint: next.place ? next.place.name : environment.hint,
+      updatedAt: next.fetchedAtSecs ? new Date(next.fetchedAtSecs * 1000).toISOString() : environment.updatedAt,
+    };
+  };
+  const refreshWeatherIfStale = (): void => {
+    const place = weatherState.place;
+    if (!place || !settings.autoWeather || mode !== 'float' || document.hidden) return;
+    if (Date.now() - weatherState.fetchedAtSecs * 1000 < 45 * 60000) return;
+    void bridge.weatherSetPlace(place).then(applyWeatherState).catch(() => {});
+  };
+  // First run with no saved place: one coarse IP lookup (desktop only, can be turned off in settings).
+  const autoLocateIfNeeded = (state: WeatherState): void => {
+    if (!needsIpLocate(state.place, settings.autoLocateIp, bridge.isTauri())) return;
+    void bridge.weatherLocateIp().then(place => bridge.weatherSetPlace(place)).then(applyWeatherState).catch(() => {});
+  };
   let mode: Mode = 'float'; let shelf: ShelvedFile[] = []; let hintSmall: number | null = null, noticeTimer = 0;
   let conchStatus: ConchStatus = bridge.mockConchStatus();
   let conchBusy = false;
   let conchPreview: HTMLElement | null = null;
   let conchController: Awaited<ReturnType<typeof mountConch>> | null = null;
+  // ---- Conch entry: one-shot ripple, quiet discovery hint, non-colour status text ----
+  const CONCH_HINT_KEY = 'lantern-tide-conch-hint';
+  const DAY_MS = 86_400_000;
+  const readConchHint = (): { nextAt: number; count: number; dismissed: boolean } => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(CONCH_HINT_KEY) ?? 'null') as { nextAt?: unknown; count?: unknown; dismissed?: unknown } | null;
+      return { nextAt: Number(parsed?.nextAt) || 0, count: Number(parsed?.count) || 0, dismissed: parsed?.dismissed === true };
+    } catch { return { nextAt: 0, count: 0, dismissed: false }; }
+  };
+  const writeConchHint = (memo: { nextAt: number; count: number; dismissed?: boolean }): void => {
+    try { localStorage.setItem(CONCH_HINT_KEY, JSON.stringify(memo)); } catch { /* storage can be unavailable */ }
+  };
+  let conchHintTimer = 0;
+  const hideConchHint = (): void => {
+    window.clearTimeout(conchHintTimer);
+    conchHint.classList.remove('show');
+    conchHint.hidden = true;
+  };
+  const dismissConchHint = (reason: 'closed' | 'opened' | 'seen'): void => {
+    if (conchHint.hidden) return;
+    const memo = readConchHint();
+    if (reason === 'closed') {
+      // The close control promises a permanent dismissal; auto-dismiss and open use cooldowns.
+      writeConchHint({ count: memo.count, nextAt: 0, dismissed: true });
+    } else if (reason === 'opened') {
+      writeConchHint({ count: memo.count, nextAt: Date.now() + 14 * DAY_MS });
+    } else {
+      writeConchHint({ count: memo.count, nextAt: Date.now() + 3 * DAY_MS });
+    }
+    hideConchHint();
+  };
+  const renderConchEntry = (): void => {
+    const busy = conchBusy;
+    const state = busy ? 'busy' : conchStatus.state;
+    const label = state === 'busy' ? t('conch.status.busy')
+      : state === 'connected' ? t('conch.status.connected')
+      : state === 'needs-check' ? t('conch.status.needsCheck')
+      : t('conch.status.unconfigured');
+    conchStatusChip.dataset['state'] = state;
+    conchStatusText.textContent = label;
+    conchButton.dataset['state'] = state;
+    conchButton.setAttribute('aria-label', `${CONCH.tip} · ${label}`);
+    conchButton.dataset['tip'] = `${CONCH.tip} · ${label}`;
+    const hintText = conchHint.querySelector<HTMLElement>('.conch-hint-text');
+    if (hintText) hintText.textContent = t('conch.ask');
+    conchHintClose.setAttribute('aria-label', t('conch.hintClose'));
+    conchHintClose.title = t('conch.hintClose');
+    conchToolButton.setAttribute('aria-label', t('conch.open'));
+    conchToolButton.dataset['tip'] = `${t('conch.open')} · ${t('conch.openTip')}`;
+    conchToolButton.setAttribute('aria-keyshortcuts', 'G');
+  };
+  const maybeShowConchHint = (): void => {
+    if (conchHintTimer && !conchHint.hidden) return;
+    if (isClient || mode !== 'float' || document.hidden || !conchObject?.enabled || conchBusy) return;
+    if (!conchHint.hidden || !fishWhisper.hidden || !clipQuick.hidden) return;
+    if (focusSheetOpen || paletteOpen || mixerOpen || banner.classList.contains('show')) return;
+    if (shell.dataset['gate'] === 'on' || shell.dataset['gate-ready'] === 'on') return;
+    const memo = readConchHint();
+    if (memo.dismissed || Date.now() < memo.nextAt) return;
+    conchHint.hidden = false;
+    requestAnimationFrame(() => { if (!conchHint.hidden) conchHint.classList.add('show'); });
+    window.clearTimeout(conchHintTimer);
+    conchHintTimer = window.setTimeout(() => dismissConchHint('seen'), 9000);
+  };
+  const pulseConch = (): void => {
+    conchRipple.classList.remove('pulse');
+    void conchRipple.offsetWidth;
+    conchRipple.classList.add('pulse');
+  };
+  renderConchEntry();
+  conchHintClose.addEventListener('click', () => dismissConchHint('closed'));
   const openConch = async (): Promise<void> => {
+    pulseConch();
+    if (!clipQuick.hidden) hideClipQuick();
+    if (!conchHint.hidden) dismissConchHint('opened');
     if (bridge.isTauri()) {
       try { await bridge.openConchWindow(); }
       catch (e) { notify(`暂时打不开海螺窗：${String(e)}`); }
@@ -308,7 +475,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     }
   };
   conchButton.addEventListener('click', () => void openConch());
-  window.addEventListener('lantern-conch-closed', () => { conchPreview = null; conchController = null; conchBusy = false; });
+  conchToolButton.addEventListener('click', () => void openConch());
+  window.addEventListener('lantern-conch-closed', () => { conchPreview = null; conchController = null; conchBusy = false; renderConchEntry(); });
   // Feeding cooldown: one pinch at a time, so the fish can finish their flurry before the next.
   const FEED_COOLDOWN_MS = 3000; let feedReadyAt = 0, feedTimer = 0;
   // The native window is sized to match this number; the shell only carries it for
@@ -363,6 +531,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     const next = viewScale(mode, bridge.clampTankScale(petScale), bridge.SHELF_SCALE);
     shell.style.setProperty('--tank-scale', String(next));
     shell.dataset['size'] = mode === 'shelved' || next < 1 ? 'pet' : 'full';
+    positionConchButton();
+    if (!clipQuick.hidden) placeClipQuick();
     queueDragRegionSync();
   };
   const syncScale = (_resize: boolean): void => applyScale();
@@ -372,8 +542,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const applyRail = (collapsed: boolean): void => {
     railCollapsed = collapsed;
     shell.dataset['rail'] = collapsed ? 'collapsed' : 'open';
-    railToggle.innerHTML = ICON(collapsed ? 'expand' : 'collapse');
     const label = collapsed ? '展开工具栏' : '收起工具栏';
+    railToggle.querySelector('.rail-toggle-label')!.textContent = collapsed ? '展开工具' : '收起工具';
+    railToggle.querySelector('.rail-toggle-icon')!.innerHTML = ICON(collapsed ? 'expand' : 'collapse');
     railToggle.setAttribute('aria-label', label);
     railToggle.dataset['tip'] = label;
     railToggle.title = label;
@@ -425,6 +596,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   let dailyFishState: DailyFishState = createDailyFishState();
   let dailyFishToken = 0;
   let dailyFishTimer = 0;
+  let dailyFishModelTimer = 0;
+  let dailyFishDrops: { day: string; count: number } = { day: '', count: 0 };
   const pond = new Pond(); const audio = new PondAudio();
   audio.set({ enabled: false, mix: settings.soundMix });
   // The koi's progress and the dragon's lock (SQLite), the companion counters, and this session's open time.
@@ -444,12 +617,42 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   let hardwareLine = '', lastStateKey = '', nextHeatSoundAt = 0;
   const ctx = canvas.getContext('2d', { alpha: true })!; if (!ctx) throw new Error('Canvas 2D 不可用');
   let raf = 0; let lastFrame = 0; let nightMix = 0;
+  // One clock read per frame: stepFrame and draw share the same time state.
+  let frameClock: TimeState = timeStateAt(new Date());
+  let lastPeriod: DayPeriod = 'day';
+  // Reunion after a long absence: armed on return, fired once on pointer entry or 1 s after focus.
+  let pendingReunion = false, reunionTimer = 0, lastVisibleAt = Date.now();
   const focusFmt = (seconds: number): string => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(Math.max(0, seconds % 60)).padStart(2, '0')}`;
   const safeSaveEcho = (): void => {
     const snapshot = echo;
     echoSaveChain = echoSaveChain.catch(() => {}).then(() => bridge.saveEchoState(snapshot)).catch(e => bridge.reportUiIssue('settings', e));
   };
+  let fedSavedAt = 0;
+  // Tank rapport: one point for the first feed / greeting / spot invite of each local day (max +3 a day, never drops).
+  const gainRapport = (flag: 1 | 2 | 4): void => {
+    if (settings.rapportBehavior === false) return;
+    const day = localDay(new Date());
+    const next = gainRapportState({ value: echo.rapport, day: echo.rapportDay, mask: echo.rapportMask }, flag, day);
+    if (next.value === echo.rapport && next.day === echo.rapportDay && next.mask === echo.rapportMask) return;
+    echo = { ...echo, rapport: next.value, rapportDay: next.day, rapportMask: next.mask };
+    safeSaveEcho();
+  };
+  const flushFedAge = (): void => {
+    const whole = Math.floor(pond.fedAge());
+    if (whole === echo.fedAgeSeconds) return;
+    echo = { ...echo, fedAgeSeconds: whole };
+    safeSaveEcho();
+  };
   const setFocusStatus = (message: string): void => { focusStatus.textContent = message; };
+  // The loft band only shows visiting fish, so the native window lets clicks fall through it whenever no
+  // modal sheet covers the window. Keep the host in sync with the real sheet state.
+  let loftPassSent: boolean | null = null;
+  const syncLoftPass = (): void => {
+    const armed = !isClient && !focusSheetOpen && !paletteOpen && !mixerOpen;
+    if (armed === loftPassSent) return;
+    loftPassSent = armed;
+    void bridge.setLoftPassthrough(armed).catch(() => {});
+  };
   const renderFocus = (): void => {
     const remaining = focusRemaining(echo);
     const status = echo.focus.status;
@@ -470,11 +673,28 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       item.input.checked = echo.focus.durationMinutes === item.minutes;
       item.label.textContent = `${item.minutes} min`;
     }
+    renderClockFocus();
+    shell.dataset['focus'] = focusSheetOpen ? 'on' : 'off';
+    syncLoftPass();
+  };
+  /**
+   * The compact top-corner clock doubles as the focus status: while a session runs or pauses it
+   * adds a text label (never colour alone) plus a thin progress bar under the time.
+   */
+  const renderClockFocus = (): void => {
+    const status = echo.focus.status;
+    const remaining = focusRemaining(echo);
+    const total = Math.max(1, echo.focus.durationMinutes * 60);
+    const ratio = status === 'idle' ? 0 : Math.max(0, Math.min(1, remaining / total));
     clockFace.dataset['focus'] = status;
     clockFace.classList.toggle('on', status === 'running');
     clockFace.dataset['tip'] = status === 'idle' ? `${t('focus.title')} · ${echo.focus.durationMinutes} min` : `${t('focus.title')} · ${focusFmt(remaining)}`;
-    clockFace.setAttribute('aria-label', `${t('focus.title')} · ${focusFmt(remaining)}`);
-    shell.dataset['focus'] = focusSheetOpen ? 'on' : 'off';
+    clockFace.setAttribute('aria-label', status === 'idle' ? t('clock.ariaIdle') : `${t('focus.title')} · ${focusFmt(remaining)}`);
+    clockFocus.hidden = status === 'idle';
+    clockProgress.hidden = status === 'idle';
+    clockFocusText.textContent = status === 'running' ? t('clock.focusRunning', { time: focusFmt(remaining) }) : status === 'paused' ? t('clock.focusPaused', { time: focusFmt(remaining) }) : '';
+    clockProgressFill.style.transform = `scaleX(${Math.round(ratio * 1000) / 1000})`;
+    clockPlate.dataset['focus'] = status;
   };
   const openFocus = (): void => { focusSheetOpen = true; renderFocus(); window.setTimeout(() => focusPrimary.focus({ preventScroll: true }), 0); };
   const closeFocus = (): void => { focusSheetOpen = false; renderFocus(); clockFace.focus({ preventScroll: true }); };
@@ -499,11 +719,34 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     applyFocus({ ...echo, focus: { ...echo.focus, durationMinutes: item.minutes, remainingSeconds: item.minutes * 60 } });
     safeSaveEcho();
   });
-  void bridge.getEchoState().then(initial => { applyFocus(initial); renderFocus(); window.setTimeout(() => maybeDropGolden(), 0); }).catch(e => bridge.reportUiIssue('settings', e));
+  void bridge.getEchoState().then(initial => {
+    pond.setFedAge(initial.fedAgeSeconds);
+    pond.setRapport(settings.rapportBehavior === false ? 0 : initial.rapport);
+    // Preview/test-only ?fedAgeDemo=<seconds>: seeds the feeding clock and shows the look-up / gather promptly.
+    const fedDemo = new URLSearchParams(location.search).get('fedAgeDemo');
+    if (fedDemo != null && !bridge.isTauri()) {
+      const seconds = Number(fedDemo);
+      if (Number.isFinite(seconds) && seconds >= 0) { pond.setFedAge(seconds); pond.scheduleFeedingPreview(); }
+    }
+    applyFocus(initial); renderFocus(); window.setTimeout(() => maybeDropGolden(), 0);
+  }).catch(e => bridge.reportUiIssue('settings', e));
   renderFocus();
-  onLocaleChange(() => renderFocus());
+  onLocaleChange(() => {
+    renderFocus(); renderConchEntry();
+    cpuCell.node.querySelector('.metric-label')!.textContent = t('metrics.cpu');
+    gpuCell.node.querySelector('.metric-label')!.textContent = t('metrics.gpu');
+    memoryCell.node.querySelector('.metric-label')!.textContent = t('metrics.memory');
+    netCell.querySelector('.metric-label')!.textContent = t('metrics.network');
+  });
+  const applyReducedMotion = (): void => {
+    shell.dataset['reduced'] = settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'on' : 'off';
+  };
   const reduced = () => settings.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const asleepHour = () => { const h = new Date().getHours(); return h >= 23 || h < 6; };
+  try {
+    const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+    const onMotionChange = (): void => { applyReducedMotion(); if (mode === 'float') nextFrame(); };
+    if (typeof motionQuery.addEventListener === 'function') motionQuery.addEventListener('change', onMotionChange);
+  } catch { /* matchMedia events are optional */ }
   const clock = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
   let clockStamp = '';
   const syncClock = (now: Date): void => {
@@ -537,8 +780,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       cell.val.textContent = pctText(value);
       cell.node.dataset['level'] = value === null ? 'none' : value >= 85 ? 'high' : value >= 65 ? 'mid' : 'low';
     }
-    netDown.textContent = `↓ ${rateText(s.networkDownBps)}`;
-    netUp.textContent = `↑ ${rateText(s.networkUpBps)}`;
+    netDownValue.textContent = rateText(s.networkDownBps);
+    netUpValue.textContent = rateText(s.networkUpBps);
   };
   const viewHabitat = (): HabitatState => settings.hardwareMapping ? habitat : calmHabitat(habitat);
   const updateHeader = (): void => {
@@ -579,11 +822,18 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const draw = (time: number) => {
     const now = new Date();
     syncClock(now);
-    const hours = now.getHours() + now.getMinutes() / 60;
-    nightMix = hours >= 23 || hours < 6 ? 1 : 0;
-    ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
+    nightMix = frameClock.nightMix;
+    const focusRatio = echo.focus.status === 'running'
+      ? 1 - focusRemaining(echo) / Math.max(1, echo.focus.durationMinutes * 60) : null;
+    const lanternLevel = settings.nightLamp ? lampForFocus(frameClock.nightLight, focusRatio, pond.lanternBoostRemaining()) : 0;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // World y=0 is the water surface line at the top of the tank; the 40 logical rows above it
+    // (negative y) are the transparent band where residents may swim up.
+    ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, LOFT_LOGICAL * RENDER_SCALE);
     ctx.imageSmoothingEnabled = false;
-    ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
+    const lifted = String(pond.fish.filter(fish => !!fish.lift && fish.y < 0).length);
+    if (shell.dataset['lift'] !== lifted) shell.dataset['lift'] = lifted;
     // The Dragon Gate is the farthest layer: it descends only when the koi is
     // qualified and the dragon slot is free, then stays up through the landing.
     const gate = pond.gateVisible() || (goldenDrop && !pond.ceremony());
@@ -628,6 +878,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       kelpHidden: !!pond.spotOccupant('kelp'), kelpPeek: pond.peekAt('kelp'),
       coralPerched: !!pond.spotOccupant('coral'),       caveHidden: !!pond.spotOccupant('cave'),
     });
+    // Night lamp body sits in the water in front of the reef, behind the free swimmers.
+    paintLanternBody(ctx, lanternLevel, time, reduced());
     // Original golden conch on the foreground sand; its mouth glints only when configured.
     const connected = conchStatus.state === 'connected';
     if (conchObject?.enabled) paintConch(ctx, {
@@ -648,9 +900,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H); ctx.restore();
     }
     if (settings.showWater) paintWaterFront(ctx, time, visual, { reduced: reduced(), night: nightMix, pops: pond.pops });
-    paintWeather(ctx, settings.weather ?? environment.weather ?? '', time, nightMix);
+    paintLanternGlow(ctx, lanternLevel, time, reduced());
+    paintWeather(ctx, weatherView.kind === 'unknown' ? '' : weatherView.kind, time, nightMix);
     paintNightLights(ctx, time, nightMix, visual.tide.level);
-    if (settings.showClock && shell.dataset['gate'] !== 'on') paintClock(ctx, now, nightMix);
     pixiAtmosphere?.render(time, nightMix, reduced(), settings.showWater);
   };
   const maybeHeatSound = (nowMs: number): void => {
@@ -662,9 +914,49 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     audio.bubblePop(stage === 'boiling' ? .32 : .5);
     nextHeatSoundAt = seconds + (stage === 'boiling' ? .35 + Math.random() * .6 : 1.5 + Math.random() * 1.5);
   };
+  const syncDayPeriod = (): void => {
+    const period = frameClock.period;
+    if (period === lastPeriod) return;
+    lastPeriod = period;
+    // Blend only when someone is actually watching: visible float window, no ceremony, no food, motion allowed.
+    const canBlend = mode === 'float' && !document.hidden && !pond.ceremony() && pond.pellets.length === 0 && !reduced() && frameClock.transitionAt !== null;
+    if (canBlend) pond.beginPhaseTransition(period); else pond.setPeriod(period);
+  };
+  const fireReunion = (): void => {
+    if (!pendingReunion) return;
+    pendingReunion = false; window.clearTimeout(reunionTimer);
+    if (mode !== 'float' || document.hidden) return;
+    if (pond.greetReturn() > 0) nextFrame();
+  };
+  const armReunion = (): void => {
+    if (mode !== 'float' || document.hidden || pendingReunion) return;
+    pendingReunion = true; window.clearTimeout(reunionTimer);
+    reunionTimer = window.setTimeout(fireReunion, 1000);
+  };
+  const noteAway = (): void => { lastVisibleAt = Date.now(); };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { noteAway(); flushFedAge(); }
+    else {
+      refreshWeatherIfStale();
+      if (Date.now() - lastVisibleAt >= REUNION_GAP * 1000) armReunion();
+    }
+  });
+  window.addEventListener('beforeunload', flushFedAge);
+  window.addEventListener('pagehide', flushFedAge);
+  window.addEventListener('blur', noteAway);
+  window.addEventListener('focus', () => { if (Date.now() - lastVisibleAt >= REUNION_GAP * 1000) armReunion(); });
   const stepFrame = (nowMs: number): void => {
     const dt = lastFrame === 0 ? 0 : (nowMs - lastFrame) / 1000; lastFrame = nowMs;
-    pond.step(dt, tide(snapshot).stress, asleepHour(), reduced(), viewHabitat());
+    if (pointer.inside && pond.pellets.length > 0) clearPointerPresence();
+    pond.setNightLamp(settings.nightLamp !== false);
+    pond.setQuiet(settings.interactionIntensity === 'quiet');
+    frameClock = timeStateAt(new Date());
+    syncDayPeriod();
+    pond.setFocusRunning(echo.focus.status === 'running');
+    pond.setRapport(settings.rapportBehavior === false ? 0 : echo.rapport);
+    pond.setWeather(weatherView.kind, weatherView.intensity, weatherView.isDay, frameClock.period === 'deepNight');
+    if (nowMs - fedSavedAt >= 60000) { fedSavedAt = nowMs; flushFedAge(); }
+    pond.step(dt, tide(snapshot).stress, nightClockOf(frameClock), reduced(), viewHabitat());
     draw(nowMs / 1000);
     drainPond();
     maybeHeatSound(nowMs);
@@ -679,7 +971,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     else if (!motionTick) motionTick = window.setInterval(() => {
       if (mode !== 'float' || document.hidden) return;
       // A few small substeps keep bubbles on real-time cadence while every creature stays at 0.30× pace.
-      for (let i = 0; i < 5; i++) pond.step(.09, tide(snapshot).stress, asleepHour(), true, viewHabitat());
+      frameClock = timeStateAt(new Date());
+      syncDayPeriod();
+      for (let i = 0; i < 5; i++) pond.step(.09, tide(snapshot).stress, nightClockOf(frameClock), true, viewHabitat());
       const nowMs = performance.now();
       draw(nowMs / 1000); drainPond(); maybeHeatSound(nowMs);
     }, 500);
@@ -705,12 +999,12 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     evolutionOverlay?.remove(); window.clearTimeout(evolutionOverlayTimer);
     const layer = el('div', { class: 'evolution-cinematic', role: 'status', 'aria-live': 'polite' });
     const bolt = el('span', { class: 'evo-bolt', 'aria-hidden': 'true' });
-    bolt.innerHTML = '<svg viewBox="0 0 320 280" shape-rendering="crispEdges"><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffe6ab" stroke-width="5"/><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M192 22 177 108 204 103 166 196" fill="none" stroke="#f2ca84" stroke-width="2"/></svg>';
+    bolt.innerHTML = '<svg viewBox="0 0 320 280" shape-rendering="crispEdges"><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffe6ab" stroke-width="5"/><path d="M171 0 148 92 181 88 136 174 160 163 121 280" fill="none" stroke="#ffffff" stroke-width="2"/><path d="M192 22 177 108 204 103 166 196" fill="none" stroke="#e9c47a" stroke-width="2"/></svg>';
     const flash = el('span', { class: 'evo-flash', 'aria-hidden': 'true' });
     const label = el('div', { class: 'evo-label' });
     label.append(el('strong', {}, [`${event.name} 进化！`]), el('span', {}, [`${event.fromName} → ${event.toName} · 第 ${event.index} / ${event.total} 位`]));
     const sparks = el('span', { class: 'evo-sparks', 'aria-hidden': 'true' });
-    const colors = ['#ffe6ab', '#f07a86', '#93e6cd', '#f2ca84', '#d6b4e6'];
+    const colors = ['#ffe6ab', '#f07a86', '#8cd9d1', '#e9c47a', '#d6b4e6'];
     for (let i = 0; i < 24; i++) {
       const angle = (i / 24) * Math.PI * 2, distance = 48 + (i % 4) * 20;
       const spark = el('i'); spark.style.setProperty('--dx', `${Math.round(Math.cos(angle) * distance)}px`); spark.style.setProperty('--dy', `${Math.round(Math.sin(angle) * distance)}px`); spark.style.setProperty('--delay', `${(i % 6) * 45}ms`); spark.style.background = colors[i % colors.length]!; sparks.append(spark);
@@ -732,11 +1026,65 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     goldenDrop = true; goldenSpawned = false;
     notify(t('focus.completed')); void audio.tone('soft'); nextFrame();
   };
+  // The inner-voice bubble belongs to one visible fish at a time: it sits just above (or below)
+  // that fish, stays fully inside the visible tank and flips its tail toward the speaker.
+  let whisperSpeakerId: number | null = null;
+  const pickWhisperSpeaker = (): Fish | null => {
+    const fish = (pond.fish as Fish[]).filter(item => !item.hide && item.x > 26 && item.x < 294 && item.y > 74 && item.y < 244);
+    if (!fish.length) return (pond.fish as Fish[]).find(item => !item.hide) ?? null;
+    if (whisperSpeakerId !== null) { const same = fish.find(item => item.id === whisperSpeakerId); if (same) return same; }
+    const picked = fish[Math.floor(Math.random() * fish.length)]!;
+    whisperSpeakerId = picked.id;
+    return picked;
+  };
+  const placeFishWhisper = (): void => {
+    const speaker = pickWhisperSpeaker();
+    const bubble = fishWhisper;
+    const bubbleW = bubble.offsetWidth || 220;
+    const bubbleH = bubble.offsetHeight || 56;
+    const padX = 16, padTop = 12, padBottom = 16;
+    // The root reserves a 44px top notice band before the aquarium starts.
+    // Convert that physical band back into the root's pre-transform coordinates.
+    const tankTop = 44 / petScale;
+    const tankBottom = tankTop + LOGICAL_H * RENDER_SCALE;
+    // Larger residents (dragon, whales) need a wider berth so the bubble clears their back.
+    const gap = speaker ? 16 + Math.max(0, speaker.size - 1.15) * 20 : 16;
+    const fx = speaker ? Math.max(14, Math.min(LOGICAL_W - 14, speaker.x)) * RENDER_SCALE : LOGICAL_W * RENDER_SCALE / 2;
+    const fy = tankTop + (speaker ? Math.max(16, Math.min(LOGICAL_H - 12, speaker.y)) * RENDER_SCALE : LOGICAL_H * RENDER_SCALE * .62);
+    // Prefer above the fish; drop below when the top of the tank has no room, then clamp.
+    let place: 'above' | 'below' = 'above';
+    let top = fy - gap - bubbleH;
+    if (top < tankTop + padTop) { place = 'below'; top = fy + gap; }
+    top = Math.max(tankTop + padTop, Math.min(tankBottom - padBottom - bubbleH, top));
+    if (place === 'above' && top > fy) place = 'below';
+    let left = fx - bubbleW / 2;
+    left = Math.max(padX, Math.min(LOGICAL_W * RENDER_SCALE - padX - bubbleW, left));
+    const tail: 'left' | 'right' = fx <= left + bubbleW / 2 ? 'left' : 'right';
+    const rawTail = tail === 'left' ? fx - left - 8 : left + bubbleW - fx - 8;
+    const tailX = Math.max(16, Math.min(bubbleW - 26, rawTail));
+    bubble.style.left = `${Math.round(left)}px`;
+    bubble.style.top = `${Math.round(top)}px`;
+    bubble.style.setProperty('--whisper-tail', `${Math.round(tailX)}px`);
+    bubble.dataset['place'] = place;
+    bubble.dataset['tail'] = tail;
+  };
+  const showDailyFishBubble = (): void => {
+    // One calm notice at a time: a fish whisper never shares the water with the conch hint.
+    if (!conchHint.hidden) dismissConchHint('seen');
+    fishWhisper.classList.remove('show');
+    placeFishWhisper();
+    requestAnimationFrame(() => { placeFishWhisper(); fishWhisper.classList.add('show'); });
+  };
   const hideDailyFishBubble = (): void => {
+    window.clearTimeout(dailyFishTimer);
+    window.clearTimeout(dailyFishModelTimer);
     fishWhisper.classList.remove('show');
     fishWhisper.hidden = true;
     fishWhisper.removeAttribute('data-phase');
     fishWhisper.removeAttribute('data-source');
+    fishWhisper.removeAttribute('data-place');
+    fishWhisper.removeAttribute('data-tail');
+    whisperSpeakerId = null;
   };
   const renderDailyFish = (state: DailyFishState): void => {
     if (state.phase === 'thinking') {
@@ -745,8 +1093,10 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       fishWhisper.dataset['source'] = 'pending';
       fishWhisperCopy.textContent = t('dailyFish.thinking');
       fishWhisperDots.hidden = false;
-      fishWhisper.classList.remove('show');
-      requestAnimationFrame(() => fishWhisper.classList.add('show'));
+      // The bubble already surfaced today: a reload or a close before the model replies
+      // still counts as this day's one whisper.
+      try { localStorage.setItem('lantern-tide-daily-fish', state.day); } catch { /* no-op */ }
+      showDailyFishBubble();
       return;
     }
     if (state.phase === 'showing') {
@@ -755,8 +1105,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       fishWhisper.dataset['source'] = state.source ?? 'local';
       fishWhisperCopy.textContent = state.message;
       fishWhisperDots.hidden = true;
-      fishWhisper.classList.remove('show');
-      requestAnimationFrame(() => fishWhisper.classList.add('show'));
+      showDailyFishBubble();
       try { localStorage.setItem('lantern-tide-daily-fish', state.day); } catch { /* no-op */ }
       window.clearTimeout(dailyFishTimer);
       dailyFishTimer = window.setTimeout(dismissDailyFish, 12_000);
@@ -766,6 +1115,14 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   const applyDailyFishState = (next: DailyFishState): void => {
     dailyFishState = next;
+    window.clearTimeout(dailyFishModelTimer);
+    // A model reply that never arrives must not leave "thinking…" up for the whole request timeout.
+    if (next.phase === 'thinking') dailyFishModelTimer = window.setTimeout(() => {
+      if (dailyFishState.phase !== 'thinking') return;
+      dailyFishToken++;
+      const fallback = pickDailyFish(dailyFishFacts(), dailyFishSeed());
+      applyDailyFishState(reduceDailyFish(dailyFishState, { type: 'model-failed', fallback }).state);
+    }, 20_000);
     renderDailyFish(next);
   };
   const dismissDailyFish = (): void => {
@@ -773,10 +1130,30 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     dailyFishToken++;
     applyDailyFishState(result.state);
   };
-  const dailyFishFacts = (): DailyFishFacts => ({
-    locale: locale(), openMinutes: companion.todaySeconds / 60, weather: settings.weather ?? environment.weather,
-    focusDone: echo.dailyFeedCount, hardwareBand: tide(snapshot).stress, fileDrops: 0,
-  });
+  // Accepted file-bottle drops for the current local day, kept across reloads.
+  const dailyFileDrops = (day: string): number => {
+    if (dailyFishDrops.day !== day) {
+      let count = 0;
+      try {
+        const raw = JSON.parse(localStorage.getItem('lantern-tide-file-drops') ?? 'null') as { day?: unknown; count?: unknown } | null;
+        if (raw && raw.day === day) count = Math.max(0, Math.floor(Number(raw.count) || 0));
+      } catch { /* storage can be unavailable */ }
+      dailyFishDrops = { day, count };
+    }
+    return dailyFishDrops.count;
+  };
+  const recordFileDrops = (day: string, count: number): void => {
+    if (!(count > 0)) return;
+    dailyFishDrops = { day, count: dailyFileDrops(day) + Math.floor(count) };
+    try { localStorage.setItem('lantern-tide-file-drops', JSON.stringify(dailyFishDrops)); } catch { /* no-op */ }
+  };
+  const dailyFishFacts = (): DailyFishFacts => {
+    const today = localDay(new Date());
+    return {
+      locale: locale(), openMinutes: companion.todaySeconds / 60, weather: weatherView.kind === 'unknown' ? null : weatherView.kind,
+      focusDone: echo.dailyFeedCount, hardwareBand: tide(snapshot).stress, fileDrops: dailyFileDrops(today),
+    };
+  };
   const maybeDailyFish = (): void => {
     const now = new Date(), today = localDay(now);
     if (dailyFishState.day !== today) {
@@ -791,12 +1168,12 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     }
     if (dailyFishState.phase === 'thinking' && !(settings.fishWhisperModel && conchStatus.configured)) {
       dailyFishToken++;
-      const fallback = pickDailyFish(dailyFishFacts(), Math.floor(Date.now() / 86_400_000));
+      const fallback = pickDailyFish(dailyFishFacts(), dailyFishSeed());
       const next = reduceDailyFish(dailyFishState, { type: 'model-failed', fallback });
       applyDailyFishState(next.state);
       return;
     }
-    if (mode !== 'float' || document.hidden || focusSheetOpen || paletteOpen || banner.classList.contains('show') || !fishWhisper.hidden) return;
+    if (mode !== 'float' || document.hidden || focusSheetOpen || paletteOpen || banner.classList.contains('show') || !fishWhisper.hidden || !clipQuick.hidden) return;
     const facts = dailyFishFacts();
     const result = reduceDailyFish(dailyFishState, {
       type: 'tick',
@@ -805,7 +1182,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     applyDailyFishState(result.state);
     if (result.effect !== 'request-model') return;
     const token = ++dailyFishToken;
-    const fallback = pickDailyFish(facts, Math.floor(Date.now() / 86_400_000));
+    const fallback = pickDailyFish(facts, dailyFishSeed());
     const stage = pond.koiInfo()?.stage ?? 'none';
     void bridge.fishWhisperModel(coarseFacts(facts, stage, koi.unlocked))
       .then(answer => {
@@ -822,27 +1199,70 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   fishWhisperClose.addEventListener('click', dismissDailyFish);
   let lastQuickClipboardId = 0;
   let clipQuickTimer = 0;
-  const hideClipQuick = (): void => { clipQuick.hidden = true; window.clearTimeout(clipQuickTimer); };
-  const offerClipboardQuick = (entry: ClipboardEntry | undefined): void => {
-    if (!entry || !settings.clipboardQuick || entry.id === lastQuickClipboardId || clipStateCache?.paused) return;
-    const task = classifyClipboard(entry.preview);
-    if (!task) return;
+  function hideClipQuick(): void {
+    clipQuick.hidden = true;
+    clipQuick.classList.remove('show');
+    window.clearTimeout(clipQuickTimer);
+    conchButton.classList.remove('attn');
+  }
+  /** Anchor the prompt above the conch so the bubble reads as the shell's own question. */
+  function placeClipQuick(): void {
+    if (clipQuick.hidden || isClient || !conchObject?.enabled) return;
+    const cx = (conchObject.x + CONCH.sprite.w / 2) * RENDER_SCALE;
+    const w = clipQuick.offsetWidth || 268, h = clipQuick.offsetHeight || 64;
+    const left = Math.min(640 - w - 6, Math.max(6, cx - w / 2));
+    const bottom = Math.max(28, (conchObject.y - 30) * RENDER_SCALE);
+    clipQuick.style.left = `${Math.round(left)}px`;
+    clipQuick.style.top = `${Math.round(Math.max(8, bottom - h))}px`;
+    clipQuick.style.setProperty('--clip-tail', `${Math.round(Math.max(18, Math.min(w - 22, cx - left)))}px`);
+  }
+  const offerClipboardQuick = (entry: ClipboardEntry | undefined): boolean => {
+    if (!entry || !settings.clipboardQuick || entry.id === lastQuickClipboardId || clipStateCache?.paused) return false;
+    const task = classifyClipboardPrompt(entry.preview);
+    if (!task) return false;
     lastQuickClipboardId = entry.id;
-    const promptKey = task === 'translate' ? 'clipboardQuick.translate' : task === 'explain' ? 'clipboardQuick.explain' : 'clipboardQuick.summarize';
-    const actionKey = task === 'translate' ? 'clipboardQuick.actionTranslate' : task === 'explain' ? 'clipboardQuick.actionExplain' : 'clipboardQuick.actionSummarize';
-    clipQuickText.textContent = t(promptKey);
-    clipQuickAction.textContent = t(actionKey);
+    // One quiet bubble at the conch at a time: the discovery hint gives way to this prompt.
+    if (!conchHint.hidden) hideConchHint();
+    const hintKey = task === 'translate' ? 'clipboardQuick.translate' : task === 'explain' ? 'clipboardQuick.explain' : task === 'summarize' ? 'clipboardQuick.summarize' : 'clipboardQuick.askHint';
+    clipQuick.dataset['task'] = task;
+    clipQuickTitle.textContent = t('clipboardQuick.title');
+    clipQuickText.textContent = t(hintKey);
+    clipQuickAction.textContent = t('clipboardQuick.action');
     clipQuickAction.hidden = false; clipQuickAction.disabled = false;
+    clipQuickClose.setAttribute('aria-label', t('clipboardQuick.dismiss'));
+    clipQuickClose.title = t('clipboardQuick.dismiss');
     clipQuick.hidden = false;
+    clipQuick.classList.remove('show');
+    placeClipQuick();
+    requestAnimationFrame(() => { if (!clipQuick.hidden) { placeClipQuick(); clipQuick.classList.add('show'); } });
+    conchButton.classList.add('attn');
+    pulseConch();
     window.clearTimeout(clipQuickTimer);
     clipQuickTimer = window.setTimeout(hideClipQuick, 12_000);
     clipQuickAction.onclick = () => {
+      // In the desktop app an unconfigured shell cannot answer yet: open it so its setup guide can take over.
+      if (bridge.isTauri() && conchStatus.state !== 'connected') { hideClipQuick(); void openConch(); return; }
       clipQuickAction.disabled = true;
       clipQuickText.textContent = t('clipboardQuick.working');
-      void bridge.quickClipboardAction(entry.id, task as ClipboardTask, locale())
-        .then(answer => { clipQuickText.textContent = t('clipboardQuick.written', { text: answer.text.replace(/\s+/g, ' ').slice(0, 120) }); clipQuickAction.hidden = true; })
-        .catch(() => { clipQuickText.textContent = t('clipboardQuick.failed'); clipQuickAction.disabled = false; });
+      placeClipQuick();
+      void bridge.quickClipboardAction(entry.id, task, locale())
+        .then(answer => {
+          if (clipQuick.hidden) return;
+          clipQuickTitle.textContent = t('clipboardQuick.doneTitle');
+          clipQuickText.textContent = t('clipboardQuick.written', { text: answer.text.replace(/\s+/g, ' ').slice(0, 120) });
+          clipQuickAction.hidden = true;
+          placeClipQuick();
+          window.clearTimeout(clipQuickTimer);
+          clipQuickTimer = window.setTimeout(hideClipQuick, 12_000);
+        })
+        .catch(() => {
+          if (clipQuick.hidden) return;
+          clipQuickText.textContent = t('clipboardQuick.failed');
+          clipQuickAction.disabled = false;
+          placeClipQuick();
+        });
     };
+    return true;
   };
   clipQuickClose.addEventListener('click', hideClipQuick);
   let typingReadyAt = 0;
@@ -857,11 +1277,16 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       notify(String(error));
     }
   };
-  const onTypingMilestone = (): void => {
+  const onTypingMilestone = (payload?: bridge.TypingMilestonePayload): void => {
     const now = performance.now();
     if (!settings.typingCompanion || now < typingReadyAt) return;
     typingReadyAt = now + 90_000;
-    if (pond.feedPlankton()) { notify('水面落下了一粒文字浮游生物。'); nextFrame(); recordTankCare('novelty'); }
+    const count = payload?.bloom ? 3 : 1;
+    if (pond.feedPlankton(count)) {
+      notify(count > 1 ? '水面落下了一阵文字浮游生物。' : '水面落下了一粒文字浮游生物。');
+      nextFrame(); recordTankCare('novelty');
+    }
+    if (payload?.volume === 'swell') pond.setSwell(90);
   };
   const renderStats = (): void => {
     const run = `已运行 ${formatClock(sessionSeconds)}`;
@@ -898,6 +1323,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
         else if (mode === 'shelved') announceDrawer(t('focus.completedLater'));
       } else if (outcome.state.focus.remainingSeconds !== echo.focus.remainingSeconds) {
         echo = outcome.state;
+        renderClockFocus();
         if (focusSheetOpen) renderFocus();
       }
     }
@@ -945,7 +1371,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     if (event.kind === 'koi-stage') notify(koiStageUpText(event.stage));
     else if (event.kind === 'koi-ready') notify(GATE_READY_NOTICE);
     else if (event.kind === 'leap-cancelled') notify('阿鲤被叫了回来，跃龙门改天再试。');
-    else if (event.kind === 'golden-eaten') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenEaten')); void audio.tone('food'); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
+    else if (event.kind === 'golden-eaten') { goldenDrop = false; goldenSpawned = false; pond.lanternBoost(); notify(t('focus.goldenEaten')); void audio.tone('food'); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
     else if (event.kind === 'golden-expired') { goldenDrop = false; goldenSpawned = false; notify(t('focus.goldenExpired')); nextFrame(); window.setTimeout(maybeDropGolden, 700); }
     else if (event.kind === 'plankton-eaten') { void audio.tone('soft'); }
     else void onAscended();
@@ -1018,6 +1444,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     conchObject = sceneryConch(next) ?? null;
     pond.setPillars(activePillars);
     positionConchButton();
+    if (!clipQuick.hidden) placeClipQuick();
+    window.setTimeout(maybeShowConchHint, 1200);
     shell.dataset['scenery'] = next.id;
     shell.dataset['sceneryConch'] = conchObject ? 'on' : 'off';
     shell.dataset['sceneryPillars'] = activePillars.map(item => `${item.id}:${item.x}`).join(',');
@@ -1072,7 +1500,8 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     setDrawerTab(next);
     (next === 'clipboard' ? clipTab : fileTab).focus();
   });
-  setDrawerTab('clipboard');
+  // Files lead the drawer; a live clipboard copy switches to its own tab.
+  setDrawerTab('files');
   const refreshClipboard = (entries: ClipboardEntry[], state?: ClipboardState) => {
     if (state) clipStateCache = state;
     const status = clipStateCache;
@@ -1157,7 +1586,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   const cancelPress = (): void => { syncDragArm(false); };
   const setMode = (next: Mode) => {
-    if (mode === 'float' && next !== 'float') { pond.cancelLeap(); flushProgress(); }
+    if (mode === 'float' && next !== 'float') { pond.cancelLeap(); flushProgress(); clearPointerPresence(); flushFedAge(); }
     if (next === 'shelved' && focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
     if (next === 'shelved' && paletteOpen) closePalette(false);
     mode = next; shell.dataset['mode'] = mode; scoopButton.setAttribute('aria-expanded', String(mode === 'shelved'));
@@ -1166,10 +1595,10 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       syncScale(true);
       void bridge.presentShelf(mode === 'shelved').catch(e => bridge.reportUiIssue('settings', e));
     }
-    if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); motionTick = 0; lastFrame = 0; }
+    if (mode === 'shelved') { cancelAnimationFrame(raf); raf = 0; window.clearInterval(motionTick); motionTick = 0; lastFrame = 0; shell.dataset['lift'] = '0'; }
     else { nextFrame(); maybeDropGolden(); }
     if (mode === 'shelved') { void bridge.readShelf().then(setShelf).catch(e => notify(String(e))); void loadClipboard(); }
-    if (mode === 'float') void bridge.clipboardKind().then(kind => { if (kind === 'files') refreshDrawer(); }).catch(() => {});
+    if (mode === 'float') { void bridge.clipboardKind().then(kind => { if (kind === 'files') refreshDrawer(); }).catch(() => {}); window.setTimeout(maybeShowConchHint, 2500); }
     void syncTyping();
   };
   const syncFeedButton = (): void => {
@@ -1197,7 +1626,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     const now = performance.now();
     if (now < feedReadyAt) return;
     feedReadyAt = now + FEED_COOLDOWN_MS;
-    pond.feed(); void audio.tone('food'); nextFrame(); recordTankCare('feed');
+    pond.feed(); void audio.tone('food'); nextFrame(); recordTankCare('feed'); gainRapport(1);
     syncFeedButton();
     window.clearTimeout(feedTimer);
     feedTimer = window.setTimeout(syncFeedButton, FEED_COOLDOWN_MS + 20);
@@ -1221,6 +1650,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     if (!paletteOpen) return;
     paletteOpen = false;
     shell.dataset['palette'] = 'off';
+    syncLoftPass();
     if (restoreFocus) clockFace.focus({ preventScroll: true });
     else if (document.activeElement === paletteInput) paletteInput.blur();
   };
@@ -1279,6 +1709,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     if (focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
     paletteOpen = true; paletteTab = tab; paletteSelection = 0; paletteInput.value = '';
     shell.dataset['palette'] = 'on';
+    syncLoftPass();
     renderPalette();
     window.setTimeout(() => paletteInput.focus({ preventScroll: true }), 0);
     if (tab === 'clipboard') {
@@ -1326,12 +1757,12 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   function openMixer(): void {
     if (focusSheetOpen) { focusSheetOpen = false; renderFocus(); }
     if (paletteOpen) closePalette(false);
-    mixerOpen = true; shell.dataset['mixer'] = 'on'; renderMixer();
+    mixerOpen = true; shell.dataset['mixer'] = 'on'; syncLoftPass(); renderMixer();
     window.setTimeout(() => mixerSliders[0]?.input.focus({ preventScroll: true }), 0);
   }
   function closeMixer(): void {
     if (!mixerOpen) return;
-    mixerOpen = false; shell.dataset['mixer'] = 'off'; ampButton.focus({ preventScroll: true });
+    mixerOpen = false; shell.dataset['mixer'] = 'off'; syncLoftPass(); ampButton.focus({ preventScroll: true });
   }
   mixerClose.addEventListener('click', closeMixer);
   mixerToggle.addEventListener('click', () => { amp(); renderMixer(); });
@@ -1376,15 +1807,39 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     } finally { if (operation === layerOperation) pinButton.disabled = false; }
   };
   pinButton.addEventListener('click', () => void changeLayer());
-  weatherTag.addEventListener('click', () => { if (selectedPondFish) { selectedFish = `${selectedPondFish.name}  ·  ${selectedPondFish.latin}\n${selectedPondFish.blurb}`; notify(`${selectedPondFish.name}轻轻摆了摆尾。`); recordTankCare('social'); updateHeader(); return; } selectedFish = null; notify('把鼠标移到水里的小家伙旁，轻点它的名字认识它。'); updateHeader(); });
+  weatherTag.addEventListener('click', () => {
+    if (selectedPondFish) {
+      selectedFish = `${selectedPondFish.name}  ·  ${selectedPondFish.latin}\n${selectedPondFish.blurb}`;
+      const fishId = selectedPondFish.fishId;
+      if (fishId != null) {
+        const outcome = pond.greet(fishId);
+        if (outcome === 'greeted') { notify(`${selectedPondFish.name} 朝你摆了摆尾。`); recordTankCare('social'); gainRapport(2); }
+        else if (outcome === 'annoyed') notify(`${selectedPondFish.name}摆摆尾，游去别处了。`);
+        else if (outcome === 'busy') notify(`${selectedPondFish.name}正忙着，待会儿再打招呼吧。`);
+        else if (outcome === 'peering') notify('它抬头看了看你，又看了看水面。');
+      } else {
+        notify(`${selectedPondFish.name}轻轻摆了摆尾。`);
+        recordTankCare('social');
+      }
+      updateHeader(); return;
+    }
+    selectedFish = null; notify('把鼠标移到水里的小家伙旁，轻点它的名字认识它。'); updateHeader();
+  });
   const toLogical = (event: { clientX: number; clientY: number }) => {
     const r = canvas.getBoundingClientRect();
-    return { x: (event.clientX - r.left) / r.width * LOGICAL_W, y: (event.clientY - r.top) / r.height * LOGICAL_H };
+    return { x: (event.clientX - r.left) / r.width * LOGICAL_W, y: (event.clientY - r.top) / r.height * (LOGICAL_H + LOFT_LOGICAL) - LOFT_LOGICAL };
+  };
+  const inLoftBand = (event: { clientX: number; clientY: number }): boolean => {
+    const r = canvas.getBoundingClientRect();
+    return event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY < r.top + r.height * (LOFT_LOGICAL / (LOGICAL_H + LOFT_LOGICAL));
   };
   const inScene = (p: { x: number; y: number }) => p.x >= 8 && p.x <= 312 && (p.y >= 57 || (p.y >= 0 && pond.gateVisible())) && p.y <= 270;
   scene.addEventListener('pointermove', event => {
     if (mode !== 'float') return;
     const p = toLogical(event);
+    if (p.y < 0 || inLoftBand(event)) { syncDragArm(false); clearPointerPresence(); return; }
+    const overMenu = contextMenu.classList.contains('open');
+    samplePointer(p, inScene(p) && !conchAtLayout(p.x, p.y) && !pond.pellets.length && !overMenu, performance.now());
     const onReveal = (event.target as Element | null)?.closest?.('.topbar-reveal') !== null;
     if (!(topBarHidden && onReveal)) peekTopBar(p);
     if (mode === 'float' && conchAtLayout(p.x, p.y)) {
@@ -1398,36 +1853,37 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     selectedPondFish = pond.focusNearest(p.x, p.y);
     const info = selectedPondFish.koi;
     const extra = info ? ` · ${selectedPondFish.gate ? '' : `${KOI_STAGE_LABELS[info.stage]} · `}${koiAgeText(info.seconds)} · ${koiCountdownText(info.seconds)}` : '';
-    weatherTag.setAttribute('aria-label', `认识它：${selectedPondFish.name}`); weatherTag.dataset['tip'] = `认识它：${selectedPondFish.name}`; weatherTag.textContent = `${selectedPondFish.name} · ${selectedPondFish.latin}${extra}`;
+    const lookSuffix = selectedPondFish.mood ? ' · 抬头看着水面' : '';
+    weatherTag.setAttribute('aria-label', `认识它：${selectedPondFish.name}${lookSuffix}`); weatherTag.dataset['tip'] = `认识它：${selectedPondFish.name}${lookSuffix}`; weatherTag.textContent = `${selectedPondFish.name}${lookSuffix} · ${selectedPondFish.latin}${extra}`;
   }, { passive: true });
-  scene.addEventListener('pointerleave', () => peekTopBar(null));
+  scene.addEventListener('pointerleave', () => { peekTopBar(null); clearPointerPresence(); });
   pasteButton.addEventListener('click', () => { pasteButton.disabled = true; pasteButton.classList.add('loading'); void bridge.pasteFiles('bulk').then(async result => { setShelf(await bridge.readShelf()); notify(result.skipped ? `拾取完成，跳过 ${result.skipped} 项` : result.shelf.length ? '已选择文件；存入副本需要你点一下。' : '剪贴板里还没有可用的文件引用。'); }).catch(e => { if (!bridge.isTauri()) notify('浏览器预览只展示示例文件。使用桌面版可以读取文件引用。'); else notify(String(e)); }).finally(() => { pasteButton.disabled = false; pasteButton.classList.remove('loading'); }); });
   stageButton.addEventListener('click', () => { const pendingStage = [...selected]; if (!pendingStage.length) return; stageButton.disabled = true; void (async () => { for (const id of pendingStage) { try { await bridge.stageFiles([id]); } catch (e) { notify(String(e)); } } setShelf(await bridge.readShelf()); await audio.tone('soft'); refreshShelf(); })(); });
   allCopy.addEventListener('click', () => void bridge.copyText(shelf.map(file => `${file.name} (${fixed(file.size ?? -1)})`).join('\n')).then(() => notify('已复制文件清单（名称和大小），不含文件内容。')).catch(e => notify(String(e))));
   scene.addEventListener('pointerdown', event => {
     if (event.button !== 0 || event.target !== canvas) return;
     const p = toLogical(event);
+    if (p.y < 0 || inLoftBand(event)) return;
     if (conchAtLayout(p.x, p.y)) { void openConch(); return; }
     if (p.x < 8 || p.x > 312 || p.y > 264 || (p.y < 57 && !pond.gateVisible())) return;
     const outcome = pond.tap(p.x, p.y);
     if (outcome.kind === 'spot' || (outcome.kind === 'water' && outcome.hid)) recordTankCare('habitat');
+    if (outcome.kind === 'spot' && outcome.action === 'called') gainRapport(4);
     if (outcome.kind === 'gate') {
       if (outcome.action === 'leap' && reduced()) pond.finishLeapNow();
       const text = gateCopy(outcome); if (text) notify(text);
     } else if (outcome.kind === 'pillar') {
       if (outcome.action === 'summoned') notify('阿曜听见了，朝盘龙柱游去，绕着它盘旋而上。');
-      else if (outcome.action === 'sleeping') notify('夜深了，阿曜已经歇下，等天亮再请它盘柱吧。');
       else notify(koi.unlocked ? '缸里还没有守护龙；到设置里请出「阿曜」，它就会来盘这根柱子。' : '阿曜还没解锁；养一条龙鲤，开着鱼缸满 1 小时，它就会来。');
     } else if (outcome.kind === 'spot') {
       const label = SPOT_BY_ID[outcome.spot].label;
       const who = outcome.occupant;
       if (outcome.action === 'called' && who) notify(`${who}听见了，朝「${label}」游去。`);
       else if (outcome.action === 'poke' && who) notify(`${who}从「${label}」里游了出来。`);
-      else if (outcome.action === 'sleeping' && who) notify(`${who}在「${label}」里睡着了，只轻轻吐了个泡泡。`);
       else if (outcome.action === 'wait' && who) notify(`${who}正朝「${label}」游过去。`);
       else if (outcome.action === 'leaving' && who) notify(`${who}正从「${label}」里游出来。`);
       else if (outcome.blocked) notify(`${outcome.blocked}个头太大，「${label}」装不下它。`);
-      else notify(asleepHour() ? '夜深了，居民们都歇下了，等天亮再叫它们吧。' : `「${label}」空着，稍后再叫一位居民来。`);
+      else notify(`「${label}」空着，稍后再叫一位居民来。`);
     } else if (outcome.hid) {
       notify(`${outcome.hid.name}吓了一跳，一头钻进了「${SPOT_BY_ID[outcome.hid.spot].label}」。`);
     }
@@ -1485,10 +1941,10 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   window.addEventListener('pointermove', event => {
     syncHover(event.clientX, event.clientY);
-    syncDragArm(dragAllowed(document.elementFromPoint(event.clientX, event.clientY)));
+    syncDragArm(!inLoftBand(event) && dragAllowed(document.elementFromPoint(event.clientX, event.clientY)));
   }, { passive: true });
-  document.documentElement.addEventListener('pointerleave', () => { setHovered(null); syncDragArm(false); });
-  window.addEventListener('blur', () => { setHovered(null); syncDragArm(false); });
+  document.documentElement.addEventListener('pointerleave', () => { setHovered(null); syncDragArm(false); clearPointerPresence(); });
+  window.addEventListener('blur', () => { setHovered(null); syncDragArm(false); clearPointerPresence(); });
 
   // ---- Right-click menu: every tank action is reachable in one place ----
   type MenuEntry = { label: string; hint?: string; checked?: boolean; disabled?: boolean; action: () => void };
@@ -1513,7 +1969,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     { label: railCollapsed ? '展开工具栏' : '收起工具栏', action: toggleRail },
     { label: isClient ? '关闭客户端窗口' : '收好鱼缸', hint: 'Esc', action: () => void bridge.windowAction('close').catch(e => notify(String(e))) },
   ];
-  const closeMenu = (): void => { contextMenu.classList.remove('open'); contextMenu.setAttribute('aria-hidden', 'true'); setHovered(null); };
+  const closeMenu = (): void => { contextMenu.classList.remove('open'); contextMenu.setAttribute('aria-hidden', 'true'); setHovered(null); clearPointerPresence(); };
   const openMenu = (x: number, y: number): void => {
     setHovered(null);
     contextMenu.replaceChildren();
@@ -1534,6 +1990,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   root.addEventListener('contextmenu', event => {
     event.preventDefault();
     cancelPress();
+    clearPointerPresence();
     openMenu(event.clientX, event.clientY);
   });
   document.addEventListener('pointerdown', event => {
@@ -1567,7 +2024,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   window.addEventListener('keydown', keyHandle);
   const pointerIdle = (event: PointerEvent) => { const seconds = Math.floor(event.detail); hintSmall = seconds > 0 ? seconds : null; updateHeader(); };
   window.addEventListener('pointermove', pointerIdle, { passive: true });
-  const tema = window.setInterval(() => { updateHeader(); maybeDailyFish(); }, 20000);
+  const tema = window.setInterval(() => { updateHeader(); maybeDailyFish(); refreshWeatherIfStale(); }, 20000);
   const clockTick = window.setInterval(tickClock, 1000);
   const unlisten: (() => void | Promise<void>)[] = [];
   unlisten.push(await bridge.onSnapshot(s => { snapshot = s; applyHabitat(true); nextFrame(); }), await bridge.onShelf(s => { if (document.activeElement?.closest('.shelf-rows') && s.length === shelf.length) return; setShelf(s); }));
@@ -1580,6 +2037,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     dropVeil.hidden = true;
     if (notice.accepted) {
       setMode('shelved');
+      recordFileDrops(localDay(new Date()), notice.count);
       notify(t('drop.accepted', { count: notice.count }));
       if (notice.skipped) window.setTimeout(() => announceDrawer(t('drop.skipped', { count: notice.skipped })), 300);
     } else {
@@ -1592,8 +2050,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     clipStateCache = { paused: clipStateCache?.paused ?? false, watching: clipStateCache?.watching ?? true, count: Math.max(rows.length, previous) };
     setDrawerTab('clipboard');
     refreshClipboard(rows, clipStateCache);
-    offerClipboardQuick(rows[0]);
-    if (rows.length) notify(mode === 'shelved' ? '新文字已加入剪贴板。' : '文字已复制，打开潮汐匣查看。');
+    const offered = offerClipboardQuick(rows[0]);
+    // The conch bubble is the one calm notice for a fresh copy; the top strip stays quiet then.
+    if (rows.length && !offered) notify(mode === 'shelved' ? '新文字已加入剪贴板。' : '文字已复制，打开潮汐匣查看。');
   }));
   unlisten.push(await bridge.onTankScale(scale => {
     petScale = bridge.clampTankScale(scale); syncScale(false);
@@ -1601,6 +2060,11 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   unlisten.push(await bridge.onSettingsChanged(next => {
     const selection = clampResidentSelection(next.tankResidents);
     settings = { ...settings, tankResidents: selection };
+    if (typeof next.autoLocateIp === 'boolean') settings.autoLocateIp = next.autoLocateIp;
+    if (typeof next.autoWeather === 'boolean') settings.autoWeather = next.autoWeather;
+    // A place chosen or refreshed in the settings window applies to the tank at once.
+    void bridge.weatherState().then(state => { applyWeatherState(state); autoLocateIfNeeded(state); }).catch(() => {});
+    if (typeof next.reducedMotion === 'boolean') { settings.reducedMotion = next.reducedMotion; applyReducedMotion(); }
     if (typeof next.hardwareMapping === 'boolean') settings.hardwareMapping = next.hardwareMapping;
     if (typeof next.railCollapsed === 'boolean') { settings.railCollapsed = next.railCollapsed; applyRail(isClient ? railCollapsed : next.railCollapsed); }
     if (typeof next.showWater === 'boolean') { settings.showWater = next.showWater; nextFrame(); }
@@ -1610,6 +2074,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     if (typeof next.typingCompanion === 'boolean') { settings.typingCompanion = next.typingCompanion; void syncTyping(); }
     if (typeof next.fishWhisper === 'boolean') settings.fishWhisper = next.fishWhisper;
     if (typeof next.fishWhisperModel === 'boolean') settings.fishWhisperModel = next.fishWhisperModel;
+    if (typeof next.clipboardQuick === 'boolean') { settings.clipboardQuick = next.clipboardQuick; if (!next.clipboardQuick) hideClipQuick(); }
     applyResidents(selection);
     updateHeader();
     window.setTimeout(maybeDailyFish, 0);
@@ -1625,16 +2090,21 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   unlisten.push(await bridge.onEvolutionCinematic(playEvolutionCinematic));
   unlisten.push(await bridge.onSceneryChanged(() => { void bridge.loadSceneryWorkspace().then(next => applySceneryState(activeScenery(next))).catch(e => bridge.reportUiIssue('settings', e)); }));
   unlisten.push(await bridge.onProgress(progress => { notify(progress.state === 'ready' ? '已经复制到匣内暂存。' : progress.state === 'done' ? '副本已经安稳入匣。' : `这一份没有放好：${progress.state}`); }));
-  const applyConchStatus = (next: ConchStatus) => { conchStatus = next; window.setTimeout(maybeDailyFish, 0); };
-  unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; }));
+  const applyConchStatus = (next: ConchStatus) => {
+    conchStatus = next; renderConchEntry();
+    window.setTimeout(maybeDailyFish, 0);
+    window.setTimeout(maybeShowConchHint, 900);
+  };
+  unlisten.push(await bridge.onConchStatusChanged(applyConchStatus), await bridge.onConchBusy(busy => { conchBusy = busy; renderConchEntry(); }));
   unlisten.push(await bridge.onOpenTankMixer(openMixer));
   unlisten.push(await bridge.onTypingMilestone(onTypingMilestone));
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); void syncTyping(); } else { maybeDropGolden(); maybeDailyFish(); void syncTyping(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); pixiAtmosphere?.destroy(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); window.clearTimeout(dailyFishTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
+  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); pixiAtmosphere?.destroy(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); window.clearTimeout(dailyFishTimer); window.clearTimeout(conchHintTimer); window.clearTimeout(clipQuickTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
     snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
+    void bridge.weatherState().then(state => { applyWeatherState(state); autoLocateIfNeeded(state); }).catch(() => {});
     conchStatus = await bridge.getConchStatus();
     koi = await bridge.koiState(); companion = rollCompanionDay(await bridge.companionState(), localDay(new Date()));
     bridge.reportUiIssue('boot', `mounted revision ${snapshot.revision}`);
@@ -1642,6 +2112,9 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   pond.setKoiState(koi.seconds, koi.unlocked);
   petScale = bridge.clampTankScale(settings.tankScale);
   applyRail(isClient ? false : settings.railCollapsed);
+  applyReducedMotion();
+  renderConchEntry();
+  syncLoftPass();
   applyTopBar(settings.topBarHidden);
   audio.set({ enabled: settings.sound, ambient: settings.ambient, mix: settings.soundMix });
   renderMixer();
@@ -1653,6 +2126,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   catch (e) { bridge.reportUiIssue('settings', e); }
   pond.drainEvents();
   window.setTimeout(maybeDailyFish, 5000);
+  window.setTimeout(maybeShowConchHint, 7000);
   renderStats();
   if (pond.gateReady()) notify(GATE_READY_NOTICE);
   // The native window is already sized and placed by configure(); startup only
@@ -1661,600 +2135,547 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   applyHabitat(true); nextFrame(); void bridge.sampleNow().catch(e => notify(String(e)));
   const currentLayerCheck = ++layerOperation;
   void bridge.currentLayer().then(state => { if (currentLayerCheck === layerOperation) showLayer(state); }).catch(() => { if (currentLayerCheck === layerOperation) showLayer({ effective: 'unknown', requested: true, detail: 'error' }); });
+  shell.dataset['ready'] = 'on';
 }
 
 const tankCSS = `
-/* ---- Upstream v0.2.2 base styles (earlier in cascade; local overrides below win on ties) ---- */
-.tide-root { position: relative; width: 640px; height: 560px; overflow: hidden; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
-.tide-root button { appearance: none; border: 0; color: inherit; }
-.aquarium { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
-.aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
-.aquarium canvas.pixi-atmosphere { z-index: 0; pointer-events: none; }
-.conch-hit { position: absolute; z-index: 3; appearance: none; border: 0; border-radius: 0; background: transparent; padding: 0; pointer-events: auto; cursor: pointer; }
-.conch-hit:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200); outline-offset: calc(-4px / var(--tank-scale)); }
-.tank-top { position: absolute; inset: 0; pointer-events: none; }
-.hud-bar { position: absolute; top: 14px; left: 14px; right: 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; pointer-events: none; }
+/* ============================================================================
+   Lantern Tide · tank window styles (deep-sea design system)
+   Layout: an 80px transparent loft band on top (40 logical px at 2×) where a
+   few residents come up to play, a fixed 44px notice band, the 640×560
+   aquarium scaled by --tank-scale, and a compact 30px status bar below it.
+   ============================================================================ */
+.tide-root {
+  position: relative; width: 640px; height: calc(var(--loft-h) + 560px + 74px / var(--tank-scale));
+  overflow: hidden; isolation: isolate; --tank-scale: 1; --client-zoom: 2; --loft-h: 80px;
+  color: var(--salt-100); font-family: var(--font-ui); font-size: 12px; line-height: 1.4;
+  -webkit-font-smoothing: antialiased; transform: scale(var(--tank-scale)); transform-origin: 0 0;
+}
+.tide-root *, .tide-root *::before, .tide-root *::after { box-sizing: border-box; }
+.tide-root button { appearance: none; border: 0; color: inherit; font: inherit; }
+.tide-root [hidden] { display: none !important; }
+.tide-root .icon { display: block; }
+.tide-root :focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--ocean-400); outline-offset: calc(2px / var(--tank-scale)); }
 
-/* ---- Pixel HUD badges: hard 2px frames, square corners, stepped shadows ---- */
-.plate { grid-column: 1; justify-self: start; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; cursor: grab; }
+.aquarium { position: absolute; left: 0; top: calc(var(--loft-h) + 44px / var(--tank-scale)); width: 640px; height: 560px; z-index: 0; pointer-events: none; }
+.aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
+/* The main canvas reaches up through the transparent activity band above the tank; overlays stay in the tank box. */
+.aquarium canvas:not(.pixi-atmosphere) { top: calc(-1 * var(--loft-h)); height: calc(100% + var(--loft-h)); }
+.aquarium canvas.pixi-atmosphere { z-index: 0; pointer-events: none; }
+.tank-top { position: absolute; inset: 0; pointer-events: none; }
+
+/* ---- Top HUD: brand plate on the left, light status clock in the right corner ---- */
+.hud-bar { position: absolute; top: 14px; left: 14px; right: 14px; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; pointer-events: none; }
+.hud-bar .clock-plate { position: absolute; top: 0; right: 0; }
+.plate { order: 0; min-height: 44px; display: flex; align-items: center; gap: 9px; padding: 4px 12px 4px 4px; background: var(--glass-bg-strong); border: calc(1px / var(--tank-scale)) solid var(--line-2); border-radius: calc(10px / var(--tank-scale)); box-shadow: var(--shadow-1); pointer-events: auto; cursor: grab; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .monogram { display: block; width: 32px; height: 32px; flex-shrink: 0; line-height: 0; }
 .monogram .brand-mark { display: block; width: 32px; height: 32px; }
-.brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
-.brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
-.clock-plate { position: relative; grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 11px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); white-space: nowrap; }
-.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; padding: 0; background: transparent; color: inherit; pointer-events: auto; cursor: pointer; }
-.clock-face:hover .clock-time, .clock-face:focus-visible .clock-time { color: var(--gold-200, #ffe6ab); }
-.clock-face[data-focus='running']::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -4px; height: 2px; background: var(--gold-300); box-shadow: 0 0 0 1px #7d5a2755; }
-.clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
-.clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
-.gate-prompt { display: none; position: absolute; left: 50%; top: calc(100% + 6px); translate: -50% 0; z-index: 4; min-height: 28px; padding: 5px 10px; align-items: center; justify-content: center; gap: 7px; color: var(--gold-200, #ffe6ab); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84) !important; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); white-space: nowrap; pointer-events: auto; cursor: pointer; transition: background .1s, color .1s, translate .1s; }
-.tide-root[data-gate-ready='on'] .gate-prompt { display: flex; }
-.gate-prompt:hover { color: #fff4c9; background: #244d53; border-color: var(--gold-200, #ffe6ab) !important; }
-.gate-prompt:active { translate: -50% 1px; box-shadow: 2px 2px 0 rgba(2, 13, 17, .65); }
-.gate-prompt-title { font: 600 11px/1 "Noto Serif SC Variable", serif; letter-spacing: 1px; }
-.gate-prompt-hint { padding-left: 7px; border-left: 1px solid #f2ca8470; font: 9px/1 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); letter-spacing: .3px; }
-.state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-family: inherit; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; pointer-events: auto; cursor: pointer; text-align: left; }
-.state-plate:hover, .state-plate[aria-expanded='true'] { border-color: var(--gold-300, #f2ca84); color: var(--cream-100, #f7efd9); }
-.state-plate:focus-visible { outline: 2px solid var(--gold-200, #ffe6ab); outline-offset: 2px; }
-.state-detail { display: none; position: absolute; left: 0; top: calc(100% + 6px); z-index: 12; min-width: 212px; max-width: 302px; flex-direction: column; gap: 3px; padding: 6px 9px; background: rgba(4, 22, 27, .98); border: 2px solid var(--sea-500, #3f8a93); box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); color: var(--cream-100, #f7efd9); pointer-events: none; }
-.state-plate:hover .state-detail, .state-plate:focus-visible .state-detail, .state-plate[aria-expanded='true'] .state-detail { display: flex; }
-.state-detail span { display: block; font: 500 10px/1.45 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: .2px; white-space: nowrap; }
-.state-copy { display: flex; flex-direction: column; gap: 2px; }
-.state-stats { font-size: 9px; color: #b9d8cf; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pet-stats { display: none; flex-direction: column; align-items: center; justify-content: center; gap: calc(1px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0 0; padding: calc(2px / var(--tank-scale)) 0 0; background: none; border: 0; border-top: calc(1px / var(--tank-scale)) solid rgba(75, 145, 154, .42); border-radius: 0; box-shadow: none; font-family: "Noto Serif SC Variable", "Songti SC", serif; font-size: calc(8px / var(--tank-scale)); font-weight: 500; line-height: 1.15; letter-spacing: calc(.3px / var(--tank-scale)); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: auto; cursor: pointer; transition: color .12s steps(2); }
-.tide-root[data-size='pet'] .pet-stats { display: flex; }
-.tide-root .pet-stats { color: #b9d8cf; }
-.tide-root .pet-stats:hover, .tide-root .pet-stats:focus-visible { color: #ffe6ab; }
-.pet-run { color: #e9f1df; }
-.pet-days { color: #f2ca84; letter-spacing: calc(.5px / var(--tank-scale)); }
-.tide-root .pet-stats:hover .pet-run, .tide-root .pet-stats:focus-visible .pet-run,
-.tide-root .pet-stats:hover .pet-days, .tide-root .pet-stats:focus-visible .pet-days { color: #ffe6ab; }
-/* The Dragon Gate takes the top centre while a koi is in the tank: in full mode the clock moves under it;
- * in pet mode the clock face steps aside and only the companion footer stays as a small plaque under the gate. */
-.tide-root[data-gate='on'] .clock-plate { translate: 0 50px; }
-.tide-root[data-size='pet'][data-gate='on'] .clock-plate { translate: 0 calc(26px / var(--tank-scale)); min-height: 0; padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); }
-.tide-root[data-size='pet'][data-gate='on'] .clock-face { display: none; }
-.tide-root[data-size='pet'][data-gate='on'] .pet-stats { margin-top: 0; padding-top: 0; border-top: 0; }
-.led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
-.top-controls { position: relative; z-index: 5; grid-column: 3; justify-self: end; display: flex; align-items: stretch; gap: 0; background: rgba(6, 25, 31, .94); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; transition: opacity .12s steps(2), translate .12s steps(2); }
-.top-controls button, .drag-grip { position: relative; pointer-events: auto; height: 40px; padding: 0 10px; display: flex; align-items: center; justify-content: center; gap: 6px; background: transparent; color: #f1e3c2; border: 0; border-radius: 0; transition: background .1s, color .1s, box-shadow .1s; }
-.top-controls .icon { width: 16px; height: 16px; display: block; flex-shrink: 0; }
-.control-label { display: block; font: 600 11px/1 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: .5px; white-space: nowrap; }
-.rail-toggle { min-width: 66px; border-right: 2px solid #4b919a66 !important; cursor: pointer; }
-.topbar-hide { min-width: 60px; border-left: 2px solid #4b919a66 !important; cursor: pointer; }
-.rail-toggle:hover, .topbar-hide:hover, .drag-grip:hover { background: rgba(42, 103, 112, .7); color: var(--gold-200, #ffe6ab); }
-.rail-toggle:active, .topbar-hide:active { background: rgba(242, 202, 132, .22); box-shadow: inset 0 0 0 2px #f2ca845c; }
-.tide-root[data-rail='collapsed'] .rail-toggle { color: var(--gold-200, #ffe6ab); background: #e9bb642e; box-shadow: inset 0 0 0 2px #f1cd8066; }
-.drag-grip { min-width: 56px; cursor: grab; }
-.grip-dots { display: grid; grid-template-columns: repeat(3, 3px); grid-template-rows: repeat(2, 3px); gap: 3px; }
-.grip-dots i { width: 3px; height: 3px; display: block; background: var(--gold-300, #f2ca84); opacity: .95; }
-.drag-grip:active { background: rgba(242, 202, 132, .18); cursor: grabbing; }
-.topbar-reveal { position: absolute; right: 14px; top: 14px; z-index: 6; width: 32px; height: 32px; padding: 0; display: none; place-items: center; background: rgba(6, 25, 31, .88); color: var(--gold-200, #ffe6ab); border: 2px solid #4b919a; border-radius: 0; box-shadow: 2px 2px 0 rgba(2, 13, 17, .55); pointer-events: auto; cursor: pointer; }
-.topbar-reveal .icon { width: 16px; height: 16px; display: block; }
-.topbar-reveal:hover { background: rgba(42, 103, 112, .82); border-color: var(--gold-300, #f2ca84); }
-.topbar-reveal:active { translate: 1px 1px; box-shadow: 1px 1px 0 rgba(2, 13, 17, .55); }
-.tide-root[data-topbar='hidden'] .topbar-reveal { display: grid; }
-.tide-root[data-topbar='hidden'] .top-controls { opacity: 0; translate: 0 calc(-4px / var(--tank-scale)); pointer-events: none; }
-.tide-root[data-topbar='hidden'] .top-controls [data-tip]::after { opacity: 0 !important; }
-.tide-root[data-topbar='shown'] .top-controls, .tide-root[data-topbar='peek'] .top-controls { opacity: 1; translate: 0 0; }
-.top-controls [data-tip]::after, .topbar-reveal[data-tip]::after { content: attr(data-tip); position: absolute; left: 50%; top: calc(100% + 8px / var(--tank-scale)); translate: -50% 0; z-index: 12; padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); color: var(--cream-100, #f7efd9); background: rgba(4, 22, 27, .98); border: calc(1px / var(--tank-scale)) solid #5b9da5; box-shadow: calc(2px / var(--tank-scale)) calc(2px / var(--tank-scale)) 0 rgba(2, 13, 17, .6); font: 600 calc(10px / var(--tank-scale))/1.25 "Noto Serif SC Variable", serif; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .12s steps(2); }
-.top-controls [data-tip]:hover::after, .top-controls [data-tip]:focus-visible::after, .topbar-reveal[data-tip]:hover::after, .topbar-reveal[data-tip]:focus-visible::after { opacity: 1; }
-.top-controls button:focus-visible, .topbar-reveal:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200, #ffe6ab); outline-offset: calc(-4px / var(--tank-scale)); }
-.gate-banner { position: absolute; left: 50%; top: 124px; translate: -50% 0; z-index: 8; display: none; flex-direction: column; align-items: center; gap: 4px; padding: 8px 16px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); text-align: center; cursor: pointer; }
-.gate-banner.show { display: flex; }
-.drop-veil { position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 18; width: min(62%, 330px); padding: 15px 18px; display: flex; align-items: center; justify-content: center; gap: 12px; color: var(--cream-100, #f7efd9); background: rgba(4, 22, 27, .96); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 5px 5px 0 rgba(2, 13, 17, .72); text-align: left; pointer-events: none; }
-.drop-veil[hidden] { display: none; }
-.drop-veil strong { font: 600 11px/1.5 "Noto Serif SC Variable", serif; letter-spacing: .4px; }
-.drop-bottle { display: grid; place-items: center; width: 28px; height: 36px; flex-shrink: 0; color: var(--gold-200); background: #93e6cd1f; border: 2px solid var(--mint-300); font: 16px/1 var(--font-pixel); }
-.fish-whisper { position: absolute; right: 24px; top: 78px; z-index: 15; display: flex; align-items: center; gap: 8px; max-width: 226px; padding: 8px 7px 8px 8px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .97); border: 2px solid var(--mint-300, #93e6cd); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 10px/1.5 "Noto Serif SC Variable", serif; text-align: left; pointer-events: auto; opacity: 0; transform: translate3d(10px, 6px, 0) scale(.94); transform-origin: 18% 100%; transition: opacity .22s steps(3), transform .42s cubic-bezier(.16, 1, .3, 1); }
-.fish-whisper.show { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-.fish-whisper::after { content: ''; position: absolute; left: 22px; bottom: -7px; width: 10px; height: 10px; background: rgba(6, 25, 31, .97); border-right: 2px solid var(--mint-300, #93e6cd); border-bottom: 2px solid var(--mint-300, #93e6cd); transform: rotate(45deg); }
-.fish-whisper::before { content: ''; position: absolute; right: 9px; top: -10px; width: 3px; height: 3px; background: var(--gold-200, #ffe6ab); box-shadow: 5px 3px 0 #93e6cd, -3px 5px 0 #ffe6ab; opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); }
-.fish-whisper.show[data-source='model']::before { animation: whisperSpark 1.1s steps(3) 2 .3s forwards; }
-.fish-whisper[hidden] { display: none; }
-.fish-whisper-icon { width: 18px; height: 14px; flex-shrink: 0; transform-origin: 50% 50%; }
-.fish-whisper-icon svg { display: block; width: 18px; height: 14px; }
-.fish-whisper.show[data-phase='showing'] .fish-whisper-icon { animation: whisperFish 1.7s steps(3) 2; }
-.fish-whisper-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
-.fish-whisper-dots { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.fish-whisper-dots[hidden] { display: none; }
-.fish-whisper-dots i { width: 3px; height: 3px; background: var(--mint-300, #93e6cd); opacity: .35; animation: whisperDot 1.2s steps(2) infinite; }
-.fish-whisper-dots i:nth-child(2) { animation-delay: .18s; }
-.fish-whisper-dots i:nth-child(3) { animation-delay: .36s; }
-.fish-whisper-close { width: 20px; height: 20px; flex-shrink: 0; border: 1px solid var(--sea-600); background: var(--sea-850); color: var(--mist-300); border-radius: 0; font: 11px/1 var(--font-pixel); }
-.fish-whisper-close:hover { color: var(--gold-200); border-color: var(--gold-300); }
-@keyframes whisperFish { 0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); } 35% { transform: translate3d(2px, -2px, 0) rotate(-5deg); } 68% { transform: translate3d(-1px, 1px, 0) rotate(3deg); } }
-@keyframes whisperDot { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
-@keyframes whisperSpark { 0% { opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); } 45% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } 100% { opacity: 0; transform: translate3d(0, -4px, 0) scale(.7); } }
-.clip-quick { position: absolute; left: 50%; top: 90px; translate: -50% 0; z-index: 16; width: min(76%, 360px); padding: 10px 12px; display: flex; align-items: center; gap: 9px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84); box-shadow: 4px 4px 0 rgba(2, 13, 17, .65); font: 10px/1.45 "Noto Serif SC Variable", serif; pointer-events: auto; }
-.clip-quick[hidden] { display: none; }
-.clip-quick-text { flex: 1; min-width: 0; }
-.clip-quick-action { flex-shrink: 0; padding: 5px 8px; border: 2px solid var(--gold-200); background: var(--gold-300); color: var(--sea-900); border-radius: 0; font: 700 10px/1 "Noto Serif SC Variable", serif; }
-.clip-quick-close { flex-shrink: 0; width: 24px; height: 24px; border: 1px solid var(--sea-600); background: var(--sea-850); color: var(--mist-300); border-radius: 0; font: 13px/1 var(--font-pixel); }
-.tide-root[data-drop='on'] .drop-veil { animation: dropFloat .7s steps(3) infinite alternate; }
-@keyframes dropFloat { from { translate: -50% calc(-50% - 3px); } to { translate: -50% calc(-50% + 3px); } }
-.banner-title { font: 600 20px/1.2 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: 4px; color: var(--gold-200, #ffe6ab); }
-.banner-line { font: 12px/1.4 "Noto Serif SC Variable", "Songti SC", serif; }
-.banner-sub { font: 10px/1.4 "Noto Serif SC Variable", "Songti SC", serif; color: #b9d8cf; }
-.tide-root[data-size='pet'] .gate-banner { top: calc(80px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .topbar-hide { width: calc(24px / var(--tank-scale)); height: calc(36px / var(--tank-scale)); border-left-width: calc(2px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .topbar-hide .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.aquarium-caption { position: absolute; left: 14px; top: 106px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .88); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
-.caption-rule { display: none; }
-.tide-line { font-family: "Noto Serif SC Variable", serif; font-size: 11px; letter-spacing: .3px; color: #f1ecd6; margin: 0; line-height: 1.62; white-space: pre-line; }
-.weather-tag { position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .9); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
-.weather-tag::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; background: var(--gold-300, #f2ca84); box-shadow: 2px -2px 0 0 #f2ca8480; }
-.weather-tag:hover { background: rgba(21, 63, 72, .98); border-color: var(--gold-300, #f2ca84); }
+.brand-kicker { display: block; font: 400 8px/1.25 var(--font-pixel); letter-spacing: 1px; color: var(--tide-300); padding-top: 1px; }
+.brand-name { display: block; font-family: var(--font-ui); font-weight: 600; font-size: 13px; letter-spacing: 1.5px; line-height: 1.35; color: var(--salt-100); }
 
-.tank-rail { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 5px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
-.tide-root[data-rail='collapsed'] .tank-rail { translate: calc(100% + 12px) 0; opacity: 0; pointer-events: none; }
-.ivory-btn { appearance: none; width: 32px; height: 32px; padding: 8px; background: transparent; border-radius: 0; display: grid; place-items: center; transition: background .1s, color .1s; color: #f1e3c2; }
-.ivory-btn .icon { width: 16px; height: 16px; display: block; }
-.ivory-btn:hover { background: #f0dd9d1f; color: var(--gold-200, #ffe6ab); }
-.ivory-btn:active { transform: translate(1px, 1px); }
-.ivory-btn.on, .ivory-btn[aria-pressed='true'] { color: var(--gold-200, #ffe6ab); background: #e9bb6424; box-shadow: inset 0 0 0 2px #f1cd8073; }
-.feed-btn { color: var(--gold-200, #ffe6ab); background: #e5b65a1c; box-shadow: inset 0 0 0 2px #e5b65a40; }
-.feed-btn.cooling, .feed-btn.cooling:hover, .feed-btn.cooling:active { opacity: .42; color: var(--gold-200, #ffe6ab); background: #e5b65a0f; box-shadow: inset 0 0 0 2px #e5b65a26; transform: none; cursor: progress; }
-.rail-gap { height: 0; width: 14px; border-top: 2px solid #f1dfb430; margin: 3px 0; }
-.tank-tip { position: absolute; left: 50%; top: 112px; translate: -50% 0; font-size: 11px; line-height: 1.55; max-width: 330px; padding: 6px 12px; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .96); border: 2px solid var(--gold-300, #f2ca84); border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; white-space: pre-line; box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); }
-.tank-tip.show { opacity: 1; }
-
-/* ---- Tide shelf drawer: counter-scaled so 320×280 still gets 1:1 readable UI ---- */
-.shelf-drawer { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 12px; flex-direction: column; overflow: hidden; }
-.tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
-.focus-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 6; padding: 16px; flex-direction: column; align-items: center; justify-content: center; gap: 11px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--gold-300, #f2ca84); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
-.tide-root[data-focus='on'] .focus-sheet { display: flex; }
-.focus-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%; }
-.focus-title { display: block; font: 600 18px/1.2 "Noto Serif SC Variable", serif; letter-spacing: 2px; color: var(--gold-200); }
-.focus-sub { margin: 5px 0 0; max-width: 205px; font: 10px/1.55 "Noto Serif SC Variable", serif; color: var(--mist-300); }
-.focus-close { width: 26px; height: 26px; flex-shrink: 0; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; font: 16px/1 var(--font-pixel); }
-.focus-durations { display: inline-flex; border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: 2px 2px 0 var(--sea-950); }
-.focus-duration { position: relative; cursor: pointer; }
-.focus-duration input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.focus-duration span { display: block; min-width: 56px; padding: 7px 9px; text-align: center; font: 10px/1 "Noto Serif SC Variable", serif; color: var(--mist-300); pointer-events: none; }
-.focus-duration + .focus-duration span { border-left: 1px solid #245561; }
-.focus-duration input:checked + span { color: var(--sea-900); background: var(--gold-300); font-weight: 700; }
-.focus-duration input:focus-visible + span { outline: 2px solid var(--gold-200); outline-offset: -3px; }
-.focus-duration input:disabled + span { opacity: .45; }
-.focus-time { font: 400 36px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -1px; color: var(--cream-100); text-shadow: 2px 2px 0 #04161b; font-variant-numeric: tabular-nums; }
-.focus-actions { display: flex; gap: 8px; align-items: center; }
-.focus-primary, .focus-cancel { min-height: 32px; padding: 7px 12px; border: 2px solid var(--gold-200); border-radius: 0; background: var(--gold-300); color: var(--sea-900); box-shadow: 2px 2px 0 var(--gold-700); font: 700 11px/1 "Noto Serif SC Variable", serif; }
-.focus-cancel { background: var(--sea-850); color: var(--mist-300); border-color: var(--sea-600); box-shadow: 2px 2px 0 var(--sea-950); }
-.focus-glow { width: 100%; max-width: 240px; }
-.focus-glow-label { display: block; margin-bottom: 5px; font: 10px/1.3 "Noto Serif SC Variable", serif; color: var(--mint-300); text-align: center; }
-.focus-glow-bar { height: 6px; border: 1px solid #4b919a; background: var(--sea-950); overflow: hidden; }
-.focus-glow-bar i { display: block; height: 100%; width: 100%; background: var(--gold-300); transform: scaleX(0); transform-origin: left center; transition: transform .25s steps(4); }
-.focus-status { min-height: 16px; margin: 0; font: 9.5px/1.45 "Noto Serif SC Variable", serif; color: var(--mist-300); text-align: center; }
-.palette-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 8; padding: 14px; flex-direction: column; gap: 8px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--mint-300, #93e6cd); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
-.tide-root[data-palette='on'] .palette-sheet { display: flex; }
-.palette-head { display: flex; align-items: center; justify-content: space-between; }
-.palette-title { font: 600 18px/1.2 "Noto Serif SC Variable", serif; letter-spacing: 2px; color: var(--gold-200); }
-.palette-close { width: 26px; height: 26px; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; font: 16px/1 var(--font-pixel); }
-.palette-tabs { display: flex; border: 2px solid var(--sea-600); background: var(--sea-950); }
-.palette-tab { flex: 1; min-height: 28px; border: 0; background: transparent; color: var(--mist-300); font: 600 10px/1 "Noto Serif SC Variable", serif; }
-.palette-tab + .palette-tab { border-left: 1px solid #245561; }
-.palette-tab[aria-selected='true'] { color: var(--sea-900); background: var(--gold-300); }
-.palette-search { width: 100%; min-height: 34px; padding: 7px 10px; border: 2px solid var(--sea-600); background: var(--sea-950); color: var(--cream-100); border-radius: 0; font: 11px/1.3 "Noto Serif SC Variable", serif; outline: none; }
-.palette-search:focus { border-color: var(--gold-300); }
-.palette-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
-.palette-row { width: 100%; min-height: 44px; padding: 7px 9px; border: 2px solid var(--sea-700); background: var(--sea-850); color: var(--cream-100); border-radius: 0; text-align: left; }
-.palette-row[aria-selected='true'], .palette-row:hover { border-color: var(--gold-300); background: var(--sea-800); }
-.palette-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px/1.35 "Noto Serif SC Variable", serif; }
-.palette-row small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 9px/1.25 "Noto Serif SC Variable", serif; color: var(--mist-300); }
-.palette-empty { margin: auto; padding: 20px 10px; text-align: center; font: 10px/1.6 "Noto Serif SC Variable", serif; color: var(--mist-400); }
-.palette-status { min-height: 14px; margin: 0; text-align: center; font: 9px/1.3 "Noto Serif SC Variable", serif; color: var(--gold-300); }
-.mixer-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 9; padding: 11px 13px; flex-direction: column; gap: 7px; color: var(--cream-100, #f7efd9); background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--gold-300, #f2ca84); box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 #04161b; }
-.tide-root[data-mixer='on'] .mixer-sheet { display: flex; }
-.mixer-sheet-head { display: flex; align-items: center; gap: 7px; }
-.mixer-sheet-title { margin-right: auto; font: 600 17px/1.1 "Noto Serif SC Variable", serif; letter-spacing: 1.5px; color: var(--gold-200); }
-.mixer-sheet-toggle, .mixer-sheet-close { min-height: 25px; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-100); border-radius: 0; font: 9px/1 "Noto Serif SC Variable", serif; }
-.mixer-sheet-toggle { padding: 0 9px; }
-.mixer-sheet-toggle[aria-pressed='true'] { background: var(--gold-300); border-color: var(--gold-200); color: var(--sea-900); font-weight: 700; }
-.mixer-sheet-close { width: 25px; padding: 0; font: 14px/1 var(--font-pixel); }
-.mixer-sheet-presets { display: flex; flex-wrap: wrap; gap: 4px; }
-.mixer-sheet-preset { padding: 4px 7px; border: 2px solid var(--sea-700); background: var(--sea-950); color: var(--mist-300); border-radius: 0; font: 8.5px/1 "Noto Serif SC Variable", serif; }
-.mixer-sheet-preset[aria-pressed='true'] { color: var(--sea-900); background: var(--gold-300); border-color: var(--gold-200); font-weight: 700; }
-.mixer-sheet-channels { display: flex; flex-direction: column; gap: 2px; }
-.mixer-sheet-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 26px; gap: 6px; align-items: center; min-height: 21px; font: 9px/1 "Noto Serif SC Variable", serif; }
-.mixer-sheet-row input[type='range'] { width: 100%; height: 14px; accent-color: var(--gold-300); }
-.mixer-sheet-row output { text-align: right; font: 8px/1 var(--font-pixel); color: var(--mint-300); }
-.mixer-sheet-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 5px; border-top: 1px solid #245561; font: 8.5px/1.2 "Noto Serif SC Variable", serif; color: var(--mist-300); }
-.mixer-sheet-warm-row { display: flex; align-items: center; gap: 5px; }
-.mixer-sheet-warm { max-width: 82px; border: 1px solid var(--sea-600); background: var(--sea-950); color: var(--cream-100); font: 8.5px/1.2 "Noto Serif SC Variable", serif; }
-.mixer-sheet-feedback { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
-.mixer-sheet-feedback input { accent-color: var(--gold-300); }
-html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0, 1fr) 26px; }
-.drawer-head { display: flex; align-items: center; gap: 9px; min-height: 32px; margin-bottom: 6px; padding-right: 42px; flex-shrink: 0; }
-.drawer-symbol { display: grid; place-items: center; align-content: center; width: 30px; height: 32px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 2px 2px 0 var(--sea-950, #04161b); font: 600 16px/1.05 "Noto Serif SC Variable", serif; }
-.drawer-symbol small { margin-top: 3px; font: 400 6px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
-.drawer-title-line { display: flex; align-items: center; gap: 11px; }
-.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 16px; line-height: 1.15; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 2px; }
-.drawer-count { font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; color: var(--gold-300, #f2ca84); padding: 3px 6px; border: 1px solid #f2ca8455; background: #f2ca8412; border-radius: 0; letter-spacing: .7px; }
-.drawer-english { display: none; }
-.drawer-english b { font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.5px; color: var(--mint-300, #93e6cd); margin-right: 3px; }
-.drawer-back { position: absolute; right: 10px; top: 10px; background: #0f2c35 !important; border: 2px solid #3d7f88aa !important; border-radius: 0; width: 32px; height: 32px; display: grid; place-items: center; padding: 6px; color: var(--gold-300, #f2ca84); box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
-.drawer-back:hover { background: var(--gold-300, #f2ca84) !important; border-color: var(--gold-200, #ffe6ab) !important; color: var(--sea-900, #0a2128); }
-.drawer-back .icon { width: 16px; height: 16px; display: block; }
-.drawer-tabs { display: flex; gap: 6px; margin-bottom: 6px; flex-shrink: 0; }
-.drawer-tab { flex: 1; height: 28px; padding: 0 8px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--mist-300, #a9c8be); background: #071d23; border: 2px solid var(--sea-700, #1d4c57) !important; border-radius: 0; box-shadow: 2px 2px 0 #04161b; font: 600 11px/1 "Noto Serif SC Variable", serif; letter-spacing: .5px; cursor: pointer; }
-.drawer-tab:hover { color: var(--gold-200, #ffe6ab); border-color: var(--sea-500, #3f8a93) !important; }
-.drawer-tab[aria-selected='true'] { color: var(--gold-200, #ffe6ab); background: #f2ca8418; border-color: var(--gold-300, #f2ca84) !important; box-shadow: inset 0 -2px 0 var(--gold-300, #f2ca84), 2px 2px 0 #04161b; }
-.drawer-tab-count { min-width: 18px; padding: 2px 4px; color: var(--mist-300, #a9c8be); background: #04161b; border: 1px solid #3d7f88; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .3px; }
-.drawer-tab[aria-selected='true'] .drawer-tab-count { color: var(--sea-900, #0a2128); background: var(--gold-300, #f2ca84); border-color: var(--gold-200, #ffe6ab); }
-.drawer-panels { position: relative; flex: 1; min-height: 0; }
-.drawer-panel { height: 100%; min-height: 0; }
-.drawer-panel[hidden] { display: none; }
-.file-panel, .clip-panel { display: flex; flex-direction: column; }
-.clip-panel { gap: 4px; }
-.clip-rows { list-style: none; margin: 0; padding: 0 2px 0 0; display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
-.clip-row { display: flex; align-items: flex-start; flex-shrink: 0; gap: 6px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 5px 7px; }
-.clip-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
-.clip-copy { flex: 1; min-width: 0; }
-.clip-copy p { margin: 0; font: 11.5px/1.35 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.clip-copy span { display: block; margin-top: 2px; font: 9px/1.15 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); letter-spacing: .3px; }
-.clip-actions { display: flex; align-items: center; flex-shrink: 0; gap: 3px; }
-.clip-act { flex-shrink: 0; min-height: 28px; border: 2px solid var(--sea-600, #2c6b76); background: var(--sea-900, #0a2128); color: var(--gold-300, #f2ca84); padding: 5px 7px; font: 10px/1 "Noto Serif SC Variable", serif; cursor: pointer; }
-.clip-act:hover:not(:disabled) { background: var(--sea-800, #143842); border-color: var(--gold-300, #f2ca84); }
-.clip-act:active:not(:disabled) { translate: 1px 1px; }
-.clip-act.quiet { border-color: transparent; background: transparent; color: var(--mist-400, #7fa39a); }
-.clip-act.quiet:hover:not(:disabled) { color: var(--coral-400, #f07a86); background: #f07a861a; }
-.clip-act:disabled { opacity: .45; cursor: progress; }
-.clip-empty { padding: 18px 8px; font: 11px/1.7 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); text-align: center; }
-.clip-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; padding: 3px 2px 0; font: 9.5px/1.4 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
-.clip-more[hidden] { display: none; }
-.shelf-rows { display: flex; flex-direction: column; gap: 6px; list-style: none; padding: 0 2px 0 0; margin: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; flex: 1; min-height: 0; }
-.shelf-row { display: flex; align-items: center; gap: 5px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 3px 6px; border-radius: 0; min-height: 32px; }
-.shelf-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
-.shelf-row input[type='checkbox'] { appearance: none; width: 16px; height: 16px; margin: 0 2px 0 0; border: 2px solid var(--sea-500, #3f8a93); border-radius: 0; flex-shrink: 0; display: grid; place-items: center; background: var(--sea-950, #04161b); }
-.shelf-row input[type='checkbox']:checked { background: var(--gold-300, #f2ca84); border-color: var(--gold-200, #ffe6ab); }
-.shelf-row input[type='checkbox']:disabled { opacity: .5; }
-.shelf-row input[type='checkbox']:checked::before { content: ''; width: 10px; height: 10px; background: var(--sea-950, #04161b); clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%); }
-.file-glyph { color: var(--gold-300, #f2ca84); width: 16px; height: 16px; flex-shrink: 0; display: grid; place-items: center; }
-.file-glyph .icon { width: 14px; height: 14px; display: block; }
-.file-text { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 1px; }
-.file-text strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 550; color: var(--cream-100, #f7efd9); font-size: 11px; line-height: 1.15; }
-.file-text > span { font-size: 8px; line-height: 1.15; color: var(--mist-400, #7fa39a); letter-spacing: .2px; }
-.copy-file, .remove-file { width: 24px; height: 24px; display: grid; place-items: center; padding: 4px !important; border-radius: 0; color: var(--mist-300, #a9c8be); background: transparent !important; }
-.copy-file .icon, .remove-file .icon { width: 14px; height: 14px; display: block; }
-.copy-file:hover, .remove-file:hover { color: var(--gold-200, #ffe6ab); background: #f2ca841f !important; box-shadow: inset 0 0 0 2px #f2ca8466; }
-.shelf-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; row-gap: 6px; min-height: 100%; text-align: center; color: #8fb1a8; }
-.shelf-empty .empty-glyph { width: 36px; height: 36px; display: grid; place-items: center; border: 2px dashed var(--sea-500, #3f8a93); background: var(--sea-950, #04161b); border-radius: 0; font: 22px/1 "Noto Serif SC Variable", serif; color: var(--gold-300, #f2ca84); }
-.shelf-empty p { margin: 0; font: 15px "Noto Serif SC Variable", serif; color: var(--cream-200, #e4d9be); letter-spacing: 1px; }
-.shelf-empty > span:last-child { font-size: 9.5px; line-height: 1.7; letter-spacing: .15px; }
-.drawer-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-shrink: 0; }
-.shelf-actions[hidden], .quiet-text-btn[hidden], .clip-foot[hidden] { display: none; }
-.clip-foot { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 8px; }
-.drawer-foot-note { font: 9.5px/1.3 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); letter-spacing: .2px; }
-.clip-settings-btn { margin-left: 0; }
-.drawer-status { position: absolute; left: 14px; right: 14px; bottom: 44px; z-index: 4; margin: 0; padding: 6px 9px; color: var(--cream-100, #f7efd9); background: rgba(4, 22, 27, .98); border: 2px solid var(--gold-300, #f2ca84); box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); font: 600 10.5px/1.35 "Noto Serif SC Variable", serif; text-align: center; opacity: 0; translate: 0 4px; pointer-events: none; transition: opacity .12s steps(2), translate .12s steps(2); }
-.drawer-status.show { opacity: 1; translate: 0 0; }
-.shelf-actions { display: flex; gap: 6px; align-items: center; }
-.ink-btn { background: transparent !important; color: var(--gold-300, #f2ca84); border: 2px solid #3d7f88 !important; padding: 6px 9px; border-radius: 0; font: 10.5px "Noto Serif SC Variable", serif; letter-spacing: .4px; box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
-.ink-btn:hover { background: #f2ca841a !important; border-color: var(--gold-300, #f2ca84) !important; }
-.ink-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950, #04161b); }
-.ink-btn.solidify-btn { background: var(--gold-300, #f2ca84) !important; color: var(--sea-900, #0a2128); border-color: var(--gold-200, #ffe6ab) !important; padding: 6px 10px; display: flex; gap: 6px; align-items: center; box-shadow: 2px 2px 0 var(--gold-700, #7d5a27); }
-.ink-btn.solidify-btn:hover { background: var(--gold-200, #ffe6ab) !important; }
-.ink-btn.solidify-btn small { font-size: 9px; opacity: .62; }
-.quiet-text-btn { background: none; border: none; color: var(--mist-400, #7fa39a); font-size: 9.5px; padding: 6px 1px; border-bottom: 2px solid #3d7f8866; margin-left: auto; white-space: nowrap; }
-.quiet-text-btn:hover { color: var(--gold-200, #ffe6ab); }
-
-/* ---- Pet mode: 0.5× keeps the same pixel grid, hiding decorative badges ---- */
-.tide-root[data-size='pet'] .plate,
-.tide-root[data-size='pet'] .state-plate,
-.tide-root[data-size='pet'] .aquarium-caption { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); opacity: 0; pointer-events: none; }
-.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); align-items: start; }
-.tide-root[data-size='pet'] .clock-plate { height: auto; min-height: calc(40px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
-.tide-root[data-size='pet'] .clock-face { gap: calc(1px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .clock-time { font-size: calc(14px / var(--tank-scale)); letter-spacing: 0; text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #33212a; }
-.tide-root[data-size='pet'] .clock-date { font-size: calc(8px / var(--tank-scale)); letter-spacing: calc(.45px / var(--tank-scale)); text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #0c2e35; }
-.tide-root[data-size='pet'][data-gate-ready='on'] .pet-stats { display: none; }
-.tide-root[data-size='pet'] .gate-prompt { position: static; translate: none; margin: calc(2px / var(--tank-scale)) 0 0; min-height: 0; padding: calc(2px / var(--tank-scale)) calc(5px / var(--tank-scale)); gap: calc(3px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)) !important; box-shadow: none; }
-.tide-root[data-size='pet'] .gate-prompt:active { translate: 0 1px; }
-.tide-root[data-size='pet'] .gate-prompt-title { font-size: calc(9px / var(--tank-scale)); letter-spacing: calc(.4px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .gate-prompt-hint { padding-left: calc(4px / var(--tank-scale)); font-size: calc(7px / var(--tank-scale)); letter-spacing: 0; }
-.tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
-.tide-root[data-size='pet'] .weather-tag::before { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(-2px / var(--tank-scale)) 0 0 #f2ca8480; }
-.tide-root[data-size='pet']:hover .weather-tag { opacity: 1; pointer-events: auto; }
-.tide-root[data-size='pet'] .top-controls { gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
-.tide-root[data-size='pet'] .control-label { display: none; }
-.tide-root[data-size='pet'] .top-controls button, .tide-root[data-size='pet'] .drag-grip { height: calc(36px / var(--tank-scale)); min-width: 0; padding: 0; gap: 0; }
-.tide-root[data-size='pet'] .rail-toggle { width: calc(36px / var(--tank-scale)); border-radius: 0; border-right-width: calc(2px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .rail-toggle .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .drag-grip { width: calc(36px / var(--tank-scale)); border-radius: 0; border-width: 0; }
-.tide-root[data-size='pet'] .grip-dots { grid-template-columns: repeat(3, calc(3px / var(--tank-scale))); grid-template-rows: repeat(2, calc(3px / var(--tank-scale))); gap: calc(3px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .grip-dots i { width: calc(3px / var(--tank-scale)); height: calc(3px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .topbar-reveal { right: calc(8px / var(--tank-scale)); top: calc(8px / var(--tank-scale)); width: calc(32px / var(--tank-scale)); height: calc(32px / var(--tank-scale)); border-width: calc(2px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(2px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
-.tide-root[data-size='pet'] .topbar-reveal .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .tank-rail { right: calc(8px / var(--tank-scale)); top: calc(50% + 20px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); gap: calc(1px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
-.tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
-.tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .rail-gap { width: calc(14px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0; border-top-width: calc(2px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .tank-tip { top: calc(112px / var(--tank-scale)); font-size: calc(11px / var(--tank-scale)); max-width: calc(290px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)) calc(11px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
-/* Generic evolution beat: lightning strike, white flash, masked sparks and a short name card. */
-.evolution-cinematic { position:absolute; inset:0; z-index:9; display:grid; place-items:center; overflow:hidden; pointer-events:none; }
-.evo-flash { position:absolute; inset:0; background:#fff6d8; opacity:0; }
-.evo-bolt { position:absolute; inset:0; opacity:0; }
-.evo-bolt svg { display:block; width:100%; height:100%; }
-.evo-sparks { position:absolute; left:50%; top:48%; width:0; height:0; }
-.evo-sparks i { position:absolute; left:0; top:0; width:4px; height:4px; opacity:0; }
-.evo-label { position:absolute; left:50%; top:62%; translate:-50% 0; min-width:190px; max-width:280px; display:grid; gap:3px; padding:8px 14px; text-align:center; background:rgba(4,22,27,.97); border:2px solid var(--gold-300, #f2ca84); box-shadow:3px 3px 0 rgba(2,13,17,.65); opacity:0; }
-.evo-label strong { color:var(--gold-200, #ffe6ab); font-size:15px; letter-spacing:1px; }
-.evo-label span { color:var(--mist-300, #a9c8be); font-size:10px; }
-.evolution-cinematic.strike .evo-flash { animation:evo-flash .62s steps(5) both; }
-.evolution-cinematic.strike .evo-bolt { animation:evo-bolt 1.08s steps(1) both; }
-.evolution-cinematic.strike .evo-sparks i { animation:evo-spark .82s steps(8) both; animation-delay:calc(.34s + var(--delay, 0ms)); }
-.evolution-cinematic.strike .evo-label { animation:evo-label 1.32s steps(6) .35s both; }
-.tide-root[data-size='pet'] .evo-label { min-width:calc(190px / var(--tank-scale)); max-width:calc(280px / var(--tank-scale)); gap:calc(3px / var(--tank-scale)); padding:calc(8px / var(--tank-scale)) calc(14px / var(--tank-scale)); border-width:calc(2px / var(--tank-scale)); box-shadow:calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2,13,17,.65); }
-.tide-root[data-size='pet'] .evo-label strong { font-size:calc(15px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .evo-label span { font-size:calc(10px / var(--tank-scale)); }
-@keyframes evo-flash { 0% { opacity:0; } 8% { opacity:.8; } 18% { opacity:.08; } 30% { opacity:.42; } 44%,100% { opacity:0; } }
-@keyframes evo-bolt { 0% { opacity:0; } 5% { opacity:1; } 11% { opacity:.1; } 16% { opacity:1; } 36% { opacity:.78; } 55%,100% { opacity:0; } }
-@keyframes evo-spark { 0% { opacity:0; transform:translate(0,0) scale(1); } 16% { opacity:1; } 100% { opacity:0; transform:translate(var(--dx,0),var(--dy,0)) scale(.4); } }
-@keyframes evo-label { 0% { opacity:0; transform:translateY(8px); } 16%,78% { opacity:1; transform:translateY(0); } 100% { opacity:0; transform:translateY(-4px); } }
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } .fish-whisper { transform: none; transition: opacity .16s linear; } .fish-whisper.show { transform: none; } .fish-whisper-icon, .fish-whisper::before, .fish-whisper-dots i { animation: none !important; } .fish-whisper::before { display: none; } .fish-whisper-dots i { opacity: .7; transform: none; } }
-/* The tank scales with the tank-scale variable; the 44px tip band above and the
-   44px two-row metrics bar below stay at a fixed physical size in both presets. */
-.tide-root { position: relative; width: 640px; height: calc(560px + 88px / var(--tank-scale)); overflow: hidden; color: var(--cream-100, #f7efd9); font-family: "Noto Serif SC Variable", "Songti SC", serif; isolation: isolate; --tank-scale: 1; transform: scale(var(--tank-scale)); transform-origin: 0 0; }
-.tide-root button { appearance: none; border: 0; color: inherit; }
-.aquarium { position: absolute; left: 0; top: calc(44px / var(--tank-scale)); width: 640px; height: 560px; z-index: 0; pointer-events: none; }
-.aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
-.aquarium canvas.pixi-atmosphere { z-index: 0; pointer-events: none; }
-.conch-hit { position: absolute; z-index: 3; appearance: none; border: 0; border-radius: 0; background: transparent; padding: 0; pointer-events: auto; cursor: pointer; }
-.conch-hit:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200); outline-offset: calc(-4px / var(--tank-scale)); }
-.tank-top { position: absolute; inset: 0; pointer-events: none; }
-.hud-bar { position: absolute; top: 14px; left: 14px; right: 14px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; pointer-events: none; }
-
-/* ---- Pixel HUD badges: hard 2px frames, square corners, stepped shadows ---- */
-.plate { grid-column: 1; justify-self: start; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .62); pointer-events: auto; cursor: grab; }
-.monogram { display: block; width: 32px; height: 32px; flex-shrink: 0; line-height: 0; }
-.monogram .brand-mark { display: block; width: 32px; height: 32px; }
-.brand-kicker { display: block; font: 400 8px/1.25 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1px; color: var(--mint-300, #93e6cd); padding-top: 1px; }
-.brand-name { display: block; font-family: "Noto Serif SC Variable", serif; font-weight: 600; font-size: 13px; letter-spacing: 2px; line-height: 1.3; color: var(--cream-100, #f7efd9); }
-/* The time itself is painted as a fine bitmap clock on the canvas; this plaque is an invisible anchor for the Dragon Gate prompt. */
-.clock-plate { position: relative; grid-column: 2; justify-self: center; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0; background: transparent; border: 0; box-shadow: none; white-space: nowrap; pointer-events: none; }
-.clock-face { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; padding: 0; background: transparent; color: inherit; opacity: 0; pointer-events: auto; cursor: pointer; }
+.clock-plate { order: 1; position: relative; display: flex; flex-direction: column; align-items: center; gap: 0; padding: 0; background: var(--glass-bg-strong); border: calc(1px / var(--tank-scale)) solid var(--line-2); border-radius: calc(10px / var(--tank-scale)); box-shadow: var(--shadow-1); white-space: nowrap; pointer-events: none; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.clock-face { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 100%; padding: 6px 12px; border: 0; border-radius: calc(10px / var(--tank-scale)); background: transparent; color: inherit; pointer-events: auto; cursor: pointer; transition: background .16s ease; }
+.clock-face:hover { background: var(--ocean-tint); }
+.clock-face.on { background: var(--ocean-tint); }
+.clock-face:focus-visible { outline-offset: calc(-2px / var(--tank-scale)); }
+.clock-time { display: block; font: 600 13px/1 var(--font-ui); font-variant-numeric: tabular-nums; letter-spacing: .3px; color: var(--salt-100); }
+.clock-date { display: block; font: 400 9.5px/1 var(--font-ui); font-variant-numeric: tabular-nums; letter-spacing: .2px; color: var(--tide-300); }
+.clock-focus { display: inline-flex; align-items: center; gap: 4px; margin-top: 2px; font: 500 10px/1.15 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--salt-200); white-space: nowrap; }
+.clock-focus::before { content: ''; width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: var(--ocean-400); }
+.clock-face[data-focus='paused'] .clock-focus { color: var(--tide-300); }
+.clock-face[data-focus='paused'] .clock-focus::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--pearl-300); }
+.clock-progress { display: block; width: 100%; height: 2px; margin-top: 3px; border-radius: 999px; background: var(--line-1); overflow: hidden; }
+.clock-progress i { display: block; width: 100%; height: 100%; background: var(--ocean-400); transform-origin: left center; transform: scaleX(0); transition: transform .45s linear; }
+.clock-face[data-focus='paused'] .clock-progress i { background: var(--pearl-300); }
 .tide-root[data-gate='on'] .clock-face { visibility: hidden; }
-.pet-stats { display: none !important; }
-.clock-time { display: block; font: 400 17px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.25px; color: #d9aaa7; text-shadow: 1px 1px 0 #33212a; }
-.clock-date { display: block; font: 400 8px/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: .6px; color: #8fc6b8; text-shadow: 1px 1px 0 #0c2e35; }
-.gate-prompt { display: none; position: absolute; left: 50%; top: calc(100% + 6px); translate: -50% 0; z-index: 4; min-height: 28px; padding: 5px 10px; align-items: center; justify-content: center; gap: 7px; color: var(--gold-200, #ffe6ab); background: rgba(6, 25, 31, .97); border: 2px solid var(--gold-300, #f2ca84) !important; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .65); white-space: nowrap; pointer-events: auto; cursor: pointer; transition: background .1s, color .1s, translate .1s; }
-.tide-root[data-gate-ready='on'] .gate-prompt { display: flex; }
-.gate-prompt:hover { color: #fff4c9; background: #244d53; border-color: var(--gold-200, #ffe6ab) !important; }
-.gate-prompt:active { translate: -50% 1px; box-shadow: 2px 2px 0 rgba(2, 13, 17, .65); }
-.gate-prompt-title { font: 600 11px/1 "Noto Serif SC Variable", serif; letter-spacing: 1px; }
-.gate-prompt-hint { padding-left: 7px; border-left: 1px solid #f2ca8470; font: 9px/1 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); letter-spacing: .3px; }
-.state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; font-family: inherit; font-size: 10px; letter-spacing: .2px; color: #e9f1dfe0; padding: 4px 8px; background: rgba(6, 25, 31, .88); border: 1px solid #4b919aba; border-radius: 0; pointer-events: auto; cursor: pointer; text-align: left; }
-.state-plate:hover, .state-plate[aria-expanded='true'] { border-color: var(--gold-300, #f2ca84); color: var(--cream-100, #f7efd9); }
-.state-plate:focus-visible { outline: 2px solid var(--gold-200, #ffe6ab); outline-offset: 2px; }
-.state-detail { display: none; position: absolute; left: 0; top: calc(100% + 6px); z-index: 12; min-width: 212px; max-width: 302px; flex-direction: column; gap: 3px; padding: 6px 9px; background: rgba(4, 22, 27, .98); border: 2px solid var(--sea-500, #3f8a93); box-shadow: 3px 3px 0 rgba(2, 13, 17, .6); color: var(--cream-100, #f7efd9); pointer-events: none; }
-.state-plate:hover .state-detail, .state-plate:focus-visible .state-detail, .state-plate[aria-expanded='true'] .state-detail { display: flex; }
-.state-detail span { display: block; font: 500 10px/1.45 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: .2px; white-space: nowrap; }
-.state-copy { display: flex; flex-direction: column; gap: 2px; }
-.state-stats { font-size: 9px; color: #b9d8cf; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pet-stats { display: none; flex-direction: column; align-items: center; justify-content: center; gap: calc(1px / var(--tank-scale)); margin: calc(2px / var(--tank-scale)) 0 0; padding: calc(2px / var(--tank-scale)) 0 0; background: none; border: 0; border-top: calc(1px / var(--tank-scale)) solid rgba(75, 145, 154, .42); border-radius: 0; box-shadow: none; font-family: "Noto Serif SC Variable", "Songti SC", serif; font-size: calc(8px / var(--tank-scale)); font-weight: 500; line-height: 1.15; letter-spacing: calc(.3px / var(--tank-scale)); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: auto; cursor: pointer; transition: color .12s steps(2); }
+.tide-root[data-gate='on'] .clock-plate:not(:has(.pet-stats)) { background: transparent; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.pet-stats { display: none; flex-direction: column; align-items: center; justify-content: center; gap: calc(1px / var(--tank-scale)); margin: 0; padding: calc(1px / var(--tank-scale)) calc(6px / var(--tank-scale)) calc(4px / var(--tank-scale)); max-width: 100%; background: none; border: 0; font: 500 calc(8px / var(--tank-scale))/1.2 var(--font-ui); font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--tide-300); white-space: nowrap; pointer-events: auto; cursor: pointer; transition: color .14s ease; text-shadow: 0 1px 2px rgba(2, 10, 18, .8); }
 .tide-root[data-size='pet'] .pet-stats { display: flex; }
-.tide-root .pet-stats { color: #b9d8cf; }
-.tide-root .pet-stats:hover, .tide-root .pet-stats:focus-visible { color: #ffe6ab; }
-.pet-run { color: #e9f1df; }
-.pet-days { color: #f2ca84; letter-spacing: calc(.5px / var(--tank-scale)); }
-.tide-root .pet-stats:hover .pet-run, .tide-root .pet-stats:focus-visible .pet-run,
-.tide-root .pet-stats:hover .pet-days, .tide-root .pet-stats:focus-visible .pet-days { color: #ffe6ab; }
-/* The Dragon Gate takes the top centre while a koi is in the tank: in full mode the clock moves under it;
- * in pet mode the clock face steps aside and only the companion footer stays as a small plaque under the gate. */
-.tide-root[data-gate='on'] .clock-plate { translate: 0 50px; }
-.tide-root[data-size='pet'][data-gate='on'] .clock-plate { translate: 0 calc(26px / var(--tank-scale)); min-height: 0; padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); }
-.tide-root[data-size='pet'][data-gate='on'] .clock-face { display: none; }
-.tide-root[data-size='pet'][data-gate='on'] .pet-stats { margin-top: 0; padding-top: 0; border-top: 0; }
-.led { width: 6px; height: 6px; display: block; background: #a9e3a0; box-shadow: 0 0 0 2px #a9e3a026, 0 0 0 4px #a9e3a012; }
-/* Upstream top-right controls stay detached from the visible HUD; the fold button lives on the bottom toolbar. */
-.top-controls, .topbar-reveal { display: none !important; }
-/* Compact fold control sits at the toolbar's top-right corner and never moves
-   or resizes when the toolbar folds away (v0.3.6). */
-.rail-toggle { position: absolute; right: 19px; bottom: 19px; z-index: 7; width: 18px; height: 18px; min-width: 0; padding: 2px; display: grid; place-items: center; background: transparent; border: 1px solid #4b919a66; border-radius: 0; color: #f1e3c2; cursor: pointer; pointer-events: auto; transition: background .1s, color .1s, box-shadow .1s; }
-.rail-toggle .icon { width: 10px; height: 10px; display: block; }
-.rail-toggle.is-hovered { background: rgba(42, 103, 112, .62); color: var(--gold-200, #ffe6ab); }
-.rail-toggle:active { background: rgba(242, 202, 132, .2); box-shadow: inset 0 0 0 1px #f2ca8455; }
-.rail-toggle:focus-visible { outline: 2px solid var(--gold-200, #ffe6ab); outline-offset: 2px; }
-.tide-root[data-rail='collapsed'] .rail-toggle { color: var(--gold-200, #ffe6ab); background: #e9bb642e; box-shadow: inset 0 0 0 1px #f1cd8066; }
-.aquarium-caption { position: absolute; left: 14px; top: 95px; width: 204px; display: flex; align-items: flex-start; gap: 0; padding: 6px 9px; background: rgba(6, 25, 31, .88); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .5); pointer-events: none; }
-.caption-rule { display: none; }
-.tide-line { font-family: "Noto Serif SC Variable", serif; font-size: 11px; letter-spacing: .3px; color: #f1ecd6; margin: 0; line-height: 1.62; white-space: pre-line; }
-.weather-tag { position: absolute; left: 14px; bottom: 58px; display: flex; align-items: center; gap: 6px; background: rgba(6, 25, 31, .9); border: 2px solid #4b919aaa; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .45); pointer-events: auto; padding: 5px 9px; font: 10px "Noto Serif SC Variable", serif; letter-spacing: .4px; color: var(--cream-100, #f7efd9); max-width: 230px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
-.weather-tag::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; background: var(--gold-300, #f2ca84); box-shadow: 2px -2px 0 0 #f2ca8480; }
-.weather-tag.is-hovered { background: rgba(21, 63, 72, .98); border-color: var(--gold-300, #f2ca84); }
+.pet-run { color: var(--salt-200); }
+.pet-days { color: var(--pearl-300); }
+.pet-stats:hover, .pet-stats:focus-visible { color: var(--salt-100); }
+.pet-stats:hover .pet-run, .pet-stats:focus-visible .pet-run { color: var(--salt-100); }
 
-.tank-rail { position: absolute; z-index: 6; left: 14px; right: 14px; bottom: 14px; top: auto; transform: none; display: flex; flex-direction: row; justify-content: center; align-items: center; padding: 5px 25px 5px 7px; background: rgba(6, 25, 31, .92); border: 2px solid #4b919aba; border-radius: 0; pointer-events: auto; box-shadow: 3px 3px 0 rgba(2, 13, 17, .55); transition: translate .16s steps(3), opacity .12s steps(2); }
-.rail-actions { display: flex; flex-direction: row; align-items: center; gap: 2px; }
-/* Collapsed: only the rail disappears; the fold button stays put at the same size. */
+.gate-prompt { display: none; position: absolute; left: 50%; top: calc(100% + 8px); translate: -50% 0; z-index: 4; min-height: 30px; padding: 6px 12px; align-items: center; justify-content: center; gap: 8px; color: var(--pearl-300); background: var(--glass-bg-strong); border: calc(1px / var(--tank-scale)) solid rgba(233, 196, 122, .6) !important; border-radius: 999px; box-shadow: var(--shadow-2); white-space: nowrap; pointer-events: auto; cursor: pointer; transition: background .14s ease, color .14s ease, translate .14s ease; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.tide-root[data-gate-ready='on'] .gate-prompt { display: flex; }
+.gate-prompt:hover { color: #f8e7c4; background: rgba(24, 54, 74, .96); }
+.gate-prompt:active { translate: -50% 1px; }
+.gate-prompt-title { font: 600 11px/1 var(--font-ui); letter-spacing: 1px; }
+.gate-prompt-hint { padding-left: 8px; border-left: 1px solid rgba(233, 196, 122, .35); font: 400 9.5px/1 var(--font-ui); color: var(--tide-300); letter-spacing: .3px; }
+
+/* ---- Calm tidings + caption + weather tag ---- */
+.state-plate { position: absolute; left: 14px; top: 64px; display: flex; align-items: center; gap: 6px; padding: 4px 9px; font-family: var(--font-ui); font-size: 10.5px; letter-spacing: .1px; color: var(--salt-200); background: var(--glass-bg); border: 1px solid var(--line-1); border-radius: 8px; pointer-events: auto; cursor: pointer; text-align: left; transition: border-color .14s ease, color .14s ease, background .14s ease; }
+.state-plate:hover, .state-plate[aria-expanded='true'] { border-color: rgba(84, 185, 211, .45); color: var(--salt-100); background: var(--glass-bg-strong); }
+.led { width: 6px; height: 6px; display: block; border-radius: 50%; background: var(--reef-300); box-shadow: 0 0 0 3px rgba(140, 217, 209, .14); flex-shrink: 0; }
+.state-copy { display: flex; flex-direction: column; gap: 2px; }
+.state-read { color: var(--salt-200); }
+.state-stats { font-size: 9.5px; color: var(--tide-300); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.state-detail { display: none; position: absolute; left: 0; top: calc(100% + 6px); z-index: 12; min-width: 212px; max-width: 302px; flex-direction: column; gap: 4px; padding: 8px 10px; background: var(--glass-bg-strong); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow-2); color: var(--salt-200); pointer-events: none; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.state-plate:hover .state-detail, .state-plate:focus-visible .state-detail, .state-plate[aria-expanded='true'] .state-detail { display: flex; }
+.state-detail span { display: block; font: 400 10px/1.5 var(--font-ui); letter-spacing: .1px; white-space: nowrap; }
+
+.aquarium-caption { position: absolute; left: 14px; top: 106px; width: 204px; display: flex; align-items: flex-start; padding: 7px 10px; background: var(--glass-bg); border: 1px solid var(--line-1); border-radius: 10px; box-shadow: var(--shadow-1); pointer-events: none; }
+.caption-rule { display: none; }
+.tide-line { font-family: var(--font-ui); font-size: 11px; letter-spacing: .2px; color: var(--salt-200); margin: 0; line-height: 1.6; white-space: pre-line; }
+
+.weather-tag { position: absolute; left: 14px; bottom: 58px; display: flex; align-items: center; gap: 6px; max-width: 230px; padding: 5px 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; background: var(--glass-bg-strong); border: 1px solid var(--line-1); border-radius: 999px; box-shadow: var(--shadow-1); color: var(--tide-300); font: 500 10.5px/1.3 var(--font-ui); letter-spacing: .2px; pointer-events: auto; cursor: pointer; transition: border-color .14s ease, color .14s ease; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.weather-tag::before { content: ''; width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--ocean-400); opacity: .85; }
+.weather-tag.is-hovered, .weather-tag:hover { border-color: rgba(84, 185, 211, .5); color: var(--salt-100); }
+
+/* ---- Leftover detached upstream controls stay out of the layout ---- */
+.top-controls, .topbar-reveal { display: none !important; }
+
+/* ---- Bottom care rail ---- */
+.tank-rail { position: absolute; z-index: 6; left: 14px; right: auto; bottom: 14px; display: flex; flex-direction: row; justify-content: flex-start; align-items: center; padding: 5px 7px; background: var(--glass-bg-strong); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: var(--shadow-2); pointer-events: auto; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); transition: translate .18s ease, opacity .14s ease; }
 .tide-root[data-rail='collapsed'] .tank-rail { display: none; }
+.rail-actions { display: flex; flex-direction: row; align-items: center; gap: 2px; }
+.rail-gap { width: 0; height: 14px; border: 0; border-left: 1px solid var(--line-2); margin: 0 5px; }
+.ivory-btn { appearance: none; position: relative; width: 32px; height: 32px; padding: 8px; display: grid; place-items: center; background: transparent; border-radius: 9px; color: var(--tide-300); transition: background .14s ease, color .14s ease, box-shadow .14s ease; }
+.ivory-btn .icon { width: 16px; height: 16px; }
+.ivory-btn.is-hovered, .ivory-btn:hover { background: var(--ocean-tint); color: var(--salt-100); }
+.ivory-btn:active { transform: translateY(1px); }
+.ivory-btn.on, .ivory-btn[aria-pressed='true'] { color: var(--ocean-400); background: var(--ocean-tint-strong); box-shadow: inset 0 0 0 1px rgba(84, 185, 211, .45); }
+.feed-btn { color: var(--pearl-300); background: var(--pearl-tint); box-shadow: inset 0 0 0 1px rgba(233, 196, 122, .26); }
+.feed-btn.is-hovered, .feed-btn:hover { color: #f6dfae; background: rgba(233, 196, 122, .2); }
+.feed-btn.cooling, .feed-btn.cooling.is-hovered, .feed-btn.cooling:hover, .feed-btn.cooling:active { opacity: .42; color: var(--pearl-300); background: var(--pearl-tint); box-shadow: inset 0 0 0 1px rgba(233, 196, 122, .16); transform: none; cursor: progress; }
+.conch-btn .icon { width: 17px; height: 17px; }
+
+/* Compact fold control sits at the right end of the status bar and never moves when folded. */
+.rail-toggle { position: static; flex: 0 0 auto; margin-left: calc(4px / var(--tank-scale)); min-width: calc(72px / var(--tank-scale)); height: calc(24px / var(--tank-scale)); padding: 0 calc(9px / var(--tank-scale)); display: inline-flex; align-items: center; justify-content: center; gap: calc(4px / var(--tank-scale)); background: rgba(24, 54, 74, .58); border: calc(1px / var(--tank-scale)) solid var(--line-1); border-radius: 999px; color: var(--salt-200); font: 500 calc(10px / var(--tank-scale))/1 var(--font-ui); letter-spacing: .2px; cursor: pointer; pointer-events: auto; transition: background .14s ease, color .14s ease, border-color .14s ease; }
+.rail-toggle-icon, .rail-toggle-icon .icon { display: block; width: calc(11px / var(--tank-scale)); height: calc(11px / var(--tank-scale)); }
+.rail-toggle-label { white-space: nowrap; }
+.rail-toggle.is-hovered, .rail-toggle:hover { background: var(--ocean-tint); border-color: var(--line-2); color: var(--salt-100); }
+.rail-toggle:active { background: var(--ocean-tint-strong); }
+.rail-toggle:focus-visible { outline-offset: calc(-2px / var(--tank-scale)); }
+.tide-root[data-rail='collapsed'] .rail-toggle { color: var(--ocean-400); background: var(--ocean-tint); border-color: rgba(84, 185, 211, .34); }
 .tide-root[data-mode='shelved'] .rail-toggle,
 .tide-root[data-mode='shelved'] .tank-rail,
 .tide-root[data-mode='shelved'] .weather-tag,
 .tide-root[data-mode='shelved'] .tank-tip,
 .tide-root[data-mode='shelved'] .metrics-panel,
-.tide-root[data-mode='shelved'] .hud-bar { opacity: 0; pointer-events: none; }
-.ivory-btn { appearance: none; width: 32px; height: 32px; padding: 8px; background: transparent; border-radius: 0; display: grid; place-items: center; transition: background .1s, color .1s; color: #f1e3c2; }
-.ivory-btn .icon { width: 16px; height: 16px; display: block; }
-.ivory-btn.is-hovered { background: #f0dd9d1f; color: var(--gold-200, #ffe6ab); }
-.ivory-btn:active { transform: translate(1px, 1px); }
-.ivory-btn.on, .ivory-btn[aria-pressed='true'] { color: var(--gold-200, #ffe6ab); background: #e9bb6424; box-shadow: inset 0 0 0 2px #f1cd8073; }
-.feed-btn { color: var(--gold-200, #ffe6ab); background: #e5b65a1c; box-shadow: inset 0 0 0 2px #e5b65a40; }
-.feed-btn.cooling, .feed-btn.cooling.is-hovered, .feed-btn.cooling:active { opacity: .42; color: var(--gold-200, #ffe6ab); background: #e5b65a0f; box-shadow: inset 0 0 0 2px #e5b65a26; transform: none; cursor: progress; }
-.rail-gap { width: 0; height: 14px; border: 0; border-left: 2px solid #f1dfb430; margin: 0 4px; }
-/* Pointer-driven toolbar descriptions: positioned by JS and clamped inside the window. */
-.rail-tip { position: fixed; z-index: 40; display: none; max-width: min(280px, calc(100vw - 12px)); padding: 5px 9px; background: rgba(6, 25, 31, .97); border: 1px solid #4b919aba; border-radius: 0; box-shadow: 2px 2px 0 rgba(2, 13, 17, .6); color: var(--gold-200, #ffe6ab); font: 11px/1.45 "Noto Serif SC Variable", "Songti SC", serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.tide-root[data-mode='shelved'] .hud-bar,
+.tide-root[data-mode='shelved'] .state-plate,
+.tide-root[data-mode='shelved'] .aquarium-caption { opacity: 0; pointer-events: none; }
+
+/* Pointer-driven toolbar descriptions (positioned by JS, clamped inside the window). */
+.rail-tip { position: fixed; z-index: 40; display: none; max-width: min(280px, calc(100vw - 12px)); padding: 6px 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: var(--glass-bg-strong); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: var(--shadow-2); color: var(--salt-100); font: 400 11.5px/1.45 var(--font-ui); pointer-events: none; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 .rail-tip.show { display: block; }
-/* Behavior notices live in their own band above the tank, never over the fish. */
-.tank-tip { position: absolute; left: 0; top: 0; translate: none; max-width: none; width: 640px; height: calc(44px / var(--tank-scale)); display: flex; align-items: center; justify-content: center; padding: 3px 12px; font-size: 11px; line-height: 1.4; color: var(--cream-100, #f7efd9); background: rgba(6, 25, 31, .92); border: 2px solid var(--gold-300, #f2ca84); border-bottom: 0; border-radius: 0; opacity: 0; transition: opacity .12s steps(2); pointer-events: none; z-index: 8; text-align: center; overflow: hidden; box-shadow: 3px 0 0 rgba(2, 13, 17, .5); }
+.tide-root[data-mode='shelved'] ~ .rail-tip { display: none !important; }
+
+/* Behavior notices live in their own 44px band above the tank, never over the fish. */
+.tank-tip { position: absolute; left: 0; top: 0; z-index: 8; width: 640px; height: calc(44px / var(--tank-scale)); max-width: none; padding: calc(3px / var(--tank-scale)) calc(12px / var(--tank-scale)); display: flex; align-items: center; justify-content: center; overflow: hidden; text-align: center; color: var(--salt-100); background: var(--glass-bg-strong); border-bottom: calc(1px / var(--tank-scale)) solid var(--line-1); border-radius: 0; box-shadow: none; font: 500 calc(11.5px / var(--tank-scale))/1.4 var(--font-ui); white-space: pre-line; opacity: 0; pointer-events: none; transition: opacity .14s ease; }
 .tank-tip.show { opacity: 1; }
 
-/* ---- Bottom live system metrics: CPU / GPU on row 1, network / memory on row 2 ---- */
-.metrics-panel { position: absolute; left: 0; top: calc(560px + 44px / var(--tank-scale)); width: 640px; height: calc(44px / var(--tank-scale)); z-index: 3; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; background: rgba(6, 25, 31, .9); border: calc(2px / var(--tank-scale)) solid #4b919aba; border-top: 0; border-radius: 0; box-shadow: 3px 0 0 rgba(2, 13, 17, .45); color: var(--cream-100, #f7efd9); pointer-events: auto; }
-.metric-cell { display: flex; align-items: center; gap: calc(8px / var(--tank-scale)); padding: 0 calc(10px / var(--tank-scale)); min-width: 0; }
-.metric-cell:nth-child(-n+2) { border-bottom: calc(1px / var(--tank-scale)) solid #4b919a55; }
-.metric-cell:nth-child(odd) { border-right: calc(1px / var(--tank-scale)) solid #4b919a55; }
-.metric-label { font: calc(10px / var(--tank-scale))/1 "Noto Serif SC Variable", "Songti SC", serif; letter-spacing: .6px; color: #a9c8be; flex-shrink: 0; }
-.metric-val { font: 400 calc(12px / var(--tank-scale))/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.2px; color: #93e6cd; white-space: nowrap; }
-.metric-cell[data-level='none'] .metric-val { color: #8fa8a4; }
-.metric-cell[data-level='mid'] .metric-val { color: var(--gold-200, #ffe6ab); }
-.metric-cell[data-level='high'] .metric-val { color: #f07a86; }
-.metric-net { gap: calc(8px / var(--tank-scale)); }
-.net-row { display: flex; align-items: baseline; gap: calc(8px / var(--tank-scale)); min-width: 0; }
-.net-val { font: 400 calc(9px / var(--tank-scale))/1 "Silkscreen", "Bricolage Grotesque Variable", monospace; letter-spacing: -.2px; color: #d9eee6; white-space: nowrap; }
+/* ---- Bottom live status bar: a quiet instrument strip under the tank ---- */
+.metrics-panel { position: absolute; left: 0; top: calc(var(--loft-h) + 560px + 44px / var(--tank-scale)); width: 640px; height: calc(30px / var(--tank-scale)); z-index: 3; display: flex; align-items: stretch; overflow: hidden; padding: 0 calc(6px / var(--tank-scale)) 0 calc(4px / var(--tank-scale)); background: linear-gradient(180deg, rgba(13, 34, 52, .97) 0%, rgba(7, 19, 31, .985) 100%); border-top: calc(1px / var(--tank-scale)) solid var(--line-2); box-shadow: inset 0 calc(1px / var(--tank-scale)) 0 rgba(255, 255, 255, .04); color: var(--tide-300); pointer-events: auto; transition: opacity .14s ease; }
+.metric-cell { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: calc(5px / var(--tank-scale)); padding: 0 calc(10px / var(--tank-scale)); min-width: 0; white-space: nowrap; }
+.metric-cell + .metric-cell::before { content: ''; position: absolute; left: 0; top: 50%; width: calc(1px / var(--tank-scale)); height: calc(11px / var(--tank-scale)); transform: translateY(-50%); background: var(--line-2); }
+.metric-label { flex-shrink: 0; font: 500 calc(9.5px / var(--tank-scale))/1 var(--font-ui); letter-spacing: .5px; color: var(--tide-400); }
+.metric-val { font: 600 calc(11.5px / var(--tank-scale))/1 var(--font-ui); font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--salt-100); white-space: nowrap; }
+.metric-cell[data-level='none'] .metric-val { color: var(--tide-500); }
+.metric-cell[data-level='mid'] .metric-val { color: var(--pearl-300); }
+.metric-cell[data-level='high'] .metric-val { color: var(--coral-400); }
+.metric-net { margin-left: auto; gap: calc(6px / var(--tank-scale)); }
+.net-row { display: flex; align-items: center; gap: calc(8px / var(--tank-scale)); min-width: 0; overflow: hidden; }
+.net-val { display: inline-flex; align-items: baseline; gap: calc(3px / var(--tank-scale)); font: 500 calc(10px / var(--tank-scale))/1 var(--font-ui); font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--salt-200); white-space: nowrap; }
+.net-val + .net-val { color: var(--tide-300); }
+.net-arrow { font-size: calc(9.5px / var(--tank-scale)); color: var(--ocean-400); }
+.net-val + .net-val .net-arrow { color: var(--reef-300); }
 
-/* ---- Right-click menu: all tank actions in one pixel-styled list ---- */
-.tank-menu { position: fixed; z-index: 30; display: none; min-width: 186px; max-width: 236px; max-height: min(70vh, 320px); overflow-y: auto; padding: 4px; background: rgba(6, 25, 31, .98); border: 2px solid #4b919a; border-radius: 0; box-shadow: 3px 3px 0 rgba(2, 13, 17, .72); pointer-events: auto; scrollbar-width: thin; scrollbar-color: #3f8a93 transparent; }
+/* ---- Conch entry: generous hit square, quiet hover ring, one-shot ripple ---- */
+.conch-hit { position: absolute; z-index: 3; appearance: none; padding: 0; border: 0; border-radius: 50%; background: transparent; pointer-events: auto; cursor: pointer; transition: background .18s ease, box-shadow .18s ease; }
+.conch-hit:hover { background: radial-gradient(circle, rgba(84, 185, 211, .18) 0%, rgba(84, 185, 211, 0) 68%); box-shadow: inset 0 0 0 calc(1px / var(--tank-scale)) rgba(84, 185, 211, .34); }
+.conch-hit:active { background: radial-gradient(circle, rgba(84, 185, 211, .26) 0%, rgba(84, 185, 211, 0) 66%); }
+.conch-hit:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--ocean-500); outline-offset: calc(-4px / var(--tank-scale)); }
+/* Clipboard prompt: the shell warms up with a slow pearl halo until the bubble is dismissed. */
+.conch-hit.attn { background: radial-gradient(circle, rgba(233, 196, 122, .3) 0%, rgba(233, 196, 122, 0) 70%); box-shadow: 0 0 0 calc(2px / var(--tank-scale)) rgba(233, 196, 122, .24), inset 0 0 0 calc(1.5px / var(--tank-scale)) rgba(233, 196, 122, .78); animation: conchCall 1.6s ease-in-out infinite; }
+@keyframes conchCall {
+  0%, 100% { box-shadow: 0 0 0 calc(2px / var(--tank-scale)) rgba(233, 196, 122, .24), inset 0 0 0 calc(1.5px / var(--tank-scale)) rgba(233, 196, 122, .78); }
+  50% { box-shadow: 0 0 0 calc(7px / var(--tank-scale)) rgba(233, 196, 122, .07), inset 0 0 0 calc(1.5px / var(--tank-scale)) rgba(233, 196, 122, .5); }
+}
+.conch-ripple { position: absolute; left: 50%; top: 50%; width: calc(24px / var(--tank-scale)); height: calc(24px / var(--tank-scale)); margin: calc(-12px / var(--tank-scale)) 0 0 calc(-12px / var(--tank-scale)); border-radius: 50%; border: calc(2px / var(--tank-scale)) solid var(--ocean-400); opacity: 0; pointer-events: none; }
+.conch-ripple.pulse { animation: conchRipple .72s cubic-bezier(.2, .7, .3, 1) 1; }
+@keyframes conchRipple { 0% { transform: scale(.5); opacity: .9; } 100% { transform: scale(2.1); opacity: 0; } }
+.conch-hint { position: absolute; z-index: 4; translate: -50% -100%; display: flex; align-items: center; gap: calc(6px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); background: var(--glass-bg-strong); border: calc(1px / var(--tank-scale)) solid rgba(84, 185, 211, .5); border-radius: 999px; box-shadow: var(--shadow-2); color: var(--salt-100); font: 500 calc(11px / var(--tank-scale))/1.2 var(--font-ui); white-space: nowrap; pointer-events: none; opacity: 0; transform: translateY(calc(3px / var(--tank-scale))); transition: opacity .18s ease, transform .22s ease; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.conch-hint.show { opacity: 1; transform: translateY(0); }
+.conch-hint::after { content: ''; position: absolute; left: 50%; bottom: calc(-4px / var(--tank-scale)); width: calc(7px / var(--tank-scale)); height: calc(7px / var(--tank-scale)); margin-left: calc(-3.5px / var(--tank-scale)); background: var(--abyss-900); border-right: calc(1px / var(--tank-scale)) solid rgba(84, 185, 211, .5); border-bottom: calc(1px / var(--tank-scale)) solid rgba(84, 185, 211, .5); transform: rotate(45deg); }
+.conch-hint-dot { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); flex-shrink: 0; border-radius: 50%; background: var(--ocean-400); }
+.conch-hint-text { line-height: 1.2; }
+.conch-hint-x { width: calc(18px / var(--tank-scale)); height: calc(18px / var(--tank-scale)); flex-shrink: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--tide-300); font: 500 calc(13px / var(--tank-scale))/1 var(--font-ui); cursor: pointer; pointer-events: auto; }
+.conch-hint-x:hover, .conch-hint-x:focus-visible { background: var(--ocean-tint); color: var(--salt-100); }
+.conch-status { position: absolute; z-index: 3; display: none; align-items: center; gap: calc(4px / var(--tank-scale)); padding: calc(2px / var(--tank-scale)) calc(6px / var(--tank-scale)); border-radius: 999px; background: rgba(8, 21, 33, .78); border: 1px solid var(--line-1); color: var(--tide-300); font: 500 calc(9.5px / var(--tank-scale))/1.1 var(--font-ui); white-space: nowrap; pointer-events: none; }
+.conch-status.available { display: inline-flex; }
+.conch-status-dot { width: calc(5px / var(--tank-scale)); height: calc(5px / var(--tank-scale)); flex-shrink: 0; border-radius: 50%; background: var(--tide-400); }
+.conch-status[data-state='connected'] { color: var(--salt-200); }
+.conch-status[data-state='connected'] .conch-status-dot { background: var(--ocean-400); }
+.conch-status[data-state='needs-check'] { color: var(--coral-400); }
+.conch-status[data-state='needs-check'] .conch-status-dot { background: var(--coral-400); }
+.conch-status[data-state='busy'] { color: var(--salt-100); }
+.conch-status[data-state='busy'] .conch-status-dot { background: var(--reef-300); animation: conchBusyPulse 1.05s ease-in-out infinite; }
+@keyframes conchBusyPulse { 0%, 100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
+
+/* ---- Fish inner voice: a small speech bubble anchored to the speaking fish ---- */
+.fish-whisper { position: absolute; left: 0; top: 0; z-index: 15; display: flex; align-items: center; gap: calc(8px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); padding: calc(8px / var(--tank-scale)) calc(7px / var(--tank-scale)) calc(8px / var(--tank-scale)) calc(10px / var(--tank-scale)); color: var(--salt-100); background: linear-gradient(180deg, rgba(16, 36, 53, .96), rgba(8, 21, 33, .96)); border: calc(1px / var(--tank-scale)) solid rgba(140, 217, 209, .36); border-radius: calc(14px / var(--tank-scale)); box-shadow: var(--shadow-2); font: 400 calc(12px / var(--tank-scale))/1.5 var(--font-ui); text-align: left; pointer-events: none; opacity: 0; transform: translateY(calc(4px / var(--tank-scale))) scale(.96); transition: opacity .18s ease, transform .26s cubic-bezier(.16, 1, .3, 1); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.fish-whisper.show { opacity: 1; transform: translateY(0) scale(1); }
+.fish-whisper::after { content: ''; position: absolute; left: var(--whisper-tail, 24px); bottom: calc(-5.5px / var(--tank-scale)); width: calc(10px / var(--tank-scale)); height: calc(10px / var(--tank-scale)); background: var(--abyss-950); border-right: calc(1px / var(--tank-scale)) solid rgba(140, 217, 209, .36); border-bottom: calc(1px / var(--tank-scale)) solid rgba(140, 217, 209, .36); transform: rotate(45deg); border-bottom-right-radius: 2px; }
+.fish-whisper[data-tail='right']::after { left: auto; right: var(--whisper-tail, 24px); }
+.fish-whisper[data-place='below']::after { bottom: auto; top: calc(-5.5px / var(--tank-scale)); transform: rotate(225deg); border-bottom-right-radius: 0; border-top-left-radius: 2px; }
+.fish-whisper::before { content: ''; position: absolute; right: calc(10px / var(--tank-scale)); top: calc(-10px / var(--tank-scale)); width: calc(3px / var(--tank-scale)); height: calc(3px / var(--tank-scale)); background: var(--pearl-300); box-shadow: calc(5px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 var(--reef-300), calc(-3px / var(--tank-scale)) calc(5px / var(--tank-scale)) 0 var(--pearl-300); opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); }
+.fish-whisper.show[data-source='model']::before { animation: whisperSpark 1.1s steps(3) 2 .3s forwards; }
+.fish-whisper-icon { width: calc(18px / var(--tank-scale)); height: calc(14px / var(--tank-scale)); flex-shrink: 0; transform-origin: 50% 50%; }
+.fish-whisper-icon svg { display: block; width: 100%; height: 100%; }
+.fish-whisper.show[data-phase='showing'] .fish-whisper-icon { animation: whisperFish 1.7s steps(3) 2; }
+.fish-whisper-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.fish-whisper-dots { display: inline-flex; align-items: center; gap: calc(2px / var(--tank-scale)); flex-shrink: 0; }
+.fish-whisper-dots i { width: calc(3.5px / var(--tank-scale)); height: calc(3.5px / var(--tank-scale)); border-radius: 50%; background: var(--reef-300); opacity: .35; animation: whisperDot 1.2s ease-in-out infinite; }
+.fish-whisper-dots i:nth-child(2) { animation-delay: .18s; }
+.fish-whisper-dots i:nth-child(3) { animation-delay: .36s; }
+.fish-whisper-close { width: calc(22px / var(--tank-scale)); height: calc(22px / var(--tank-scale)); flex-shrink: 0; display: grid; place-items: center; padding: 0; pointer-events: auto; border: calc(1px / var(--tank-scale)) solid var(--line-1); border-radius: 50%; background: transparent; color: var(--tide-300); font: 500 calc(13px / var(--tank-scale))/1 var(--font-ui); cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease; }
+.fish-whisper-close:hover, .fish-whisper-close:focus-visible { background: var(--ocean-tint); border-color: rgba(84, 185, 211, .45); color: var(--salt-100); }
+@keyframes whisperFish { 0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg); } 35% { transform: translate3d(2px, -2px, 0) rotate(-5deg); } 68% { transform: translate3d(-1px, 1px, 0) rotate(3deg); } }
+@keyframes whisperDot { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
+@keyframes whisperSpark { 0% { opacity: 0; transform: translate3d(0, 4px, 0) scale(.5); } 45% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } 100% { opacity: 0; transform: translate3d(0, -4px, 0) scale(.7); } }
+
+/* ---- Clipboard prompt: a conch-attached bubble that asks before sending anything ---- */
+.clip-quick { position: absolute; left: 0; top: 0; z-index: 16; display: flex; align-items: center; gap: calc(7px / var(--tank-scale)); max-width: calc(300px / var(--tank-scale)); padding: calc(9px / var(--tank-scale)) calc(8px / var(--tank-scale)) calc(9px / var(--tank-scale)) calc(10px / var(--tank-scale)); color: var(--salt-100); background: linear-gradient(180deg, rgba(16, 36, 53, .97), rgba(8, 21, 33, .97)); border: calc(1px / var(--tank-scale)) solid rgba(233, 196, 122, .52); border-radius: calc(14px / var(--tank-scale)); box-shadow: var(--shadow-2); font: 400 calc(10px / var(--tank-scale))/1.45 var(--font-ui); pointer-events: auto; opacity: 0; transform: translateY(calc(3px / var(--tank-scale))); transition: opacity .16s ease, transform .2s ease; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.clip-quick.show { opacity: 1; transform: translateY(0); }
+.clip-quick::after { content: ''; position: absolute; left: var(--clip-tail, 50%); bottom: calc(-5px / var(--tank-scale)); width: calc(9px / var(--tank-scale)); height: calc(9px / var(--tank-scale)); margin-left: calc(-4.5px / var(--tank-scale)); background: var(--abyss-950); border-right: calc(1px / var(--tank-scale)) solid rgba(233, 196, 122, .52); border-bottom: calc(1px / var(--tank-scale)) solid rgba(233, 196, 122, .52); transform: rotate(45deg); }
+.clip-quick-mark { width: calc(22px / var(--tank-scale)); height: calc(22px / var(--tank-scale)); flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; background: rgba(233, 196, 122, .16); color: var(--pearl-300); }
+.clip-quick-mark .icon { width: calc(14px / var(--tank-scale)); height: calc(14px / var(--tank-scale)); }
+.clip-quick-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(1px / var(--tank-scale)); }
+.clip-quick-title { display: block; font: 600 calc(11px / var(--tank-scale))/1.35 var(--font-ui); color: var(--salt-100); }
+.clip-quick-text { display: block; min-width: 0; font-size: calc(10px / var(--tank-scale)); line-height: 1.45; color: var(--salt-200); overflow-wrap: anywhere; }
+.clip-quick-action { flex-shrink: 0; align-self: center; padding: calc(6px / var(--tank-scale)) calc(10px / var(--tank-scale)); border: 0; border-radius: calc(8px / var(--tank-scale)); background: var(--ocean-500); color: var(--abyss-950); font: 600 calc(10.5px / var(--tank-scale))/1 var(--font-ui); white-space: nowrap; cursor: pointer; transition: background .14s ease; }
+.clip-quick-action:hover { background: var(--ocean-400); }
+.clip-quick-action:disabled { opacity: .55; cursor: progress; }
+.clip-quick-close { flex-shrink: 0; align-self: center; width: calc(22px / var(--tank-scale)); height: calc(22px / var(--tank-scale)); padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--tide-300); font: 500 calc(13px / var(--tank-scale))/1 var(--font-ui); cursor: pointer; }
+.clip-quick-close:hover, .clip-quick-close:focus-visible { background: var(--ocean-tint); color: var(--salt-100); }
+.tide-root[data-view='client'] .clip-quick { left: 50%; top: 14%; translate: -50% 0; }
+.tide-root[data-view='client'] .clip-quick::after { display: none; }
+.tide-root[data-mode='shelved'] .clip-quick { opacity: 0; pointer-events: none; }
+
+/* ---- Right-click menu ---- */
+.tank-menu { position: fixed; z-index: 30; display: none; min-width: 196px; max-width: 240px; max-height: min(70vh, 340px); overflow-y: auto; padding: 5px; background: var(--glass-bg-strong); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow-2); pointer-events: auto; scrollbar-width: thin; scrollbar-color: var(--ocean-600) transparent; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
 .tank-menu.open { display: flex; flex-direction: column; gap: 1px; }
-.menu-item { appearance: none; display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 7px; background: transparent; border: 0; border-radius: 0; color: var(--cream-100, #f7efd9); font: 12px/1.45 "Noto Serif SC Variable", "Songti SC", serif; text-align: left; cursor: pointer; white-space: nowrap; }
-.menu-item.is-hovered:not(:disabled) { background: #f2ca8422; color: var(--gold-200, #ffe6ab); }
+.menu-item { appearance: none; display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 8px; background: transparent; border: 0; border-radius: 8px; color: var(--salt-100); font: 400 12px/1.45 var(--font-ui); text-align: left; cursor: pointer; white-space: nowrap; }
+.menu-item.is-hovered:not(:disabled) { background: var(--ocean-tint); color: var(--salt-100); }
 .menu-item:disabled { opacity: .42; cursor: default; }
-.menu-check { width: 12px; flex-shrink: 0; color: var(--gold-300, #f2ca84); font-size: 11px; }
+.menu-check { width: 12px; flex-shrink: 0; color: var(--ocean-400); font-size: 11px; }
 .menu-label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-.menu-hint { font: 9px/1 "Silkscreen", monospace; color: var(--mist-400, #7fa39a); border: 1px solid #4b919a66; padding: 2px 4px; }
+.menu-hint { font: 500 10px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--tide-400); border: 1px solid var(--line-1); padding: 2px 5px; border-radius: 5px; }
 
-/* ---- Tide shelf drawer (v0.2.0: full-size layout with readable typography) ---- */
-.shelf-drawer { display: none; position: absolute; left: 14px; top: calc(58px / var(--tank-scale)); width: 612px; height: 532px; transform: none; z-index: 2; background-color: var(--sea-900, #0a2128); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600, #2c6b76); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 3px 3px 0 #04161b; padding: 16px 20px; flex-direction: column; overflow: hidden; }
+/* ---- Tide Shelf drawer (full-size panel inside the aquarium when shelved) ---- */
+.shelf-drawer { display: none; position: absolute; left: 14px; top: calc(var(--loft-h) + 58px / var(--tank-scale)); width: 612px; height: 532px; transform: none; z-index: 2; flex-direction: column; overflow: hidden; padding: 16px 20px; color: var(--salt-100); background: linear-gradient(180deg, #102435 0%, #0a1c2b 100%); border: 1px solid var(--line-2); border-radius: 16px; box-shadow: var(--shadow-3); }
 .tide-root[data-mode='shelved'] .shelf-drawer { display: flex; }
-.drawer-head { display: flex; align-items: center; gap: 12px; padding-right: 54px; flex-shrink: 0; }
-.drawer-symbol { display: grid; place-items: center; align-content: center; width: 44px; height: 46px; color: var(--gold-300, #f2ca84); background: #f2ca8412; border-radius: 0; border: 2px solid #f2ca8466; box-shadow: 3px 3px 0 var(--sea-950, #04161b); font: 600 22px/1.1 "Noto Serif SC Variable", serif; }
-.drawer-symbol small { margin-top: 3px; font: 400 7px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; }
+/* The drawer covers the tank only; clip away the upper band so no frozen visitor lingers above it. */
+.tide-root[data-mode='shelved'] .aquarium canvas:not(.pixi-atmosphere) { clip-path: inset(var(--loft-h) 0 0 0); }
+.drawer-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; padding-right: 54px; flex-shrink: 0; }
+.drawer-symbol { display: grid; place-items: center; align-content: center; width: 44px; height: 46px; color: var(--ocean-400); background: var(--ocean-tint); border: 1px solid rgba(84, 185, 211, .32); border-radius: 12px; font: 600 22px/1.1 var(--font-ui); }
+.drawer-symbol small { margin-top: 3px; font: 400 7px/1 var(--font-pixel); letter-spacing: .8px; color: var(--tide-300); }
+.drawer-heading { min-width: 0; }
 .drawer-title-line { display: flex; align-items: center; gap: 12px; }
-.drawer-title { font-family: "Noto Serif SC Variable", serif; font-size: 22px; touch-action: manipulation; color: var(--cream-100, #f7efd9); font-weight: 600; letter-spacing: 3px; }
-.drawer-count { font: 400 11px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; color: var(--gold-300, #f2ca84); padding: 5px 8px; border: 1px solid #f2ca8455; background: #f2ca8412; border-radius: 0; letter-spacing: 1px; }
-.drawer-english { display: block; font: 12px/1.4 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); margin-top: 5px; letter-spacing: .5px; }
-.drawer-english b { font: 400 9px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: 1.5px; color: var(--mint-300, #93e6cd); margin-right: 5px; }
-.drawer-back { position: absolute; right: 12px; top: 12px; background: #0f2c35 !important; border: 2px solid #3d7f88aa !important; border-radius: 0; width: 36px; height: 36px; display: grid; place-items: center; padding: 7px; color: var(--gold-300, #f2ca84); box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
-.drawer-back:hover { background: var(--gold-300, #f2ca84) !important; border-color: var(--gold-200, #ffe6ab) !important; color: var(--sea-900, #0a2128); }
-.drawer-back .icon { width: 18px; height: 18px; display: block; }
-.shelf-note { margin: 10px 0; font: 13px/1.7 "Noto Serif SC Variable", serif; letter-spacing: .3px; color: var(--mist-300, #a9c8be); padding: 8px 12px; background: #04161b59; border: 1px solid #f2ca8433; }
-/* ---- Clipboard preview inside the drawer ---- */
-.clip-section { display: flex; flex-direction: column; gap: 7px; margin: 0 0 10px; flex-shrink: 0; }
-.clip-heading-end { display: flex; align-items: center; gap: 10px; }
-.clip-toggle { background: #0a2128; border: 1px solid #3d7f88 !important; color: var(--gold-200, #ffe6ab); padding: 4px 8px; font: 12px/1.4 "Noto Serif SC Variable", serif; cursor: pointer; }
-.clip-toggle[aria-expanded='true'] { border-color: var(--gold-300, #f2ca84) !important; }
-.clip-section:not(.expanded) .clip-rows { display: none; }
-.clip-section.expanded .clip-rows { max-height: 132px; flex-shrink: 1; }
-.clip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.clip-title { font: 600 14px/1.5 "Noto Serif SC Variable", serif; letter-spacing: 1px; color: var(--gold-200, #ffe6ab); }
-.clip-count { font: 11px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; color: var(--mist-300, #a9c8be); }
-.clip-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; max-height: none; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
-.clip-row { display: flex; align-items: center; gap: 10px; border: 1px solid #245561; background: rgba(15, 44, 53, .92); padding: 8px 10px; min-height: 50px; box-shadow: inset 3px 0 0 transparent; transition: background .12s steps(2), border-color .12s steps(2), box-shadow .12s steps(2); }
-.clip-row:hover { background: #143842; border-color: var(--sea-500, #3f8a93); box-shadow: inset 3px 0 0 var(--gold-300, #f2ca84); }
-.clip-copy { flex: 1; min-width: 0; overflow: hidden; }
-.clip-copy p { margin: 0; font: 13px/1.4 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.clip-copy span { display: block; margin-top: 3px; font: 11px/1.3 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); letter-spacing: .3px; }
-.clip-act { flex-shrink: 0; border: 2px solid var(--sea-600, #2c6b76); background: var(--sea-900, #0a2128); color: var(--gold-300, #f2ca84); padding: 5px 9px; font: 12px/1 "Noto Serif SC Variable", serif; cursor: pointer; }
-.clip-act:hover:not(:disabled) { background: var(--sea-800, #143842); border-color: var(--gold-300, #f2ca84); }
-.clip-act.quiet { border-color: transparent; background: transparent; color: var(--mist-300, #a9c8be); }
-.clip-act.quiet:hover:not(:disabled) { color: var(--coral-400, #f07a86); background: #f07a861a; }
-.clip-act:disabled { opacity: .45; cursor: progress; }
-.clip-empty { padding: 10px 2px; font: 12px/1.7 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); }
-.clip-more { padding: 3px 2px 0; font: 11px/1.5 "Noto Serif SC Variable", serif; color: var(--mist-400, #7fa39a); }
-.shelf-rows { display: flex; flex-direction: column; gap: 8px; list-style: none; padding: 0; margin: 0 0 12px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; flex: 1; min-height: 80px; }
-.shelf-row { display: flex; align-items: center; gap: 12px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 11px 13px; border-radius: 0; min-height: 60px; }
-.shelf-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
-.shelf-row input[type='checkbox'] { appearance: none; width: 20px; height: 20px; margin: 0 2px 0 0; border: 2px solid var(--sea-500, #3f8a93); border-radius: 0; flex-shrink: 0; display: grid; place-items: center; background: var(--sea-950, #04161b); }
-.shelf-row input[type='checkbox']:checked { background: var(--gold-300, #f2ca84); border-color: var(--gold-200, #ffe6ab); }
-.shelf-row input[type='checkbox']:disabled { opacity: .5; }
-.shelf-row input[type='checkbox']:checked::before { content: ''; width: 12px; height: 12px; background: var(--sea-950, #04161b); clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%); }
-.file-glyph { color: var(--gold-300, #f2ca84); width: 26px; height: 26px; flex-shrink: 0; display: grid; place-items: center; }
-.file-glyph .icon { width: 18px; height: 18px; display: block; }
-.file-text { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 4px; }
-.file-text strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 550; color: var(--cream-100, #f7efd9); font-size: 14px; }
-.file-text > span { font-size: 11.5px; color: var(--mist-300, #a9c8be); letter-spacing: .4px; }
-.copy-file, .remove-file { width: 32px; height: 32px; display: grid; place-items: center; padding: 7px !important; border-radius: 0; color: var(--mist-300, #a9c8be); background: transparent !important; }
-.copy-file .icon, .remove-file .icon { width: 18px; height: 18px; display: block; }
-.copy-file:hover, .remove-file:hover { color: var(--gold-200, #ffe6ab); background: #f2ca841f !important; box-shadow: inset 0 0 0 2px #f2ca8466; }
-.shelf-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; row-gap: 10px; height: 100%; min-height: 160px; text-align: center; color: #a9c8be; }
-.shelf-empty .empty-glyph { width: 52px; height: 52px; display: grid; place-items: center; border: 2px dashed var(--sea-500, #3f8a93); background: var(--sea-950, #04161b); border-radius: 0; font: 30px/1 "Noto Serif SC Variable", serif; color: var(--gold-300, #f2ca84); }
-.shelf-empty p { margin: 0; font: 21px "Noto Serif SC Variable", serif; color: var(--cream-200, #e4d9be); letter-spacing: 1px; }
-.shelf-empty > span:last-child { font-size: 12.5px; line-height: 1.9; letter-spacing: .15px; }
-.drawer-foot { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
-.shelf-actions { display: flex; gap: 10px; align-items: center; }
-.ink-btn { background: transparent !important; color: var(--gold-300, #f2ca84); border: 2px solid #3d7f88 !important; padding: 10px 14px; border-radius: 0; font: 13px "Noto Serif SC Variable", serif; letter-spacing: .6px; box-shadow: 2px 2px 0 var(--sea-950, #04161b); }
-.ink-btn:hover { background: #f2ca841a !important; border-color: var(--gold-300, #f2ca84) !important; }
-.ink-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950, #04161b); }
-.ink-btn.solidify-btn { background: var(--gold-300, #f2ca84) !important; color: var(--sea-900, #0a2128); border-color: var(--gold-200, #ffe6ab) !important; padding: 10px 16px; display: flex; gap: 9px; align-items: center; box-shadow: 2px 2px 0 var(--gold-700, #7d5a27); }
-.ink-btn.solidify-btn:hover { background: var(--gold-200, #ffe6ab) !important; }
-.ink-btn.solidify-btn small { font-size: 11px; opacity: .68; }
-.quiet-text-btn { background: none; border: none; color: var(--mist-300, #a9c8be); font-size: 12px; padding: 8px 1px; border-bottom: 2px solid #3d7f8866; margin-left: auto; }
-.shelf-actions[hidden], .quiet-text-btn[hidden], .clip-foot[hidden] { display: none; }
-.clip-foot { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 10px; }
-.clip-settings-btn { margin-left: 0; }
-.quiet-text-btn:hover { color: var(--gold-200, #ffe6ab); }
+.drawer-title { font-family: var(--font-ui); font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: 2px; color: var(--salt-100); touch-action: manipulation; }
+.drawer-count { font: 600 11px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--ocean-400); padding: 4px 8px; border: 1px solid rgba(84, 185, 211, .3); background: var(--ocean-tint); border-radius: 999px; letter-spacing: .4px; }
+.drawer-english { display: block; margin-top: 4px; font: 400 11.5px/1.4 var(--font-ui); color: var(--tide-300); letter-spacing: .4px; }
+.drawer-english b { font: 400 9px/1 var(--font-pixel); letter-spacing: 1.3px; color: var(--reef-300); margin-right: 5px; }
+.drawer-back { position: absolute; right: 12px; top: 12px; width: 36px; height: 36px; display: grid; place-items: center; padding: 8px; border-radius: 10px; background: var(--abyss-800) !important; border: 1px solid var(--line-2) !important; color: var(--tide-300); box-shadow: none; cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease; }
+.drawer-back:hover { background: var(--ocean-tint-strong) !important; border-color: rgba(84, 185, 211, .5) !important; color: var(--salt-100); }
+.drawer-back .icon { width: 18px; height: 18px; }
+.drawer-tabs { display: flex; gap: 4px; padding: 3px; margin-bottom: 8px; flex-shrink: 0; background: var(--abyss-950); border: 1px solid var(--line-1); border-radius: 12px; }
+.drawer-tab { flex: 1; height: 30px; padding: 0 8px; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--tide-300); background: transparent; border: 0 !important; border-radius: 9px; box-shadow: none; font: 500 12px/1 var(--font-ui); letter-spacing: .3px; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.drawer-tab:hover { color: var(--salt-100); }
+.drawer-tab[aria-selected='true'] { color: var(--salt-100); background: var(--ocean-tint-strong); box-shadow: inset 0 0 0 1px rgba(84, 185, 211, .45); }
+.drawer-tab-count { min-width: 18px; padding: 2px 5px; border-radius: 999px; color: var(--tide-300); background: var(--abyss-800); font: 500 9.5px/1 var(--font-ui); font-variant-numeric: tabular-nums; letter-spacing: 0; text-align: center; }
+.drawer-tab[aria-selected='true'] .drawer-tab-count { color: var(--abyss-950); background: var(--ocean-400); }
+.drawer-panels { position: relative; flex: 1; min-height: 0; }
+.drawer-panel { height: 100%; min-height: 0; }
+.file-panel, .clip-panel { display: flex; flex-direction: column; }
+.clip-panel { gap: 4px; }
 
-/* ---- Pet mode: 0.5× keeps the same pixel grid, hiding decorative badges ---- */
+.clip-rows { list-style: none; margin: 0; padding: 0 2px 0 0; display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--ocean-600) transparent; }
+.clip-row { display: flex; align-items: center; gap: 10px; flex-shrink: 0; min-height: 50px; padding: 8px 10px; border: 1px solid var(--line-1); border-radius: 12px; background: var(--abyss-850); transition: background .14s ease, border-color .14s ease; }
+.clip-row:hover { background: var(--abyss-800); border-color: rgba(84, 185, 211, .4); }
+.clip-copy { flex: 1; min-width: 0; overflow: hidden; }
+.clip-copy p { margin: 0; font: 400 13px/1.45 var(--font-ui); color: var(--salt-100); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clip-copy span { display: block; margin-top: 3px; font: 400 11px/1.3 var(--font-ui); color: var(--tide-300); letter-spacing: .2px; }
+.clip-actions { display: flex; align-items: center; flex-shrink: 0; gap: 4px; }
+.clip-act { flex-shrink: 0; min-height: 30px; padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: transparent; color: var(--salt-200); font: 500 12px/1 var(--font-ui); cursor: pointer; transition: background .14s ease, border-color .14s ease, color .14s ease; }
+.clip-act:hover:not(:disabled) { background: var(--ocean-tint); border-color: rgba(84, 185, 211, .55); color: var(--salt-100); }
+.clip-act:active:not(:disabled) { translate: 0 1px; }
+.clip-act.quiet { border-color: transparent; background: transparent; color: var(--tide-400); }
+.clip-act.quiet:hover:not(:disabled) { color: var(--coral-400); background: var(--coral-tint); border-color: transparent; }
+.clip-act:disabled { opacity: .45; cursor: progress; }
+.clip-empty { padding: 16px 8px; font: 400 12.5px/1.7 var(--font-ui); color: var(--tide-400); text-align: center; }
+.clip-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; padding: 3px 2px 0; font: 400 11px/1.5 var(--font-ui); color: var(--tide-400); }
+
+.shelf-rows { display: flex; flex-direction: column; gap: 8px; list-style: none; padding: 0; margin: 0 0 12px; overflow: auto; flex: 1; min-height: 80px; scrollbar-width: thin; scrollbar-color: var(--ocean-600) transparent; }
+.shelf-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 11px 13px; border: 1px solid var(--line-1); border-radius: 12px; background: var(--abyss-850); }
+.shelf-row:hover { background: var(--abyss-800); border-color: rgba(84, 185, 211, .4); }
+.shelf-row input[type='checkbox'] { appearance: none; width: 20px; height: 20px; margin: 0 2px 0 0; flex-shrink: 0; display: grid; place-items: center; border: 1px solid var(--line-3); border-radius: 6px; background: var(--abyss-950); cursor: pointer; }
+.shelf-row input[type='checkbox']:checked { background: var(--ocean-500); border-color: var(--ocean-400); }
+.shelf-row input[type='checkbox']:disabled { opacity: .5; }
+.shelf-row input[type='checkbox']:checked::before { content: ''; width: 12px; height: 12px; background: var(--abyss-950); clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%); }
+.file-glyph { color: var(--ocean-400); width: 26px; height: 26px; flex-shrink: 0; display: grid; place-items: center; }
+.file-glyph .icon { width: 18px; height: 18px; }
+.file-text { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 4px; }
+.file-text strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 500; color: var(--salt-100); font-size: 14px; }
+.file-text > span { font-size: 11.5px; color: var(--tide-300); letter-spacing: .3px; }
+.copy-file, .remove-file { width: 32px; height: 32px; display: grid; place-items: center; padding: 7px !important; border-radius: 8px; color: var(--tide-300); background: transparent !important; }
+.copy-file .icon, .remove-file .icon { width: 18px; height: 18px; }
+.copy-file:hover, .remove-file:hover { color: var(--ocean-400); background: var(--ocean-tint) !important; box-shadow: inset 0 0 0 1px rgba(84, 185, 211, .35); }
+.shelf-empty { display: flex; flex-direction: column; justify-content: center; align-items: center; row-gap: 10px; height: 100%; min-height: 160px; text-align: center; color: var(--tide-300); }
+.shelf-empty .empty-glyph { width: 52px; height: 52px; display: grid; place-items: center; border: 1px dashed var(--line-3); background: var(--abyss-950); border-radius: 14px; font: 400 28px/1 var(--font-ui); color: var(--ocean-400); }
+.shelf-empty p { margin: 0; font: 600 19px/1.4 var(--font-ui); color: var(--salt-100); letter-spacing: 1px; }
+.shelf-empty > span:last-child { font-size: 12.5px; line-height: 1.8; letter-spacing: .15px; }
+.drawer-foot { display: flex; align-items: center; gap: 14px; flex-shrink: 0; margin-top: 8px; }
+.shelf-actions { display: flex; gap: 10px; align-items: center; }
+.ink-btn { padding: 9px 14px; border-radius: 10px; background: transparent !important; color: var(--salt-200); border: 1px solid var(--line-2) !important; box-shadow: none; font: 500 12.5px/1.2 var(--font-ui); letter-spacing: .3px; cursor: pointer; transition: background .14s ease, border-color .14s ease, color .14s ease; }
+.ink-btn:hover { background: var(--ocean-tint) !important; border-color: rgba(84, 185, 211, .55) !important; color: var(--salt-100); }
+.ink-btn:active { transform: translateY(1px); }
+.ink-btn.solidify-btn { background: var(--ocean-500) !important; color: var(--abyss-950); border-color: var(--ocean-400) !important; font-weight: 600; padding: 9px 16px; display: flex; gap: 8px; align-items: center; }
+.ink-btn.solidify-btn:hover { background: var(--ocean-400) !important; color: var(--abyss-950); }
+.ink-btn.solidify-btn small { font-size: 11px; opacity: .75; }
+.quiet-text-btn { background: none; border: none; color: var(--tide-300); font: 400 11.5px/1.3 var(--font-ui); padding: 8px 2px; border-bottom: 1px solid var(--line-2); margin-left: auto; white-space: nowrap; cursor: pointer; transition: color .14s ease, border-color .14s ease; }
+.quiet-text-btn:hover { color: var(--ocean-400); border-color: rgba(84, 185, 211, .5); }
+.clip-foot { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 10px; }
+.drawer-foot-note { font: 400 11px/1.3 var(--font-ui); color: var(--tide-400); letter-spacing: .2px; }
+.clip-settings-btn { margin-left: 0; }
+.drawer-status { position: absolute; left: 16px; right: 16px; bottom: 56px; z-index: 4; margin: 0; padding: 8px 10px; color: var(--salt-100); background: var(--glass-bg-strong); border: 1px solid rgba(84, 185, 211, .45); border-radius: 10px; box-shadow: var(--shadow-2); font: 500 11px/1.4 var(--font-ui); text-align: center; opacity: 0; translate: 0 4px; pointer-events: none; transition: opacity .14s ease, translate .14s ease; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.drawer-status.show { opacity: 1; translate: 0 0; }
+
+/* ---- Tide Focus sheet ---- */
+.focus-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 6; padding: 18px 20px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--salt-100); background: radial-gradient(120% 90% at 50% 0%, #18364a 0%, var(--abyss-900) 58%); border: 1px solid var(--line-2); border-radius: 16px; box-shadow: var(--shadow-3); }
+.tide-root[data-focus='on'] .focus-sheet { display: flex; }
+.focus-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%; }
+.focus-title { display: block; font: 600 19px/1.25 var(--font-ui); letter-spacing: 1.5px; color: var(--salt-100); }
+.focus-sub { margin: 5px 0 0; max-width: 210px; font: 400 10.5px/1.55 var(--font-ui); color: var(--tide-300); }
+.focus-close, .palette-close, .mixer-sheet-close { width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center; padding: 0; border: 1px solid var(--line-2); border-radius: 8px; background: transparent; color: var(--tide-300); font: 500 15px/1 var(--font-ui); cursor: pointer; transition: background .14s ease, color .14s ease; }
+.focus-close:hover, .palette-close:hover, .mixer-sheet-close:hover { background: var(--ocean-tint); color: var(--salt-100); }
+.focus-durations { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line-1); border-radius: 11px; background: var(--abyss-950); }
+.focus-duration { position: relative; cursor: pointer; }
+.focus-duration input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.focus-duration span { display: block; min-width: 58px; padding: 7px 10px; border-radius: 8px; text-align: center; font: 500 11.5px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--tide-300); pointer-events: none; transition: background .14s ease, color .14s ease; }
+.focus-duration input:checked + span { color: var(--salt-100); background: var(--ocean-tint-strong); box-shadow: inset 0 0 0 1px rgba(84, 185, 211, .5); font-weight: 600; }
+.focus-duration input:focus-visible + span { outline: 2px solid var(--ocean-400); outline-offset: 1px; }
+.focus-duration input:disabled + span { opacity: .45; }
+.focus-time { font: 600 38px/1 var(--font-ui); letter-spacing: -.5px; font-variant-numeric: tabular-nums; color: var(--salt-100); }
+.focus-actions { display: flex; gap: 8px; align-items: center; }
+.focus-primary, .focus-cancel { min-height: 34px; padding: 8px 16px; border-radius: 10px; font: 600 12px/1 var(--font-ui); cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease; }
+.focus-primary { background: var(--ocean-500); color: var(--abyss-950); border: 1px solid var(--ocean-400); box-shadow: var(--shadow-1); }
+.focus-primary:hover { background: var(--ocean-400); }
+.focus-primary:active { translate: 0 1px; }
+.focus-cancel { background: rgba(8, 21, 33, .35); color: var(--salt-200); border: 1px solid var(--line-3); }
+.focus-cancel:hover { background: var(--ocean-tint); color: var(--salt-100); }
+.focus-glow { width: 100%; max-width: 240px; }
+.focus-glow-label { display: block; margin-bottom: 5px; font: 500 10.5px/1.3 var(--font-ui); color: var(--reef-300); text-align: center; }
+.focus-glow-bar { height: 6px; border-radius: 999px; border: 1px solid var(--line-1); background: var(--abyss-950); overflow: hidden; }
+.focus-glow-bar i { display: block; width: 100%; height: 100%; background: linear-gradient(90deg, var(--pearl-300), #f6dfae); transform: scaleX(0); transform-origin: left center; transition: transform .3s ease; }
+.focus-status { min-height: 16px; margin: 0; font: 400 10.5px/1.45 var(--font-ui); color: var(--tide-300); text-align: center; }
+
+/* ---- Tide Palette sheet ---- */
+.palette-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 8; padding: 14px; flex-direction: column; gap: 8px; color: var(--salt-100); background: linear-gradient(180deg, #102435 0%, #0a1c2b 100%); border: 1px solid var(--line-2); border-radius: 16px; box-shadow: var(--shadow-3); }
+.tide-root[data-palette='on'] .palette-sheet { display: flex; }
+.palette-head { display: flex; align-items: center; justify-content: space-between; }
+.palette-title { font: 600 17px/1.2 var(--font-ui); letter-spacing: 1px; color: var(--salt-100); }
+.palette-tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line-1); border-radius: 11px; background: var(--abyss-950); }
+.palette-tab { flex: 1; min-height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--tide-300); font: 500 11.5px/1 var(--font-ui); cursor: pointer; transition: background .14s ease, color .14s ease; }
+.palette-tab[aria-selected='true'] { color: var(--salt-100); background: var(--ocean-tint-strong); box-shadow: inset 0 0 0 1px rgba(84, 185, 211, .5); font-weight: 600; }
+.palette-search { width: 100%; min-height: 34px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--abyss-950); color: var(--salt-100); font: 400 12px/1.3 var(--font-ui); outline: none; }
+.palette-search::placeholder { color: var(--tide-500); }
+.palette-search:focus, .palette-search:focus-visible { outline: none; border-color: var(--ocean-500); box-shadow: var(--focus-ring); }
+.palette-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; scrollbar-width: thin; scrollbar-color: var(--ocean-600) transparent; }
+.palette-row { width: 100%; min-height: 44px; padding: 7px 10px; border: 1px solid var(--line-1); border-radius: 10px; background: var(--abyss-850); color: var(--salt-100); text-align: left; cursor: pointer; transition: background .14s ease, border-color .14s ease; }
+.palette-row[aria-selected='true'], .palette-row:hover { border-color: rgba(84, 185, 211, .55); background: var(--abyss-800); }
+.palette-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px/1.35 var(--font-ui); color: var(--salt-100); }
+.palette-row small { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 10.5px/1.3 var(--font-ui); color: var(--tide-300); }
+.palette-empty { margin: auto; padding: 20px 10px; text-align: center; font: 400 11.5px/1.6 var(--font-ui); color: var(--tide-400); }
+.palette-status { min-height: 14px; margin: 0; text-align: center; font: 400 10.5px/1.35 var(--font-ui); color: var(--reef-300); }
+
+/* ---- Tide Audio mixer sheet ---- */
+.mixer-sheet { display: none; position: absolute; left: 14px; top: 14px; width: calc(50% - 14px); height: calc(50% - 14px); transform: scale(2); transform-origin: 0 0; z-index: 9; padding: 12px 14px; flex-direction: column; gap: 7px; color: var(--salt-100); background: linear-gradient(180deg, #102435 0%, #0a1c2b 100%); border: 1px solid var(--line-2); border-radius: 16px; box-shadow: var(--shadow-3); }
+.tide-root[data-mixer='on'] .mixer-sheet { display: flex; }
+.mixer-sheet-head { display: flex; align-items: center; gap: 7px; }
+.mixer-sheet-title { margin-right: auto; font: 600 17px/1.2 var(--font-ui); letter-spacing: 1px; color: var(--salt-100); }
+.mixer-sheet-toggle { min-height: 28px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 8px; background: transparent; color: var(--salt-200); font: 500 11px/1 var(--font-ui); cursor: pointer; transition: background .14s ease, color .14s ease; }
+.mixer-sheet-toggle:hover { background: var(--ocean-tint); color: var(--salt-100); }
+.mixer-sheet-toggle[aria-pressed='true'] { background: var(--ocean-tint-strong); color: var(--salt-100); box-shadow: inset 0 0 0 1px rgba(84, 185, 211, .5); font-weight: 600; }
+.mixer-sheet-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.mixer-sheet-preset { padding: 5px 8px; border: 1px solid var(--line-1); border-radius: 8px; background: var(--abyss-950); color: var(--tide-300); font: 500 10.5px/1 var(--font-ui); cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease; }
+.mixer-sheet-preset:hover { color: var(--salt-100); border-color: var(--line-3); }
+.mixer-sheet-preset[aria-pressed='true'] { color: var(--salt-100); background: var(--ocean-tint-strong); border-color: rgba(84, 185, 211, .55); font-weight: 600; }
+.mixer-sheet-channels { display: flex; flex-direction: column; gap: 2px; }
+.mixer-sheet-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 26px; gap: 6px; align-items: center; min-height: 21px; font: 400 10.5px/1 var(--font-ui); color: var(--salt-200); }
+.mixer-sheet-row input[type='range'] { width: 100%; height: 14px; accent-color: var(--ocean-500); }
+.mixer-sheet-row output { text-align: right; font: 500 10px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--reef-300); }
+.mixer-sheet-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line-1); font: 400 10px/1.25 var(--font-ui); color: var(--tide-300); }
+.mixer-sheet-warm-row { display: flex; align-items: center; gap: 5px; }
+.mixer-sheet-warm { max-width: 82px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--abyss-950); color: var(--salt-100); font: 400 10.5px/1.2 var(--font-ui); }
+.mixer-sheet-feedback { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mixer-sheet-feedback input { accent-color: var(--ocean-500); }
+html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0, 1fr) 26px; }
+
+/* ---- Dragon Gate ritual remnants: drop veil, ascension banner, evolution beat ---- */
+.drop-veil { position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 18; width: min(62%, 330px); padding: 15px 18px; display: flex; align-items: center; justify-content: center; gap: 12px; text-align: left; color: var(--salt-100); background: var(--glass-bg-strong); border: 1px solid rgba(84, 185, 211, .5); border-radius: 16px; box-shadow: var(--shadow-3); pointer-events: none; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.drop-veil strong { font: 500 11.5px/1.5 var(--font-ui); letter-spacing: .3px; }
+.drop-bottle { display: grid; place-items: center; width: 28px; height: 36px; flex-shrink: 0; color: var(--ocean-400); background: var(--ocean-tint); border: 1px solid rgba(84, 185, 211, .4); border-radius: 8px; font: 16px/1 var(--font-ui); }
+.tide-root[data-drop='on'] .drop-veil { animation: dropFloat .7s ease-in-out infinite alternate; }
+@keyframes dropFloat { from { translate: -50% calc(-50% - 3px); } to { translate: -50% calc(-50% + 3px); } }
+
+.gate-banner { position: absolute; left: 50%; top: 124px; translate: -50% 0; z-index: 8; display: none; flex-direction: column; align-items: center; gap: 5px; padding: 12px 20px; color: var(--salt-100); background: var(--glass-bg-strong); border: 1px solid rgba(233, 196, 122, .55); border-radius: 14px; box-shadow: var(--shadow-2); text-align: center; cursor: pointer; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.gate-banner.show { display: flex; }
+.banner-title { font: 600 20px/1.2 var(--font-ui); letter-spacing: 4px; color: var(--pearl-300); }
+.banner-line { font: 400 12px/1.5 var(--font-ui); color: var(--salt-200); }
+.banner-sub { font: 400 10.5px/1.5 var(--font-ui); color: var(--tide-300); }
+
+.evolution-cinematic { position: absolute; inset: 0; z-index: 9; display: grid; place-items: center; overflow: hidden; pointer-events: none; }
+.evo-flash { position: absolute; inset: 0; background: #fff6d8; opacity: 0; }
+.evo-bolt { position: absolute; inset: 0; opacity: 0; }
+.evo-bolt svg { display: block; width: 100%; height: 100%; }
+.evo-sparks { position: absolute; left: 50%; top: 48%; width: 0; height: 0; }
+.evo-sparks i { position: absolute; left: 0; top: 0; width: 4px; height: 4px; opacity: 0; }
+.evo-label { position: absolute; left: 50%; top: 62%; translate: -50% 0; min-width: 190px; max-width: 280px; display: grid; gap: 3px; padding: 10px 16px; text-align: center; background: var(--glass-bg-strong); border: 1px solid rgba(233, 196, 122, .6); border-radius: 14px; box-shadow: var(--shadow-2); opacity: 0; }
+.evo-label strong { color: var(--pearl-300); font: 600 15px/1.3 var(--font-ui); letter-spacing: 1px; }
+.evo-label span { color: var(--tide-300); font: 400 10.5px/1.4 var(--font-ui); }
+.evolution-cinematic.strike .evo-flash { animation: evo-flash .62s steps(5) both; }
+.evolution-cinematic.strike .evo-bolt { animation: evo-bolt 1.08s steps(1) both; }
+.evolution-cinematic.strike .evo-sparks i { animation: evo-spark .82s steps(8) both; animation-delay: calc(.34s + var(--delay, 0ms)); }
+.evolution-cinematic.strike .evo-label { animation: evo-label 1.32s steps(6) .35s both; }
+@keyframes evo-flash { 0% { opacity: 0; } 8% { opacity: .8; } 18% { opacity: .08; } 30% { opacity: .42; } 44%, 100% { opacity: 0; } }
+@keyframes evo-bolt { 0% { opacity: 0; } 5% { opacity: 1; } 11% { opacity: .1; } 16% { opacity: 1; } 36% { opacity: .78; } 55%, 100% { opacity: 0; } }
+@keyframes evo-spark { 0% { opacity: 0; transform: translate(0, 0) scale(1); } 16% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--dx, 0), var(--dy, 0)) scale(.4); } }
+@keyframes evo-label { 0% { opacity: 0; transform: translateY(8px); } 16%, 78% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(-4px); } }
+
+/* ---- Pet mode (0.5×): keep physical legibility for the compact HUD, rail and status bar ---- */
 .tide-root[data-size='pet'] .plate,
 .tide-root[data-size='pet'] .state-plate,
 .tide-root[data-size='pet'] .aquarium-caption { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); opacity: 0; pointer-events: none; }
-.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); align-items: start; }
-.tide-root[data-size='pet'] .clock-plate { height: auto; min-height: calc(40px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(9px / var(--tank-scale)); gap: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .62); }
-.tide-root[data-size='pet'] .clock-face { gap: calc(1px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .clock-time { font-size: calc(14px / var(--tank-scale)); letter-spacing: 0; text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #33212a; }
-.tide-root[data-size='pet'] .clock-date { font-size: calc(8px / var(--tank-scale)); letter-spacing: calc(.45px / var(--tank-scale)); text-shadow: calc(1px / var(--tank-scale)) calc(1px / var(--tank-scale)) 0 #0c2e35; }
-.tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(48px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); font-size: calc(10px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s; }
-.tide-root[data-size='pet'] .weather-tag::before { width: calc(6px / var(--tank-scale)); height: calc(6px / var(--tank-scale)); box-shadow: calc(2px / var(--tank-scale)) calc(-2px / var(--tank-scale)) 0 0 #f2ca8480; }
+.tide-root[data-size='pet'] .hud-bar { top: calc(8px / var(--tank-scale)); left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); gap: calc(6px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .clock-plate { max-width: calc(99px / var(--tank-scale)); border-radius: calc(10px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .clock-face { gap: calc(1px / var(--tank-scale)); max-width: 100%; padding: calc(4px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-radius: calc(10px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .clock-time { font-size: calc(11px / var(--tank-scale)); letter-spacing: 0; }
+.tide-root[data-size='pet'] .clock-date { font-size: calc(8.5px / var(--tank-scale)); letter-spacing: 0; }
+.tide-root[data-size='pet'] .clock-focus { gap: calc(3px / var(--tank-scale)); margin-top: calc(1px / var(--tank-scale)); font-size: calc(8.5px / var(--tank-scale)); max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.tide-root[data-size='pet'] .clock-focus::before { width: calc(4px / var(--tank-scale)); height: calc(4px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .clock-progress { height: calc(2px / var(--tank-scale)); margin-top: calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .pet-stats { padding: calc(1px / var(--tank-scale)) calc(5px / var(--tank-scale)) calc(4px / var(--tank-scale)); }
+.tide-root[data-size='pet'][data-gate-ready='on'] .pet-stats { display: none; }
+.tide-root[data-size='pet'][data-gate='on'] .clock-plate { background: transparent; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.tide-root[data-size='pet'][data-gate='on'] .clock-face { display: none; }
+.tide-root[data-size='pet'] .gate-prompt { top: calc(100% + calc(5px / var(--tank-scale))); min-height: 0; padding: calc(4px / var(--tank-scale)) calc(8px / var(--tank-scale)); gap: calc(5px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)) !important; border-radius: 999px; box-shadow: var(--shadow-1); }
+.tide-root[data-size='pet'] .gate-prompt-title { font-size: calc(9.5px / var(--tank-scale)); letter-spacing: calc(.4px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .gate-prompt-hint { padding-left: calc(5px / var(--tank-scale)); font-size: calc(8px / var(--tank-scale)); letter-spacing: 0; }
+.tide-root[data-size='pet'] .weather-tag { left: calc(8px / var(--tank-scale)); bottom: calc(48px / var(--tank-scale)); gap: calc(5px / var(--tank-scale)); max-width: calc(240px / var(--tank-scale)); padding: calc(4px / var(--tank-scale)) calc(8px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)); font-size: calc(9.5px / var(--tank-scale)); opacity: 0; pointer-events: none; transition: opacity .18s ease; }
+.tide-root[data-size='pet'] .weather-tag::before { width: calc(5px / var(--tank-scale)); height: calc(5px / var(--tank-scale)); }
 .tide-root[data-size='pet']:hover .weather-tag { opacity: 1; pointer-events: auto; }
-.tide-root[data-size='pet'] .rail-toggle { right: calc(13px / var(--tank-scale)); bottom: calc(13px / var(--tank-scale)); width: calc(18px / var(--tank-scale)); height: calc(18px / var(--tank-scale)); padding: calc(2px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .rail-toggle .icon { width: calc(10px / var(--tank-scale)); height: calc(10px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .tank-rail { left: calc(8px / var(--tank-scale)); right: calc(8px / var(--tank-scale)); bottom: calc(8px / var(--tank-scale)); padding: calc(4px / var(--tank-scale)) calc(25px / var(--tank-scale)) calc(4px / var(--tank-scale)) calc(5px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); box-shadow: calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); transform: none; top: auto; }
+.tide-root[data-size='pet'] .tank-rail { left: calc(8px / var(--tank-scale)); right: auto; bottom: calc(8px / var(--tank-scale)); padding: calc(4px / var(--tank-scale)) calc(5px / var(--tank-scale)); border-radius: calc(12px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)); }
 .tide-root[data-size='pet'] .rail-actions { gap: calc(1px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .ivory-btn { width: calc(28px / var(--tank-scale)); height: calc(28px / var(--tank-scale)); padding: calc(6px / var(--tank-scale)); border-radius: 0; }
-.tide-root[data-size='pet'] .ivory-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .rail-gap { height: calc(14px / var(--tank-scale)); width: 0; margin: 0 calc(3px / var(--tank-scale)); border-left-width: calc(2px / var(--tank-scale)); border-top-width: 0; }
-.tide-root[data-size='pet'] .tank-tip { left: 0; top: 0; translate: none; width: 640px; height: calc(44px / var(--tank-scale)); max-width: none; font-size: calc(11px / var(--tank-scale)); padding: calc(3px / var(--tank-scale)) calc(10px / var(--tank-scale)); border-radius: 0; border-width: calc(2px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .clock-plate { height: calc(44px / var(--tank-scale)); padding: 0; gap: 0; background: transparent; border: 0; box-shadow: none; }
-.tide-root[data-size='pet'] .rail-toggle:focus-visible { outline-width: calc(2px / var(--tank-scale)); outline-offset: calc(3px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .ivory-btn { width: calc(26px / var(--tank-scale)); height: calc(26px / var(--tank-scale)); padding: calc(5px / var(--tank-scale)); border-radius: calc(8px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .ivory-btn .icon { width: calc(15px / var(--tank-scale)); height: calc(15px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .conch-btn .icon { width: calc(16px / var(--tank-scale)); height: calc(16px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-gap { height: calc(14px / var(--tank-scale)); width: 0; margin: 0 calc(3px / var(--tank-scale)); border-left-width: calc(1px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metrics-panel { padding: 0 calc(4px / var(--tank-scale)) 0 calc(2px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metric-cell { gap: calc(3px / var(--tank-scale)); padding: 0 calc(5px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metric-label { font-size: calc(8.5px / var(--tank-scale)); letter-spacing: 0; }
+.tide-root[data-size='pet'] .metric-val { font-size: calc(10px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .metric-net { gap: calc(4px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .net-row { flex-direction: column; align-items: flex-start; gap: calc(1px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .net-val { font-size: calc(8.5px / var(--tank-scale)); line-height: 1.05; }
+.tide-root[data-size='pet'] .net-arrow { font-size: calc(8px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-toggle { min-width: 0; height: calc(22px / var(--tank-scale)); margin-left: calc(3px / var(--tank-scale)); padding: 0 calc(7px / var(--tank-scale)); gap: calc(3px / var(--tank-scale)); font-size: calc(9.5px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .rail-toggle-icon, .tide-root[data-size='pet'] .rail-toggle-icon .icon { width: calc(10px / var(--tank-scale)); height: calc(10px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .evo-label { min-width: calc(190px / var(--tank-scale)); max-width: calc(280px / var(--tank-scale)); gap: calc(3px / var(--tank-scale)); padding: calc(10px / var(--tank-scale)) calc(16px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .evo-label strong { font-size: calc(15px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .evo-label span { font-size: calc(10.5px / var(--tank-scale)); }
+.tide-root[data-size='pet'] .gate-banner { top: calc(86px / var(--tank-scale)); }
+
 /* ---- Standalone client window: opaque deep-sea backdrop, integer pixel zoom, bottom toolbar ---- */
-.tide-root[data-view='client'] { width: 100vw; height: 100vh; background: var(--sea-900, #0a2128); transform: none; --client-zoom: 2; }
-.tide-root[data-view='client'] .aquarium { inset: 0; width: auto; height: auto; display: grid; place-items: center; pointer-events: none; }
-.tide-root[data-view='client'] .metrics-panel { display: none; }
-.tide-root[data-view='client'] .aquarium canvas { position: static; width: calc(320px * var(--client-zoom)); height: calc(280px * var(--client-zoom)); pointer-events: auto; }
+.tide-root[data-view='client'] { width: 100vw; height: 100vh; background: radial-gradient(120% 90% at 50% 8%, #0f2a3f 0%, var(--abyss-950) 72%); transform: none; --client-zoom: 2; }
+.tide-root[data-view='client'] .aquarium { inset: 0; top: 0; left: 0; width: auto; height: auto; display: grid; place-items: center; pointer-events: none; }
+.tide-root[data-view='client'] .aquarium canvas:not(.pixi-atmosphere) { position: absolute; left: 50%; top: 50%; width: calc(320px * var(--client-zoom)); height: calc(320px * var(--client-zoom)); transform: translate(-50%, calc(-180px * var(--client-zoom))); clip-path: inset(calc(40px * var(--client-zoom)) 0 0 0); pointer-events: auto; }
 .tide-root[data-view='client'] .aquarium canvas.pixi-atmosphere { position: absolute; top: 50%; left: 50%; width: calc(320px * var(--client-zoom)); height: calc(280px * var(--client-zoom)); transform: translate(-50%, -50%); pointer-events: none; }
+.tide-root[data-view='client'] .metrics-panel,
 .tide-root[data-view='client'] .plate,
 .tide-root[data-view='client'] .client-btn,
 .tide-root[data-view='client'] .pin-btn,
 .tide-root[data-view='client'] .clock-plate { display: none !important; }
+.tide-root[data-view='client'] .conch-status,
+.tide-root[data-view='client'] .conch-hint { display: none !important; }
 .tide-root[data-view='client'] .hud-bar { top: 14px; left: 14px; right: 14px; }
-.tide-root[data-view='client'] .state-plate { top: 14px; font-size: 11px; }
-.tide-root[data-view='client'] .weather-tag { left: 18px; bottom: 62px; font-size: 12px; }
-.tide-root[data-view='client'] .tank-rail { left: 18px; right: 18px; bottom: 14px; padding: 7px 30px 7px 9px; }
+.tide-root[data-view='client'] .state-plate { top: 14px; left: 18px; font-size: 11.5px; }
+.tide-root[data-view='client'] .aquarium-caption { display: none; }
+.tide-root[data-view='client'] .weather-tag { left: 18px; bottom: 64px; font-size: 12px; }
+.tide-root[data-view='client'] .tank-rail { left: 18px; right: 18px; bottom: 14px; padding: 7px 96px 7px 9px; border-radius: 16px; }
 .tide-root[data-view='client'] .rail-actions { gap: 4px; }
-.tide-root[data-view='client'] .rail-toggle { right: 25px; bottom: 21px; width: 20px; height: 20px; padding: 3px; }
-.tide-root[data-view='client'] .ivory-btn { width: 38px; height: 38px; padding: 9px; }
-.tide-root[data-view='client'] .ivory-btn .icon { width: 20px; height: 20px; display: block; }
+.tide-root[data-view='client'] .rail-toggle { position: absolute; right: 8px; top: 50%; translate: 0 -50%; margin: 0; min-width: 0; height: 28px; padding: 0 9px; gap: 4px; font-size: 11px; }
+.tide-root[data-view='client'] .ivory-btn { width: 38px; height: 38px; padding: 9px; border-radius: 10px; }
+.tide-root[data-view='client'] .ivory-btn .icon { width: 20px; height: 20px; }
+.tide-root[data-view='client'] .conch-btn .icon { width: 21px; height: 21px; }
 .tide-root[data-view='client'] .rail-gap { height: 20px; margin: 0 5px; }
-.tide-root[data-view='client'] .tank-tip { left: 50%; top: 62px; width: auto; height: auto; translate: -50% 0; font-size: 13px; max-width: 330px; padding: 6px 12px; border-width: 2px; border-bottom: 2px solid var(--gold-300, #f2ca84); }
+.tide-root[data-view='client'] .tank-tip { left: 50%; top: 62px; translate: -50% 0; width: auto; height: auto; max-width: min(360px, calc(100vw - 36px)); padding: 7px 14px; font-size: 12.5px; border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow-2); }
 .tide-root[data-view='client'] .shelf-drawer { inset: 50% auto auto 50%; width: min(612px, calc(100vw - 36px)); height: auto; max-height: calc(100vh - 36px); transform: translate(-50%, -50%); }
 .tide-root[data-view='client'] .drawer-panels { flex: 1; min-height: 0; }
 .tide-root[data-view='client'] .drawer-panel { height: auto; }
 .tide-root[data-view='client'] .clip-rows { flex: 1; min-height: 0; max-height: none; }
 .tide-root[data-view='client'] .shelf-rows { flex: 0 1 auto; max-height: min(360px, 45vh); }
 
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle { transition: none; } }
-.tide-root[data-size='pet'] .gate-prompt { position: absolute; top: calc(100% + 4px); min-height: 0; padding: calc(3px / var(--tank-scale)) calc(6px / var(--tank-scale)); gap: calc(3px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)) !important; box-shadow: calc(2px / var(--tank-scale)) calc(2px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }
-.tide-root[data-size='pet'] .gate-prompt-title { font-size: calc(9px / var(--tank-scale)); letter-spacing: calc(.4px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .gate-prompt-hint { padding-left: calc(4px / var(--tank-scale)); font-size: calc(7px / var(--tank-scale)); letter-spacing: 0; }
-/* Generic evolution beat: lightning strike, white flash, masked sparks and a short name card. */
-.evolution-cinematic { position:absolute; inset:0; z-index:9; display:grid; place-items:center; overflow:hidden; pointer-events:none; }
-.evo-flash { position:absolute; inset:0; background:#fff6d8; opacity:0; }
-.evo-bolt { position:absolute; inset:0; opacity:0; }
-.evo-bolt svg { display:block; width:100%; height:100%; }
-.evo-sparks { position:absolute; left:50%; top:48%; width:0; height:0; }
-.evo-sparks i { position:absolute; left:0; top:0; width:4px; height:4px; opacity:0; }
-.evo-label { position:absolute; left:50%; top:62%; translate:-50% 0; min-width:190px; max-width:280px; display:grid; gap:3px; padding:8px 14px; text-align:center; background:rgba(4,22,27,.97); border:2px solid var(--gold-300, #f2ca84); box-shadow:3px 3px 0 rgba(2,13,17,.65); opacity:0; }
-.evo-label strong { color:var(--gold-200, #ffe6ab); font-size:15px; letter-spacing:1px; }
-.evo-label span { color:var(--mist-300, #a9c8be); font-size:10px; }
-.evolution-cinematic.strike .evo-flash { animation:evo-flash .62s steps(5) both; }
-.evolution-cinematic.strike .evo-bolt { animation:evo-bolt 1.08s steps(1) both; }
-.evolution-cinematic.strike .evo-sparks i { animation:evo-spark .82s steps(8) both; animation-delay:calc(.34s + var(--delay, 0ms)); }
-.evolution-cinematic.strike .evo-label { animation:evo-label 1.32s steps(6) .35s both; }
-.tide-root[data-size='pet'] .evo-label { min-width:calc(190px / var(--tank-scale)); max-width:calc(280px / var(--tank-scale)); gap:calc(3px / var(--tank-scale)); padding:calc(8px / var(--tank-scale)) calc(14px / var(--tank-scale)); border-width:calc(2px / var(--tank-scale)); box-shadow:calc(3px / var(--tank-scale)) calc(3px / var(--tank-scale)) 0 rgba(2,13,17,.65); }
-.tide-root[data-size='pet'] .evo-label strong { font-size:calc(15px / var(--tank-scale)); }
-.tide-root[data-size='pet'] .evo-label span { font-size:calc(10px / var(--tank-scale)); }
-@keyframes evo-flash { 0% { opacity:0; } 8% { opacity:.8; } 18% { opacity:.08; } 30% { opacity:.42; } 44%,100% { opacity:0; } }
-@keyframes evo-bolt { 0% { opacity:0; } 5% { opacity:1; } 11% { opacity:.1; } 16% { opacity:1; } 36% { opacity:.78; } 55%,100% { opacity:0; } }
-@keyframes evo-spark { 0% { opacity:0; transform:translate(0,0) scale(1); } 16% { opacity:1; } 100% { opacity:0; transform:translate(var(--dx,0),var(--dy,0)) scale(.4); } }
-@keyframes evo-label { 0% { opacity:0; transform:translateY(8px); } 16%,78% { opacity:1; transform:translateY(0); } 100% { opacity:0; transform:translateY(-4px); } }
-@media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .top-controls, .topbar-reveal, .rail-toggle, .drag-grip, .drawer-status { transition: none; } .fish-whisper { transform: none; transition: opacity .16s linear; } .fish-whisper.show { transform: none; } .fish-whisper-icon, .fish-whisper::before, .fish-whisper-dots i { animation: none !important; } .fish-whisper::before { display: none; } .fish-whisper-dots i { opacity: .7; transform: none; } }
+/* ---- Reduced motion: calm everything that only decorates state ---- */
+.tide-root[data-reduced='on'] .ivory-btn,
+.tide-root[data-reduced='on'] .tank-tip,
+.tide-root[data-reduced='on'] .tank-rail,
+.tide-root[data-reduced='on'] .rail-toggle,
+.tide-root[data-reduced='on'] .clock-face,
+.tide-root[data-reduced='on'] .clock-progress i,
+.tide-root[data-reduced='on'] .weather-tag,
+.tide-root[data-reduced='on'] .drawer-status,
+.tide-root[data-reduced='on'] .conch-hint,
+.tide-root[data-reduced='on'] .conch-hit,
+.tide-root[data-reduced='on'] .conch-hint-x,
+.tide-root[data-reduced='on'] .fish-whisper-close,
+.tide-root[data-reduced='on'] .menu-item,
+.tide-root[data-reduced='on'] .focus-glow-bar i { transition: none; }
+.tide-root[data-reduced='on'] .fish-whisper { transform: none; transition: opacity .14s linear; }
+.tide-root[data-reduced='on'] .fish-whisper.show { transform: none; }
+.tide-root[data-reduced='on'] .fish-whisper::before { display: none; }
+.tide-root[data-reduced='on'] .fish-whisper-icon,
+.tide-root[data-reduced='on'] .fish-whisper-dots i,
+.tide-root[data-reduced='on'] .conch-status-dot,
+.tide-root[data-reduced='on'] .conch-ripple.pulse,
+.tide-root[data-reduced='on'] .gate-prompt { animation: none !important; }
+.tide-root[data-reduced='on'] .conch-ripple { display: none; }
+.tide-root[data-reduced='on'] .conch-hit.attn { animation: none; }
+.tide-root[data-reduced='on'] .clip-quick { transform: none; transition: none; }
+.tide-root[data-reduced='on'] .fish-whisper-dots i { opacity: .7; transform: none; }
+.tide-root[data-reduced='on'] .conch-status[data-state='busy'] .conch-status-dot { opacity: .9; transform: none; }
+.tide-root[data-reduced='on'][data-drop='on'] .drop-veil { animation: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tide-root .ivory-btn,
+  .tide-root .tank-tip,
+  .tide-root .tank-rail,
+  .tide-root .rail-toggle,
+  .tide-root .clock-face,
+  .tide-root .clock-progress i,
+  .tide-root .weather-tag,
+  .tide-root .drawer-status,
+  .tide-root .conch-hint,
+  .tide-root .conch-hit,
+  .tide-root .conch-hint-x,
+  .tide-root .fish-whisper-close,
+  .tide-root .menu-item,
+  .tide-root .focus-glow-bar i { transition: none; }
+  .tide-root .fish-whisper { transform: none; transition: opacity .14s linear; }
+  .tide-root .fish-whisper.show { transform: none; }
+  .tide-root .fish-whisper::before { display: none; }
+  .tide-root .fish-whisper-icon,
+  .tide-root .fish-whisper-dots i,
+  .tide-root .conch-status-dot,
+  .tide-root .conch-ripple.pulse,
+  .tide-root .gate-prompt { animation: none !important; }
+  .tide-root .conch-ripple { display: none; }
+  .tide-root .conch-hit.attn { animation: none; }
+  .tide-root .clip-quick { transform: none; transition: none; }
+  .tide-root .fish-whisper-dots i { opacity: .7; transform: none; }
+  .tide-root .conch-status[data-state='busy'] .conch-status-dot { opacity: .9; transform: none; }
+  .tide-root[data-drop='on'] .drop-veil { animation: none; }
+}
 `;

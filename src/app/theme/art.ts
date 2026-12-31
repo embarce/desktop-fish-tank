@@ -8,9 +8,12 @@ import { clampResidentSelection, residentRoster, type ResidentSelection, type Re
 import type { KoiStage } from '../domain/ascension';
 import { CONCH, PILLARS, type PillarDef } from '../domain/scenery';
 import { HEAT_VENT_INDEXES, HEAT_VENTS, WATER_SURFACE_Y, type HabitatState, type StorageStage } from '../domain/habitat';
+import { LAMP } from '../domain/interaction';
 
 export const LOGICAL_W = 320;
 export const LOGICAL_H = 280;
+/** Transparent activity band above the tank that residents may swim up into (logical px). */
+export const LOFT_LOGICAL = 40;
 /** Backing-store multiplier for the canvas; every logical pixel is 2×2 device px. */
 export const RENDER_SCALE = 2;
 
@@ -21,7 +24,7 @@ export type TurtleKind = 'turtle-green' | 'turtle-amber';
 export type OctopusKind = 'octo-coral' | 'octo-violet' | 'octo-jade';
 export type SwimmerKind = 'swimmer-blue' | 'swimmer-sun' | 'swimmer-rose' | 'swimmer-whale';
 export type CreatureKind = FishKind | DragonKind | TurtleKind | OctopusKind | SwimmerKind;
-export type Stage = 'calm' | 'busy' | 'surge' | 'asleep';
+export type Stage = 'calm' | 'busy' | 'surge';
 export interface FishDesign {
   glyph: CreatureKind; name: string; latin: string; depth: number; size: number; speed: number; blurb: string;
 }
@@ -761,8 +764,8 @@ function sampleHead(layer: HeadLayer, lx: number, ly: number, out: number[]): bo
   out[0] = layer.data[i]!; out[1] = layer.data[i + 1]!; out[2] = layer.data[i + 2]!;
   return true;
 }
-/** The head: a compact dragon face under branching antlers, with a streaming mane, beard and the
- *  two long whiskers (龙须). Authored facing +x; only the dorsal side mirrors when the dragon turns
+/** The head: a compact dragon face under branching antlers, with a streaming mane, beard and
+ *  one visible profile whisker (龙须). Authored facing +x; only the dorsal side mirrors when the dragon turns
  *  around (`roll` = -1 flips the frame across its own axis), so the antlers stay on top whichever
  *  way it swims. */
 function drawDragonHead(p: Pix, x: number, y: number, angle: number, time: number, facing = Math.cos(angle) >= 0): void {
@@ -770,7 +773,7 @@ function drawDragonHead(p: Pix, x: number, y: number, angle: number, time: numbe
   headLayers ??= { mane: packHead(buildHeadMane()), face: packHead(buildHeadFace()) };
   const layers = headLayers;
   const half = HEAD_BOX / 2, c = Math.cos(angle), s = Math.sin(angle), roll = facing ? 1 : -1;
-  const flow = Math.sin(time * 2.6) * 1.5, flow2 = Math.sin(time * 2.6 + 1.1) * 1.3;
+  const flow = Math.sin(time * 2.1) * 2.4, flow2 = Math.sin(time * 2.1 + 1.35) * 2.1;
   const rgba = [0, 0, 0];
   const reach = 34;
   const face = makePix(HEAD_BOX, HEAD_BOX), rest = makePix(HEAD_BOX, HEAD_BOX);
@@ -790,28 +793,30 @@ function drawDragonHead(p: Pix, x: number, y: number, angle: number, time: numbe
     if (!sampleHead(layers.mane, lx - wave - beard, ly - wave * .35, rgba)) continue;
     rest.data[i] = rgba[0]!; rest.data[i + 1] = rgba[1]!; rest.data[i + 2] = rgba[2]!; rest.data[i + 3] = 255;
   }
+  const at = (lx: number, ly: number): Point => [half + lx * c - ly * s * roll, half + lx * s + ly * c * roll];
+  const whisker = (target: Pix, p0: Point, p1: Point, p2: Point, p3: Point, sway: number, color: string): void => {
+    for (let k = 0; k <= 32; k++) {
+      const t = k / 32, u = 1 - t;
+      const [wx, wy] = at(
+        u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+        u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * (p3[1] + sway),
+      );
+      // The tip moves most; the root stays anchored to the muzzle like a real flexible barbel.
+      const wave = Math.sin(time * 2.1 + t * 2.4) * t * t * sway * .3;
+      const [dx, dy] = at(0, wave);
+      put(target, Math.round(wx + dx - half), Math.round(wy + dy - half) + 1, DR_AMBER);
+      put(target, Math.round(wx + dx - half), Math.round(wy + dy - half), color);
+    }
+  };
   // Each layer is outlined on its own, so the skull stays readable against the mane behind it.
   outline(rest, DR_INK);
   outline(face, DR_INK);
   blit(tmp, rest);
   blit(tmp, face);
 
-  // Two clean whiskers (龙须), painted after the outline pass so they stay 1px hair rather than
-  // becoming a cage of thick outlined tubes in front of the face.
-  const at = (lx: number, ly: number): Point => [half + lx * c - ly * s * roll, half + lx * s + ly * c * roll];
-  const whisker = (p0: Point, p1: Point, p2: Point, p3: Point, sway: number, color: string): void => {
-    for (let k = 0; k <= 28; k++) {
-      const t = k / 28, u = 1 - t;
-      const [wx, wy] = at(
-        u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
-        u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * (p3[1] + sway),
-      );
-      put(tmp, Math.round(wx), Math.round(wy) + 1, DR_INK);
-      put(tmp, Math.round(wx), Math.round(wy), color);
-    }
-  };
-  whisker([24, -3], [30, -7], [34, -12], [30, -16], flow * .7, DR_SHINE);
-  whisker([22, 2], [30, 4], [33, 10], [24, 14], flow2 * .7, DR_HI);
+  // Side view shows one clean whisker, trailing back from the muzzle with the water current.
+  // The far-side whisker is omitted so it cannot read as a second moustache.
+  whisker(tmp, [23, 1], [16, 3], [7, 9], [-4, 8], flow * .65, DR_HI);
 
   blit(p, tmp, Math.round(x - HEAD_BOX / 2), Math.round(y - HEAD_BOX / 2));
 }
@@ -930,7 +935,8 @@ interface Box { x0: number; y0: number; x1: number; y1: number }
 /** The half of the dragon that is behind a column sits in shade, so the wrap reads as depth
  *  instead of two identical gold ribbons crossing each other. */
 function shadeBehind(pix: Pix, box: Box): void {
-  for (let y = box.y0; y < box.y1; y++) {
+  const y0 = Math.max(0, box.y0), y1 = Math.min(pix.h, box.y1);
+  for (let y = y0; y < y1; y++) {
     for (let x = box.x0; x < box.x1; x++) {
       const i = (y * pix.w + x) * 4;
       if (!pix.data[i + 3]) continue;
@@ -939,12 +945,13 @@ function shadeBehind(pix: Pix, box: Box): void {
   }
 }
 
+/** Raster footprint of a pose in world pixels; y may be negative in the transparent band above the tank. */
 function dragonBounds(pose: DragonPose): Box {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const node of pose.nodes) { x0 = Math.min(x0, node.x); y0 = Math.min(y0, node.y); x1 = Math.max(x1, node.x); y1 = Math.max(y1, node.y); }
   return {
     // 44px of padding covers the head (horns, whiskers) and the tail flame beyond the spine nodes.
-    x0: Math.max(0, Math.floor(x0 - 44)), y0: Math.max(0, Math.floor(y0 - 44)),
+    x0: Math.max(0, Math.floor(x0 - 44)), y0: Math.max(-LOFT_LOGICAL, Math.floor(y0 - 44)),
     x1: Math.min(LOGICAL_W, Math.ceil(x1 + 44)), y1: Math.min(LOGICAL_H, Math.ceil(y1 + 44)),
   };
 }
@@ -956,25 +963,33 @@ const dragonLayers: Record<'back' | 'front', DragonLayer> = {
 function dragonLayer(key: 'back' | 'front'): DragonLayer {
   const layer = dragonLayers[key];
   if (!layer.pix) {
-    const canvas = document.createElement('canvas'); canvas.width = LOGICAL_W; canvas.height = LOGICAL_H;
-    const ctx = canvas.getContext('2d')!; const image = ctx.createImageData(LOGICAL_W, LOGICAL_H);
+    // The buffer spans the transparent band above the tank as well, so a dragon that rises out
+    // of the water is rasterised in one piece instead of being shifted and clipped per frame.
+    const height = LOGICAL_H + LOFT_LOGICAL;
+    const canvas = document.createElement('canvas'); canvas.width = LOGICAL_W; canvas.height = height;
+    const ctx = canvas.getContext('2d')!; const image = ctx.createImageData(LOGICAL_W, height);
     layer.canvas = canvas; layer.ctx = ctx; layer.image = image;
-    layer.pix = { w: LOGICAL_W, h: LOGICAL_H, data: image.data };
+    layer.pix = { w: LOGICAL_W, h: height, data: image.data };
   }
   return layer;
 }
 
 /** Paint one depth layer of the dragon (call `back` before the pillars and `front` after them). */
 export function paintDragon(ctx: CanvasRenderingContext2D, pose: DragonPose, layer: 'back' | 'front'): void {
+  // Buffer rows are world rows shifted down by the band height, so negative world y (above the
+  // tank, in the transparent band) lands on valid rows with the same 44px margin all around.
+  const shifted: DragonPose = { ...pose, nodes: pose.nodes.map(node => ({ ...node, y: node.y + LOFT_LOGICAL })) };
   const target = dragonLayer(layer); const pix = target.pix!; const last = target.box;
   if (last) for (let y = last.y0; y < last.y1; y++) pix.data.fill(0, (y * LOGICAL_W + last.x0) * 4, (y * LOGICAL_W + last.x1) * 4);
-  rasterDragon(pose, layer, pix);
-  const box = dragonBounds(pose); target.box = box;
+  rasterDragon(shifted, layer, pix);
+  const world = dragonBounds(pose);
+  const box: Box = { x0: world.x0, y0: world.y0 + LOFT_LOGICAL, x1: world.x1, y1: world.y1 + LOFT_LOGICAL };
+  target.box = box;
   if (layer === 'back') shadeBehind(pix, box);
   const w = Math.max(0, box.x1 - box.x0), h = Math.max(0, box.y1 - box.y0);
   if (!w || !h) return;
   target.ctx!.putImageData(target.image!, 0, 0, box.x0, box.y0, w, h);
-  ctx.drawImage(target.canvas!, box.x0, box.y0, w, h, box.x0, box.y0, w, h);
+  ctx.drawImage(target.canvas!, box.x0, box.y0, w, h, world.x0, world.y0, w, h);
 }
 
 /** Rasterise one dragon layer into a fresh buffer (previews and tests; paintDragon is the live path). */
@@ -2578,6 +2593,71 @@ export function paintNightLights(ctx: CanvasRenderingContext2D, t: number, night
     ctx.fillStyle = `rgba(255,214,120,${0.22 * brightness})`;
     ctx.fillRect(x - 1, y, 1, 2); ctx.fillRect(x + 2, y, 1, 2); ctx.fillRect(x, y - 1, 2, 1); ctx.fillRect(x, y + 2, 2, 1);
   }
+}
+
+/**
+ * Pixel night lamp body (hanging amber lamp). `level` 0..2: 0 = off (nothing
+ * drawn), 1 = full night glow, above 1 = extra-bright focus boost. Stepped
+ * pixel blocks only: no blur, no gradients.
+ */
+export function paintLanternBody(ctx: CanvasRenderingContext2D, level: number, time: number, reduced: boolean): void {
+  if (!(level > 0.01)) return;
+  const x = LAMP.x, y = LAMP.y;
+  const core = Math.min(1, level);
+  const pulse = reduced ? 1 : 0.92 + 0.08 * Math.sin(time * 2.3);
+  // Bracket: a short chain from the waterline and a small hanger.
+  ctx.fillStyle = 'rgba(26,24,48,.85)';
+  ctx.fillRect(x - 1, y - 22, 2, 9);
+  ctx.fillRect(x - 4, y - 14, 8, 1);
+  // Cap.
+  ctx.fillStyle = '#3a2c46';
+  ctx.fillRect(x - 5, y - 13, 10, 2);
+  // Amber glass.
+  ctx.fillStyle = `rgba(255,${Math.round(196 + 34 * core)},${Math.round(104 + 66 * core)},${Math.min(1, .58 + .42 * core) * pulse})`;
+  ctx.fillRect(x - 4, y - 11, 8, 9);
+  // Inner flame.
+  ctx.fillStyle = `rgba(255,248,220,${Math.min(1, .62 + .38 * core) * pulse})`;
+  ctx.fillRect(x - 2, y - 9, 4, 5);
+  ctx.fillRect(x - 1, y - 10, 2, 1);
+  // Base.
+  ctx.fillStyle = '#3a2c46';
+  ctx.fillRect(x - 5, y - 2, 10, 2);
+  ctx.fillRect(x - 2, y, 4, 1);
+}
+
+/**
+ * Stepped halo around the night lamp. Drawn after the night tint so the dark
+ * overlay cannot swallow the light. Only pixel-aligned rectangles.
+ */
+export function paintLanternGlow(ctx: CanvasRenderingContext2D, level: number, time: number, reduced: boolean): void {
+  if (!(level > 0.01)) return;
+  const x = LAMP.x, y = LAMP.y - 6;
+  const lv = Math.min(2, level);
+  const flicker = reduced ? 1 : 0.9 + 0.1 * Math.sin(time * 1.7 + 0.6);
+  const rings: readonly (readonly [number, number, string])[] = [
+    [30, 0.05, '#ffd489'], [21, 0.075, '#ffd489'], [14, 0.11, '#ffe2a8'], [8, 0.16, '#fff0c8'],
+  ];
+  for (const [r, a, color] of rings) {
+    ctx.fillStyle = rgba(color, Math.min(0.5, a * lv * flicker));
+    const band = Math.max(2, Math.round(r * 0.35));
+    const edge = Math.max(2, Math.round(r * 0.3));
+    ctx.fillRect(x - r, y - r * 0.55, r * 2, band);
+    ctx.fillRect(x - r, y + r * 0.25, r * 2, band);
+    ctx.fillRect(x - r, y - Math.round(r * 0.3), edge, band);
+    ctx.fillRect(x + r - edge, y - Math.round(r * 0.3), edge, band);
+  }
+  if (lv > 1.15) {
+    const extra = Math.min(1, lv - 1.15);
+    ctx.fillStyle = rgba('#fff3cf', 0.10 * extra * flicker);
+    ctx.fillRect(x - 40, y - 6, 80, 12);
+    ctx.fillRect(x - 6, y - 36, 12, 72);
+  }
+}
+
+/** Both passes together (convenience for previews and tests). */
+export function paintLantern(ctx: CanvasRenderingContext2D, level: number, time: number, reduced: boolean): void {
+  paintLanternGlow(ctx, level, time, reduced);
+  paintLanternBody(ctx, level, time, reduced);
 }
 
 /* ------------------------------------------------------------------ *

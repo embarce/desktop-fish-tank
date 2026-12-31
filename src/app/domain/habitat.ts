@@ -138,7 +138,9 @@ export function creatureClimate(state: HabitatState, reducedMotion: boolean, kin
   const tidePace = tideStage === 'critical' ? .82 : tideStage === 'low' ? .92 : 1;
   const isPuffer = kind === 'puffer';
   const isTurtle = kind === 'turtle-green' || kind === 'turtle-amber';
-  const flowPaceSpecies = isPuffer ? 1 + (flowPace - 1) * .6 : isTurtle ? 1 + (flowPace - 1) * .4 : flowPace;
+  // A long-bodied dragon should keep its measured glide even when CPU load makes
+  // the rest of the tank's current surge. Faster propulsion makes its turns fold.
+  const flowPaceSpecies = kind === 'dragon' ? 1 : isPuffer ? 1 + (flowPace - 1) * .6 : isTurtle ? 1 + (flowPace - 1) * .4 : flowPace;
   const pace = Math.min(1.60, Math.max(.30, flowPaceSpecies * pressurePace * heatPace * tidePace * (reducedMotion ? .30 : 1)));
   const heatDepthBase = heatStage === 'boiling' ? 10 : heatStage === 'hot' ? 5 : 0;
   const tideDepth = tideStage === 'critical' ? 8 : tideStage === 'low' ? 5 : 0;

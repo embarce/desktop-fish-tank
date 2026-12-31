@@ -1,24 +1,26 @@
 import { expect, test } from '@playwright/test';
 
+// The main canvas includes the 40-logical-px upper activity band above the 320×280 tank.
+const LOFT = 40;
 const at = (box: { x: number; y: number; width: number; height: number }, lx: number, ly: number) => ({
   x: box.x + lx / 320 * box.width,
-  y: box.y + ly / 280 * box.height,
+  y: box.y + (ly + LOFT) / (280 + LOFT) * box.height,
 });
 
 test('the conch has one generous hit square at both scales and never steals scenery interactions', async ({ browser }) => {
   for (const scale of [0.5, 1]) {
-    const context = await browser.newContext({ viewport: { width: 640, height: 560 }, deviceScaleFactor: 1 });
+    const context = await browser.newContext({ viewport: { width: 640, height: 714 }, deviceScaleFactor: 1 });
     const page = await context.newPage();
     await page.addInitScript(scale => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: scale })), scale);
     await page.goto('/'); await page.evaluate(() => document.fonts.ready);
-    const box = (await page.locator('.aquarium canvas').boundingBox())!;
+    const box = (await page.locator('.aquarium canvas:not(.pixi-atmosphere)').boundingBox())!;
     const tag = page.locator('.weather-tag');
-    await page.mouse.move(at(box, 104, 212).x, at(box, 104, 212).y);
+    await page.mouse.move(at(box, 286, 254).x, at(box, 286, 254).y);
     await expect(tag).toHaveText('神奇海螺 · 轻点问一句');
     const conchBox = await page.locator('.conch-hit').boundingBox();
     expect(conchBox).not.toBeNull();
     expect(conchBox!.width).toBeCloseTo(40 * (box.width / 320), 1);
-    expect(conchBox!.height).toBeCloseTo(40 * (box.height / 280), 1);
+    expect(conchBox!.height).toBeCloseTo(40 * (box.height / (280 + LOFT)), 1);
     // Nearby scenery keeps its own labels and hit targets.
     await page.mouse.move(at(box, 164, 224).x, at(box, 164, 224).y);
     await expect(tag).toHaveText(/^石洞.*TIDE CAVE$/);
@@ -26,7 +28,11 @@ test('the conch has one generous hit square at both scales and never steals scen
     await expect(tag).toHaveText(/^海草.*KELP GROVE$/);
     await page.mouse.move(at(box, 247, 196).x, at(box, 247, 196).y);
     await expect(tag).toHaveText(/^粉珊瑚.*PINK CORAL$/);
-    await page.mouse.move(at(box, 136, 150).x, at(box, 136, 150).y);
+    // The ruin pillar stays buried until 阿曜 coils: open water above it is ordinary water, while
+    // the low stone base in the sand still answers with the pillar's label.
+    await page.mouse.move(at(box, 206, 150).x, at(box, 206, 150).y);
+    await expect(tag).not.toHaveText('盘龙柱 · DRAGON PILLAR');
+    await page.mouse.move(at(box, 206, 242).x, at(box, 206, 242).y);
     await expect(tag).toHaveText('盘龙柱 · DRAGON PILLAR');
     await context.close();
   }
@@ -63,6 +69,17 @@ test('unconfigured conch opens only guidance and sends no request; 去设置 lan
   const stored = await page.evaluate(() => JSON.stringify(localStorage));
   expect(stored).not.toContain('sk-demo-should-never-be-saved');
   await page.screenshot({ path: '.qa/conch-settings.png' });
+});
+
+test('the dismissed conch discovery hint stays dismissed across a reload', async ({ page }) => {
+  await page.goto('/');
+  const hint = page.locator('.conch-hint');
+  await expect(hint).toBeVisible({ timeout: 10_000 });
+  await hint.locator('.conch-hint-x').click();
+  await expect(hint).toBeHidden();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-conch-hint') ?? '{}').dismissed)).toBe(true);
+  await page.reload();
+  await expect(hint).toBeHidden();
 });
 
 test('demo conversation respects 500 chars, IME, Shift+Enter, cancel, copy, new conversation and close', async ({ page, context }) => {
@@ -147,7 +164,7 @@ test('the conch window fits 380×500 with named controls and no horizontal overf
   await page.goto('/?conchDemo=1'); await page.evaluate(() => document.fonts.ready);
   await page.locator('.conch-hit').click();
   const dims = await page.locator('.conch-window').evaluate(node => ({ w: node.clientWidth, h: node.clientHeight, scroll: node.scrollWidth, client: node.clientWidth }));
-  expect(dims.w).toBe(376); expect(dims.h).toBe(496); // 380×500 including 2px borders
+  expect(dims.w).toBe(378); expect(dims.h).toBe(498); // 380×500 including 1px borders
   expect(dims.scroll).toBeLessThanOrEqual(dims.client);
   const unlabeled = await page.locator('.conch-window button:visible').evaluateAll(nodes => nodes.filter(node => !(node.getAttribute('aria-label') ?? node.textContent ?? '').trim()).length);
   expect(unlabeled).toBe(0);

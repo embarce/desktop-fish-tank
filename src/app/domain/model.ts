@@ -25,9 +25,19 @@ export type ShelfOrigin = 'bulk' | 'single' | 'bookmark';
 export interface ShelvedFile { id: number; name: string; category: FileCategory; size: number | null; origin: ShelfOrigin; needsPermission: boolean; }
 export interface ShelfUpdate { shelf: ShelvedFile[]; skipped: number; }
 export interface TransferProgress { id: number; done: number; total: number; state: 'ready' | 'copying' | 'done' | 'error' | 'cancelled'; }
-export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'fog' | 'snow' | 'wind' | 'storm';
+export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'fog' | 'snow' | 'wind' | 'storm' | 'unknown';
+export interface WeatherPlace { name: string; admin1: string; country: string; latitude: number; longitude: number; }
+/** Normalised weather reading from the native layer (cached locally; older than 6 h counts as unknown). */
+export interface WeatherState {
+  kind: WeatherKind; intensity: number; isDay: boolean;
+  temperatureC: number | null; place: WeatherPlace | null; fetchedAtSecs: number;
+}
 export interface Environment { weather: WeatherKind | null; hint: string | null; updatedAt: string; }
 export type Mode = 'float' | 'shelved';
+/** How lively the pointer interactions are. 'quiet' keeps only looking up and the lamp. */
+export type InteractionIntensity = 'quiet' | 'standard' | 'active';
+/** Where the weather place came from: IP coarse lookup / manual search / authorized precise location. */
+export type LocationSource = 'ip' | 'manual' | 'precise';
 export type LanguagePreference = 'system' | 'zh-CN' | 'en';
 export type ResolvedLocale = 'zh-CN' | 'en';
 /** Resident species available for the tank, grouped for the settings picker. The dragon-seed koi is the
@@ -152,6 +162,16 @@ export interface Settings {
   showWater: boolean;
   /** Whether the bitmap clock and the time in the status line are shown. */
   showClock: boolean;
+  /** Whether the night lamp lights up from 21:00 and fades out by 06:00. Purely visual: residents stay awake. */
+  nightLamp: boolean;
+  /** Pointer-play liveliness: quiet / standard / active. */
+  interactionIntensity: InteractionIntensity;
+  /** Local tank rapport behaviour: closer fish as you feed / greet / invite them. Never shown as progress. */
+  rapportBehavior: boolean;
+  /** Use an IP-based city lookup (ipwho.is / ipinfo.io) when no place is known yet. City-level only; sends the IP to that service. */
+  autoLocateIp: boolean;
+  /** Which way the current weather place was chosen; display + avoids re-locating over a manual/precise choice. */
+  locationSource: LocationSource;
   /** Whether the top-right toolbar (rail toggle + drag grip) is hidden until the pointer reaches its corner. */
   topBarHidden: boolean;
   /** UI language preference. `system` follows the OS preferred-language list. */

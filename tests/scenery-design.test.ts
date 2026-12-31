@@ -60,7 +60,7 @@ describe('scenery schemes', () => {
   it('moves and cancels functional objects without taking down ecological spots', () => {
     const workspace = defaultSceneryWorkspace(DAY);
     const design = workspace.designs[0]!;
-    expect(sceneryConch(design)?.x).toBe(94);
+    expect(sceneryConch(design)?.x).toBe(276);
     expect(sceneryPillars(design).map(item => item.x)).toEqual([206]);
     const moved = { ...design, objects: design.objects.map(item => item.kind === 'conch' ? { ...item, enabled: false } : item.kind === 'pillar-west' ? { ...item, x: 112 } : item) };
     expect(sceneryConch(moved)).toBeUndefined();
@@ -69,7 +69,16 @@ describe('scenery schemes', () => {
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     pond.setPillars([]);
     expect(pond.tap(206, 150).kind).toBe('water');
+    expect(pond.tap(206, 242).kind).toBe('water');
     pond.setPillars(sceneryPillars({ ...moved, objects: moved.objects.map(item => item.kind === 'pillar-west' ? { ...item, enabled: true } : item) }));
-    expect(pond.tap(112, 150)).toMatchObject({ kind: 'pillar', action: 'summoned' });
+    expect(pond.tap(112, 242)).toMatchObject({ kind: 'pillar', action: 'summoned' });
+  });
+
+  it('upgrades the original saved conch position to the new sand location', () => {
+    const oldWorkspace = defaultSceneryWorkspace(DAY);
+    oldWorkspace.designs[0]!.objects = oldWorkspace.designs[0]!.objects.map(item => item.kind === 'conch' ? { ...item, x: 94, y: 204 } : item);
+    const normalized = normalizeSceneryWorkspace(oldWorkspace);
+    expect(sceneryConch(normalized.designs[0]!)?.x).toBe(276);
+    expect(sceneryConch(normalized.designs[0]!)?.y).toBe(246);
   });
 });

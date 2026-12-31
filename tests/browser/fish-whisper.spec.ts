@@ -20,6 +20,10 @@ test('local fish inner voice appears with an attention motion when the model is 
   await expect(bubble).toHaveAttribute('data-source', 'local');
   await expect(bubble).toHaveClass(/show/);
   await expect(bubble.locator('.fish-whisper-copy')).not.toBeEmpty();
+  const bubbleBox = (await bubble.boundingBox())!;
+  const aquariumBox = (await page.locator('.aquarium canvas:not(.pixi-atmosphere)').boundingBox())!;
+  expect(bubbleBox.y).toBeGreaterThanOrEqual(aquariumBox.y);
+  expect(bubbleBox.y + bubbleBox.height).toBeLessThanOrEqual(aquariumBox.y + aquariumBox.height);
   expect(await bubble.locator('.fish-whisper-icon').evaluate(el => getComputedStyle(el).animationName)).toBe('whisperFish');
   expect(requests).toEqual([]);
 });

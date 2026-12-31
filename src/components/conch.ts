@@ -121,7 +121,7 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
       const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
       const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
       const ctx = canvas.getContext('2d')!;
-      ctx.fillStyle = '#0a2128'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#081521'; ctx.fillRect(0, 0, w, h);
       ctx.drawImage(bitmap, 0, 0, w, h);
       let data = canvas.toDataURL('image/jpeg', 0.82);
       if (data.length > 1_420_000) data = canvas.toDataURL('image/jpeg', 0.58);
@@ -437,88 +437,88 @@ export async function mountConch(root: HTMLElement, options: { preview?: boolean
 function mockStatusFallback(): ConchStatus { return { configured: false, baseUrl: null, model: null, maxTokens: 2048, temperature: null, state: 'unconfigured', note: null }; }
 
 const css = `
-/* ---- Magic conch: 380×500 deep-sea pixel window, same skin as settings ---- */
-html[data-view='conch'], html[data-view='conch'] body { background: var(--sea-900); color-scheme: dark; }
-.conch-window { width: 380px; height: 500px; display: flex; flex-direction: column; overflow: hidden; color: var(--cream-100); font-family: var(--font-ui); background-color: var(--sea-900); background-image: linear-gradient(90deg, #ffffff07 1px, transparent 1px), linear-gradient(#ffffff07 1px, transparent 1px); background-size: 16px 16px; border: 2px solid var(--sea-600); border-radius: 0; box-shadow: inset 0 0 0 3px #071a20, 4px 4px 0 var(--sea-950); }
+/* ---- Magic conch: 380×500 deep-sea window, rounded glass surfaces ---- */
+html[data-view='conch'], html[data-view='conch'] body { background: var(--abyss-950); color-scheme: dark; }
+.conch-window { width: 380px; height: 500px; display: flex; flex-direction: column; overflow: hidden; color: var(--salt-100); font-family: var(--font-ui); background: linear-gradient(180deg, rgba(20, 44, 63, .97), rgba(10, 25, 38, .99)); border: 1px solid var(--line-2); border-radius: var(--radius-xl); box-shadow: var(--shadow-3), inset 0 1px 0 rgba(255, 255, 255, .04); }
 .conch-preview { position: fixed; left: 18px; top: 18px; z-index: 40; }
-.conch-titlebar { height: 54px; flex: 0 0 54px; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; border-bottom: 2px solid var(--sea-600); box-shadow: 0 2px 0 #04161b; user-select: none; cursor: grab; }
+.conch-titlebar { height: 56px; flex: 0 0 56px; display: flex; align-items: center; gap: 9px; padding: 0 12px; border-bottom: 1px solid var(--line-1); background: rgba(8, 21, 33, .5); user-select: none; cursor: grab; }
 .conch-titlebar:active { cursor: grabbing; }
 .conch-mark { display: block; width: 32px; height: 32px; flex-shrink: 0; line-height: 0; }
 .conch-mark svg { display: block; width: 32px; height: 32px; }
-.conch-dot { width: 6px; height: 6px; flex-shrink: 0; background: var(--mist-400); box-shadow: 0 0 0 2px #0a2128; }
-.conch-dot[data-state='connected'] { background: var(--mint-300); box-shadow: 0 0 0 2px #93e6cd33; }
-.conch-dot[data-state='needs-check'] { background: var(--coral-400); box-shadow: 0 0 0 2px #f07a8633; }
+.conch-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--tide-400); box-shadow: 0 0 0 3px rgba(125, 148, 163, .16); }
+.conch-dot[data-state='connected'] { background: var(--reef-300); box-shadow: 0 0 0 3px rgba(140, 217, 209, .18); }
+.conch-dot[data-state='needs-check'] { background: var(--coral-400); box-shadow: 0 0 0 3px rgba(240, 138, 114, .2); }
 .conch-lockup { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.conch-lockup strong { font: 600 14px/1.2 var(--font-ui); letter-spacing: 1.5px; color: var(--cream-100); }
-.conch-lockup small { font: 400 7px/1 var(--font-pixel); letter-spacing: 1px; color: var(--mint-300); white-space: nowrap; }
-.conch-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
-.conch-tool, .conch-icon-btn { appearance: none; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--cream-200); border-radius: 0; box-shadow: 2px 2px 0 var(--sea-950); cursor: pointer; }
-.conch-tool { height: 28px; padding: 0 8px; font: 550 10px/1 var(--font-ui); letter-spacing: .4px; white-space: nowrap; }
+.conch-lockup strong { font: 600 14px/1.2 var(--font-ui); letter-spacing: .04em; color: var(--salt-100); }
+.conch-lockup small { font: 500 8.5px/1 var(--font-pixel); letter-spacing: 1.2px; color: var(--ocean-400); white-space: nowrap; }
+.conch-actions { margin-left: auto; display: flex; align-items: center; gap: 5px; }
+.conch-tool, .conch-icon-btn { appearance: none; border: 1px solid var(--line-2); background: rgba(24, 54, 74, .5); color: var(--tide-300); border-radius: var(--radius-sm); cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease; }
+.conch-tool { height: 28px; padding: 0 9px; font: 550 10.5px/1 var(--font-ui); letter-spacing: .02em; white-space: nowrap; }
 .conch-tool[hidden] { display: none; }
 .conch-icon-btn { width: 28px; height: 28px; padding: 6px; display: grid; place-items: center; }
 .conch-icon-btn .icon { width: 14px; height: 14px; display: block; }
-.conch-tool:hover, .conch-icon-btn:hover { background: var(--sea-800); border-color: var(--gold-300); color: var(--gold-200); }
-.conch-tool:active, .conch-icon-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--sea-950); }
-.conch-close:hover { background: var(--gold-300); color: var(--sea-900); }
+.conch-tool:hover, .conch-icon-btn:hover { background: var(--ocean-tint); border-color: rgba(84, 185, 211, .5); color: var(--salt-100); }
+.conch-tool:active, .conch-icon-btn:active { transform: translateY(1px); }
+.conch-close:hover { background: var(--coral-tint); border-color: rgba(240, 138, 114, .45); color: #f7b8a9; }
 
-.conch-messages { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 16px 14px; scrollbar-width: thin; scrollbar-color: var(--sea-500) transparent; }
-.conch-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 0 24px; text-align: center; font: 12px/1.8 var(--font-ui); letter-spacing: .6px; color: var(--mist-400); pointer-events: none; }
+.conch-messages { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 16px 14px; scrollbar-width: thin; scrollbar-color: rgba(140, 217, 209, .22) transparent; }
+.conch-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 0 26px; text-align: center; font: 12px/1.8 var(--font-ui); letter-spacing: .03em; color: var(--tide-400); pointer-events: none; }
 .conch-empty[hidden] { display: none; }
-.conch-guide { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 0 30px; text-align: center; }
+.conch-guide { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 0 28px; text-align: center; }
 .conch-guide[hidden] { display: none; }
-.guide-glyph { width: 42px; height: 42px; display: grid; place-items: center; border: 2px solid var(--gold-300); background: #f2ca8412; color: var(--gold-300); font: 600 20px/1 var(--font-ui); box-shadow: 3px 3px 0 var(--sea-950); }
-.conch-guide p { margin: 0; font: 11.5px/1.85 var(--font-ui); color: var(--mist-300); }
-.guide-title { color: var(--cream-200) !important; }
-.guide-steps { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 4px; font: 11px/1.7 var(--font-ui); color: var(--mist-300); text-align: left; }
-.guide-steps b { color: var(--gold-200); font-weight: 600; }
-.conch-truncated { align-self: flex-start; display: flex; align-items: center; gap: 8px; padding: 5px 9px; background: #24343a; border: 1px dashed var(--gold-300); font: 10.5px/1.5 var(--font-ui); color: var(--mist-300); }
-.conch-truncated-btn { border: 1px solid var(--gold-300); background: transparent; color: var(--gold-200); padding: 3px 8px; border-radius: 0; font: 10px/1.3 var(--font-ui); cursor: pointer; white-space: nowrap; }
-.conch-truncated-btn:hover { background: #f2ca8422; }
-.conch-guide-btn { border: 2px solid var(--gold-200); background: var(--gold-300); color: var(--sea-900); border-radius: 0; padding: 7px 16px; font: 600 12px var(--font-ui); letter-spacing: .5px; box-shadow: 3px 3px 0 var(--gold-700); cursor: pointer; }
-.conch-guide-btn:hover { background: var(--gold-200); }
-.conch-guide-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--gold-700); }
+.guide-glyph { width: 44px; height: 44px; display: grid; place-items: center; border: 1px solid rgba(84, 185, 211, .45); border-radius: 14px; background: var(--ocean-tint); color: var(--ocean-400); font: 600 20px/1 var(--font-ui); }
+.conch-guide p { margin: 0; font: 11.5px/1.85 var(--font-ui); color: var(--tide-300); }
+.guide-title { color: var(--salt-100) !important; font-weight: 550; }
+.guide-steps { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 4px; font: 11px/1.7 var(--font-ui); color: var(--tide-300); text-align: left; }
+.guide-steps b { color: var(--reef-300); font-weight: 600; }
+.conch-truncated { align-self: flex-start; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--pearl-tint); border: 1px dashed rgba(233, 196, 122, .45); border-radius: var(--radius-sm); font: 10.5px/1.5 var(--font-ui); color: var(--tide-300); }
+.conch-truncated-btn { border: 1px solid rgba(233, 196, 122, .5); background: transparent; color: var(--pearl-300); padding: 3px 8px; border-radius: 6px; font: 10px/1.3 var(--font-ui); cursor: pointer; white-space: nowrap; transition: background .14s ease; }
+.conch-truncated-btn:hover { background: var(--pearl-tint); }
+.conch-guide-btn { border: 1px solid rgba(255, 255, 255, .14); background: var(--ocean-500); color: var(--abyss-950); border-radius: var(--radius-sm); padding: 8px 18px; font: 600 12px var(--font-ui); letter-spacing: .02em; box-shadow: 0 1px 2px rgba(2, 10, 18, .4), inset 0 1px 0 rgba(255, 255, 255, .25); cursor: pointer; transition: background .14s ease, transform .1s ease; }
+.conch-guide-btn:hover { background: var(--ocean-400); }
+.conch-guide-btn:active { transform: translateY(1px); }
 .conch-rows { display: flex; flex-direction: column; gap: 10px; }
-.conch-bubble { max-width: 88%; padding: 8px 11px; border: 2px solid var(--sea-700); border-radius: 0; box-shadow: 2px 2px 0 var(--sea-950); font: 12px/1.75 var(--font-ui); overflow-wrap: anywhere; white-space: pre-wrap; }
-.conch-bubble.from-user { align-self: flex-end; min-width: 100px; background: var(--sea-800); border-color: var(--sea-500); color: var(--cream-100); }
-.conch-bubble.from-conch { align-self: flex-start; background: var(--sea-850); border-color: var(--gold-700); color: var(--cream-200); }
+.conch-bubble { max-width: 88%; padding: 9px 12px; border: 1px solid var(--line-1); border-radius: 14px; font: 12.5px/1.7 var(--font-ui); overflow-wrap: anywhere; white-space: pre-wrap; }
+.conch-bubble.from-user { align-self: flex-end; min-width: 96px; background: rgba(84, 185, 211, .16); border-color: rgba(84, 185, 211, .4); color: var(--salt-100); border-bottom-right-radius: 5px; }
+.conch-bubble.from-conch { align-self: flex-start; background: rgba(16, 36, 53, .88); border-color: var(--line-2); color: var(--salt-200); border-bottom-left-radius: 5px; }
 .conch-bubble-text { margin: 0; }
-.conch-bubble-images { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
-.conch-bubble-images img { display: block; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--sea-600); background: var(--sea-950); }
+.conch-bubble-images { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.conch-bubble-images img { display: block; width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line-2); border-radius: 8px; background: var(--abyss-950); }
 .conch-drafts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 8px; }
 .conch-drafts[hidden] { display: none; }
 .conch-draft { position: relative; display: block; padding-bottom: 6px; }
-.conch-draft img { display: block; width: 48px; height: 48px; object-fit: cover; border: 1px solid var(--gold-300); }
-.conch-draft-x { position: absolute; right: -4px; top: -4px; width: 18px; height: 18px; padding: 0; border: 1px solid var(--gold-300); background: var(--sea-950); color: var(--gold-200); font: 12px/1 var(--font-ui); cursor: pointer; }
-.conch-draft-x:hover { background: var(--coral-400); color: var(--sea-950); }
-.conch-attach { flex-shrink: 0; width: 28px; height: 28px; padding: 6px; display: grid; place-items: center; border: 2px solid var(--sea-600); background: var(--sea-850); color: var(--gold-300); border-radius: 0; box-shadow: 2px 2px 0 var(--sea-950); cursor: pointer; }
+.conch-draft img { display: block; width: 48px; height: 48px; object-fit: cover; border: 1px solid var(--line-2); border-radius: 8px; }
+.conch-draft-x { position: absolute; right: -5px; top: -5px; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line-2); border-radius: 50%; background: var(--abyss-900); color: var(--salt-200); font: 12px/1 var(--font-ui); cursor: pointer; }
+.conch-draft-x:hover { background: var(--coral-400); border-color: var(--coral-400); color: var(--abyss-950); }
+.conch-attach { flex-shrink: 0; width: 30px; height: 30px; padding: 7px; display: grid; place-items: center; border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: rgba(24, 54, 74, .5); color: var(--tide-300); cursor: pointer; transition: background .14s ease, border-color .14s ease, color .14s ease; }
 .conch-attach .icon { width: 14px; height: 14px; display: block; }
-.conch-attach:hover:not(:disabled) { background: var(--sea-800); border-color: var(--gold-300); color: var(--gold-200); }
-.conch-copy { display: block; margin: 5px 0 0 auto; padding: 2px 0 0; border: 0; border-top: 1px solid #f2ca8440; background: none; color: var(--mist-400); font: 10px/1.4 var(--font-ui); letter-spacing: .3px; cursor: pointer; }
-.conch-copy:hover { color: var(--gold-200); }
-.conch-error { align-self: stretch; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; background: #2a151a; border: 2px solid var(--coral-400); box-shadow: 2px 2px 0 var(--sea-950); font: 10.5px/1.55 var(--font-ui); color: #f9c9cd; }
-.conch-error-btn { flex-shrink: 0; padding: 3px 8px; border: 1px solid var(--coral-400); background: #3d1e25; color: #ffe6ab; border-radius: 0; font: 10px/1.4 var(--font-ui); cursor: pointer; }
-.conch-error-btn:hover { background: #5b2b35; }
+.conch-attach:hover:not(:disabled) { background: var(--ocean-tint); border-color: rgba(84, 185, 211, .5); color: var(--salt-100); }
+.conch-copy { display: block; margin: 6px 0 0 auto; padding: 2px 0 0; border: 0; border-top: 1px solid rgba(84, 185, 211, .22); background: none; color: var(--tide-400); font: 10px/1.4 var(--font-ui); letter-spacing: .02em; cursor: pointer; transition: color .14s ease; }
+.conch-copy:hover { color: var(--ocean-400); }
+.conch-error { align-self: stretch; display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 8px 10px; background: var(--coral-tint); border: 1px solid rgba(240, 138, 114, .45); border-radius: var(--radius-md); font: 10.5px/1.55 var(--font-ui); color: #f7b8a9; }
+.conch-error-btn { flex-shrink: 0; padding: 4px 9px; border: 1px solid rgba(240, 138, 114, .55); background: rgba(240, 138, 114, .12); color: #ffd9cf; border-radius: 6px; font: 500 10px/1.4 var(--font-ui); cursor: pointer; transition: background .14s ease; }
+.conch-error-btn:hover { background: rgba(240, 138, 114, .24); }
 
-.conch-foot { flex: 0 0 auto; padding: 10px 12px 11px; border-top: 2px solid var(--sea-600); background: #071d23; }
-.conch-input-wrap { border: 2px solid var(--sea-600); background: var(--sea-950); box-shadow: inset 2px 2px 0 #04151a; }
-.conch-input-wrap:focus-within { border-color: var(--gold-300); }
-.conch-input { display: block; width: 100%; height: 62px; resize: none; border: 0; outline: none; padding: 8px 10px; background: transparent; color: var(--cream-100); font: 12px/1.65 var(--font-ui); }
-.conch-input::placeholder { color: #6f9188; }
+.conch-foot { flex: 0 0 auto; padding: 10px 12px 11px; border-top: 1px solid var(--line-1); background: rgba(8, 21, 33, .55); }
+.conch-input-wrap { border: 1px solid var(--line-2); border-radius: var(--radius-md); background: rgba(8, 21, 33, .75); transition: border-color .14s ease, box-shadow .14s ease; }
+.conch-input-wrap:focus-within { border-color: var(--ocean-500); box-shadow: var(--focus-ring); }
+.conch-input { display: block; width: 100%; height: 62px; resize: none; border: 0; outline: none; padding: 9px 11px; background: transparent; color: var(--salt-100); font: 12.5px/1.65 var(--font-ui); }
+.conch-input::placeholder { color: var(--tide-400); }
 .conch-input:disabled { opacity: .5; }
-.conch-controls { display: flex; align-items: center; gap: 8px; min-height: 38px; }
-.conch-status-line { flex: 1; min-width: 0; font: 10.5px/1.4 var(--font-ui); color: var(--mint-300); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.conch-dots { display: inline-flex; gap: 2px; margin-left: 2px; vertical-align: middle; }
-.conch-dots i { width: 3px; height: 3px; background: var(--mint-300); animation: conch-dot 1.05s steps(2) infinite; }
+.conch-controls { display: flex; align-items: center; gap: 8px; min-height: 38px; margin-top: 4px; }
+.conch-status-line { flex: 1; min-width: 0; font: 10.5px/1.4 var(--font-ui); color: var(--reef-300); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conch-dots { display: inline-flex; gap: 3px; margin-left: 3px; vertical-align: middle; }
+.conch-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--reef-300); animation: conch-dot 1.05s ease-in-out infinite; }
 .conch-dots i:nth-child(2) { animation-delay: .18s; }
 .conch-dots i:nth-child(3) { animation-delay: .36s; }
-@keyframes conch-dot { 0%, 60% { opacity: .25; } 61%, 100% { opacity: 1; } }
-.conch-cancel { border: 1px solid var(--sea-600); background: transparent; color: var(--mist-300); padding: 4px 7px; border-radius: 0; font: 10px/1.2 var(--font-ui); cursor: pointer; white-space: nowrap; }
-.conch-cancel:hover { color: var(--coral-400); border-color: var(--coral-400); }
+@keyframes conch-dot { 0%, 60% { opacity: .3; transform: translateY(0); } 61%, 100% { opacity: 1; transform: translateY(-1px); } }
+.conch-cancel { border: 1px solid var(--line-2); background: transparent; color: var(--tide-300); padding: 4px 8px; border-radius: 6px; font: 10px/1.2 var(--font-ui); cursor: pointer; white-space: nowrap; transition: color .14s ease, border-color .14s ease; }
+.conch-cancel:hover { color: var(--coral-400); border-color: rgba(240, 138, 114, .5); }
 .conch-cancel[hidden] { display: none; }
-.conch-count { font: 400 8px/1 var(--font-pixel); color: var(--mist-400); letter-spacing: .3px; white-space: nowrap; }
-.conch-send { border: 2px solid var(--gold-200); background: var(--gold-300); color: var(--sea-900); border-radius: 0; padding: 6px 12px; font: 600 11px/1.2 var(--font-ui); letter-spacing: .5px; box-shadow: 2px 2px 0 var(--gold-700); cursor: pointer; white-space: nowrap; }
-.conch-send:hover:not(:disabled) { background: var(--gold-200); }
-.conch-send:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--gold-700); }
-.conch-privacy { margin: 6px 0 0; font: 9.5px/1.5 var(--font-ui); color: var(--mist-400); letter-spacing: .2px; }
+.conch-count { font: 400 8.5px/1 var(--font-pixel); color: var(--tide-400); letter-spacing: .3px; white-space: nowrap; }
+.conch-send { border: 1px solid rgba(255, 255, 255, .14); background: var(--ocean-500); color: var(--abyss-950); border-radius: var(--radius-sm); padding: 7px 13px; font: 600 11.5px/1.2 var(--font-ui); letter-spacing: .02em; box-shadow: 0 1px 2px rgba(2, 10, 18, .4), inset 0 1px 0 rgba(255, 255, 255, .25); cursor: pointer; white-space: nowrap; transition: background .14s ease, transform .1s ease; }
+.conch-send:hover:not(:disabled) { background: var(--ocean-400); }
+.conch-send:active:not(:disabled) { transform: translateY(1px); }
+.conch-privacy { margin: 6px 0 0; font: 9.5px/1.5 var(--font-ui); color: var(--tide-400); letter-spacing: .01em; }
 @media (prefers-reduced-motion: reduce) { .conch-dots i { animation: none; } .conch-tool, .conch-icon-btn, .conch-send, .conch-guide-btn { transition: none; } }
 `;

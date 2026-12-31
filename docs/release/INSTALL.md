@@ -12,7 +12,7 @@
 | macOS | macOS 12+，Apple Silicon（arm64）原生；Intel Mac 需安装 [Rosetta 2](https://support.apple.com/HT211861) 或自行构建 x86_64 包 |
 | Windows | Windows 10/11 64 位，需 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 一般已内置） |
 
-应用默认不申请辅助功能、屏幕录制或管理员权限；系统状态采样、透明窗口与置顶由 Tauri 原生层完成。只有用户主动开启「文字浮游生物」时，macOS 才需要手动授予辅助功能权限，且原生层只累计普通输入动作，不保存键值或文本。
+应用不申请辅助功能、屏幕录制或管理员权限；系统状态采样、透明窗口与置顶由 Tauri 原生层完成。「文字浮游生物」复用剪贴板监听，只按已接受的复制事件在内存里计数，不需要系统权限，也不额外读取或保存内容。
 
 ## macOS
 
@@ -108,4 +108,4 @@ The distributed builds are **unsigned** (no Apple Developer / Authenticode certi
 - **Windows (x64)**: run `*-setup.exe`; on SmartScreen choose *More info → Run anyway* (or unblock the file in Properties first). WebView2 Runtime is required.
 - **Data**: `~/Library/Application Support/studio.lanterntide.aquarium` (macOS) or `%APPDATA%\studio.lanterntide.aquarium` (Windows). Delete the folder after uninstalling to remove all local data.
 - **Privacy**: all sampling, clipboard history and shelf data stay local; city weather is fetched only when you query it manually.
-- **Optional permissions & models**: Typing Plankton is macOS-only and asks for Accessibility permission only when enabled; it stores no keys or text. Model calls happen only through user-configured Tide Shell actions or explicit opt-ins, and conversations are memory-only.
+- **Optional features & models**: Typing Plankton reuses the clipboard watcher, needs no extra permission, and counts accepted text copies in memory only. Model calls happen only through user-configured Tide Shell actions or explicit opt-ins, and conversations are memory-only.
