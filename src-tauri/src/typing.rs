@@ -90,7 +90,6 @@ impl Runtime {
             else { "some" };
         WritingState { rhythm: rhythm.into(), volume: volume.into(), bloom_ready: rhythm == "brisk" }
     }
-    pub fn writing_state(&self) -> WritingState { self.state_at(now_ms()) }
     fn bands_for(&self, now_ms: u64) -> WritingBands {
         let state = self.state_at(now_ms);
         let rhythm = if state.rhythm == "brisk" { "brisk" } else if state.rhythm == "steady" { "steady" } else { "idle" };
@@ -111,11 +110,6 @@ impl Runtime {
         self.count.store(0, Ordering::Relaxed);
         Some(self.bands_for(now_ms))
     }
-    /// Record one accepted copy while the companion is enabled and the tank is visible.
-    /// Returns true on the copy that completes a milestone.
-    pub fn record_copy(&self) -> bool {
-        self.record_copy_at(now_ms()).is_some()
-    }
 }
 
 pub fn set_enabled(runtime: &Arc<Runtime>, enabled: bool) -> TypingStatus {
@@ -135,6 +129,11 @@ pub fn set_active(runtime: &Runtime, active: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Runtime {
+        /// Test shorthand: record at the live clock and report whether a milestone fired.
+        fn record_copy(&self) -> bool { self.record_copy_at(now_ms()).is_some() }
+    }
 
     #[test]
     fn counts_only_while_enabled_and_active_and_fires_at_each_milestone() {
