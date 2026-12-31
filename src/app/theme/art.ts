@@ -516,6 +516,26 @@ function dab(p: Pix, x: number, y: number, r: number, color: string): void {
   if (r <= .35) { put(p, Math.floor(x), Math.floor(y), color); return; }
   ellipse(p, x, y, r, r, color);
 }
+/** A tapered, thinly outlined limb segment — muscles stay thick at the root and narrow at the joint. */
+function taperLine(p: Pix, x0: number, y0: number, x1: number, y1: number, r0: number, r1: number, ink: string, fill: string, hi?: string): void {
+  const steps = Math.max(2, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.5));
+  for (let s = 0; s <= steps; s++) {
+    const k = s / steps, r = r0 + (r1 - r0) * k;
+    dab(p, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, r + (r > 1 ? .35 : 0), ink);
+  }
+  for (let s = 0; s <= steps; s++) {
+    const k = s / steps, r = r0 + (r1 - r0) * k;
+    dab(p, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, r, fill);
+  }
+  if (hi) {
+    const dx = x1 - x0, dy = y1 - y0, l = Math.hypot(dx, dy) || 1;
+    const px = -dy / l, py = dx / l;
+    for (let s = 0; s <= steps; s++) {
+      const k = s / steps, r = r0 + (r1 - r0) * k;
+      if (r > 1.1) put(p, Math.round(x0 + dx * k + px * r * .45), Math.round(y0 + dy * k + py * r * .45), hi);
+    }
+  }
+}
 
 /* ------------------------------------------------------------------ *
  * Guardian dragon 阿曜 — a long golden Chinese dragon, painted procedurally.
@@ -547,9 +567,9 @@ export interface DragonPose {
   /** True while the head faces right; the head mirrors instead of turning upside down. */
   facing?: boolean;
 }
-// Layered golds: bronze outline, amber shade, gold body, bright back, ivory belly and highlights.
-const DR_INK = '#4a280d', DR_DEEP = '#a85c14', DR_AMBER = '#e08a22', DR_GOLD = '#f6b93b', DR_HI = '#ffd966',
-  DR_SHINE = '#fff4b8', DR_PALE = '#fff7d6', DR_FLAME = '#ff9a3c', DR_IVORY = '#fffdf2', DR_EYE = '#2a1608';
+// Layered lacquer golds: deep umber ink, warm shadow, luminous scales, and an ivory belly.
+const DR_INK = '#51270b', DR_DEEP = '#aa5710', DR_AMBER = '#db7918', DR_GOLD = '#f7b92f', DR_HI = '#ffd957',
+  DR_SHINE = '#fff2a8', DR_PALE = '#fff9dc', DR_CREAM = '#f4dfaa', DR_FLAME = '#ff9732', DR_IVORY = '#fffdf2', DR_EYE = '#261307';
 
 /** Axis-aligned ellipse test is not enough for a body that turns: rasterise a rotated one. */
 function ellipseRot(p: Pix, cx: number, cy: number, rx: number, ry: number, rot: number, color: string): void {
@@ -574,6 +594,52 @@ function tuft(p: Pix, x: number, y: number, dx: number, dy: number, len: number,
   ], ink ? DR_INK : color);
 }
 
+/** A short side-view swimming leg: shoulder → rear-swept elbow → compact paw and hooked claws. */
+function drawDragonLeg(p: Pix, f: BodyFrame, side: 1 | -1, phase: number, time: number, reach: number, gravity: number): void {
+  const near = side === 1;
+  // The far leg is tucked behind the torso; the near leg carries the readable silhouette.
+  const fill = near ? DR_GOLD : DR_AMBER;
+  const hi = near ? DR_HI : DR_GOLD;
+  const shade = near ? DR_AMBER : DR_GOLD;
+  const claw = near ? DR_IVORY : DR_PALE;
+  const reachScale = near ? 1.22 : .88;
+  const swing = Math.sin(time * 2.2 + phase + (near ? 0 : 1.3)) * .10;
+  // Keep both pairs under the body in open water. During a pillar wrap gravity is zero,
+  // so the feet follow the body's belly around the column instead of hanging straight down.
+  const bellySign = f.ny >= 0 ? 1 : -1;
+  let bellyX = f.nx * bellySign * (1 - gravity), bellyY = f.ny * bellySign * (1 - gravity) + gravity;
+  const bl = Math.hypot(bellyX, bellyY) || 1; bellyX /= bl; bellyY /= bl;
+  const rootOffset = near ? .62 : .30;
+  const rootX = f.x + f.nx * bellySign * f.r * rootOffset;
+  const rootY = f.y + f.ny * bellySign * f.r * rootOffset;
+  // Swimming limbs trail toward the tail: the elbow goes back and down, then the paw
+  // folds a little farther back. This avoids the splayed, weight-bearing crouch pose.
+  let upperX = f.tx * .72 + bellyX * .70, upperY = f.ty * .72 + bellyY * .70;
+  let lowerX = f.tx * .86 + bellyX * .52, lowerY = f.ty * .86 + bellyY * .52;
+  const ul = Math.hypot(upperX, upperY) || 1; upperX /= ul; upperY /= ul;
+  const vl = Math.hypot(lowerX, lowerY) || 1; lowerX /= vl; lowerY /= vl;
+  const cs = Math.cos(swing), sn = Math.sin(swing);
+  const rot = (x: number, y: number): [number, number] => [x * cs - y * sn, x * sn + y * cs];
+  const [uX, uY] = rot(upperX, upperY);
+  const [vX, vY] = rot(lowerX, lowerY);
+  const elbowX = rootX + uX * 3.45 * reach * reachScale, elbowY = rootY + uY * 3.45 * reach * reachScale;
+  const wristX = elbowX + vX * 2.8 * reach * reachScale, wristY = elbowY + vY * 2.8 * reach * reachScale;
+  const palmX = wristX + vX * .85 * reach * reachScale, palmY = wristY + vY * .85 * reach * reachScale;
+  taperLine(p, rootX, rootY, elbowX, elbowY, 3.0 * reach * reachScale, 2.65 * reach * reachScale, DR_INK, fill, hi);
+  taperLine(p, elbowX, elbowY, wristX, wristY, 2.65 * reach * reachScale, 1.9 * reach * reachScale, DR_INK, fill, hi);
+  // A small swept elbow fin echoes the mane without reading as another leg.
+  tuft(p, elbowX - uX * .8, elbowY - uY * .8, f.tx, f.ty, 1.8 * reach * reachScale, .55, 0, shade, false);
+  // Three close-set ivory claws point backward with the swimming current.
+  for (const spread of [-1, 0, 1]) {
+    const sx = palmX + bellyX * spread * .72 * reachScale;
+    const sy = palmY + bellyY * spread * .72 * reachScale;
+    const tx = sx + f.tx * 2.6 * reach * reachScale + bellyX * .7 * reachScale;
+    const ty = sy + f.ty * 2.6 * reach * reachScale + bellyY * .7 * reachScale;
+    line(p, sx, sy, tx, ty, DR_DEEP, 2.5);
+    line(p, sx + f.tx * .45, sy + f.ty * .45, tx, ty, claw, 1);
+  }
+}
+
 interface BodyFrame { x: number; y: number; z: number; tx: number; ty: number; nx: number; ny: number; ux: number; uy: number; r: number; }
 /** Per-node geometry: heading, raw normal and the belly-side normal the shading follows. */
 function bodyFrames(pose: DragonPose): BodyFrame[] {
@@ -594,7 +660,7 @@ const HEAD_BOX = 80;
  * (streaming locks and beard, warped by the current) and `face` (antlers, skull, muzzle, jaw).
  * Both are kept at 2× and sampled per destination pixel, so the head turns to any heading without
  * its 1px ink outline tearing; each layer is outlined after sampling. */
-const HEAD_W = 46, HEAD_H = 36, HEAD_OX = 20, HEAD_OY = 20;
+const HEAD_W = 46, HEAD_H = 36, HEAD_OX = 20, HEAD_OY = 20, HEAD_SCALE = 3;
 const DR_MOUTH = '#8a3413';
 interface HeadLayer { w: number; h: number; data: Uint8ClampedArray }
 /** A small authoring surface in head-local pixels (x forward, y toward the belly). */
@@ -628,52 +694,60 @@ function buildHeadMane(): Pix {
     c.poly(lockPts(x, y, dx, dy, len, spread), edge);
     c.poly(lockPts(x + dx * 2, y + dy * 2, dx, dy, len * .55, spread * .4), core);
   };
-  // streaming mane: a fan of five flame locks behind the skull, light cores over darker edges
-  lock(1, -6, -.55, -.83, 13, 2.0, DR_FLAME, DR_HI);
-  lock(0, -4, -.86, -.5, 15, 2.2, DR_GOLD, DR_HI);
-  lock(-1, -1, -1, -.05, 16, 2.3, DR_FLAME, DR_HI);
-  lock(0, 2, -.86, .5, 15, 2.2, DR_GOLD, DR_HI);
-  lock(2, 4, -.5, .87, 11, 2.0, DR_AMBER, DR_GOLD);
-  // beard: two tufts sweeping back under the chin
-  lock(15, 5, -.6, .8, 7.5, 1.6, DR_GOLD, DR_HI);
-  lock(10, 5, -.85, .53, 6.5, 1.5, DR_AMBER, DR_GOLD);
+  // Long, streaming flame locks fanning back from the crown — swept rather than bundled.
+  lock(2, -9, -.42, -.91, 12, 1.8, DR_FLAME, DR_HI);
+  lock(0, -7, -.72, -.7, 15, 2.0, DR_GOLD, DR_HI);
+  lock(-2, -4, -.92, -.39, 17, 2.2, DR_FLAME, DR_HI);
+  lock(-2, 0, -1, -.05, 16, 2.1, DR_GOLD, DR_SHINE);
+  lock(-1, 3, -.9, .44, 13, 1.9, DR_AMBER, DR_GOLD);
+  // Spiked cheek frills sweeping back from the jaw hinge.
+  lock(6, 2, -.94, .34, 10, 1.3, DR_FLAME, DR_HI);
+  lock(4, 5, -.88, .48, 8, 1.2, DR_GOLD, DR_HI);
+  // Beard hanging below the chin in two flame locks.
+  lock(14, 6, -.5, .87, 7, 1.5, DR_FLAME, DR_HI);
+  lock(9, 7, -.85, .52, 6.5, 1.4, DR_AMBER, DR_GOLD);
   return c.p;
 }
 function buildHeadFace(): Pix {
   const c = headCanvas();
-  // antlers (鹿角): the far one in shade, the near one bright; a beam with two tines each
-  c.line(10, -7, 13, -16, DR_AMBER, 2); c.line(12, -11, 16, -13, DR_AMBER, 2);
-  c.line(4, -7, 3, -18, DR_HI, 2); c.line(5, -12, 8, -15, DR_HI, 2); c.line(3, -14, 0, -17, DR_HI, 1);
-  // gold silhouette, row by row: skull, brow, snout with a raised nose, cheek and lower jaw
-  c.row(-8, 3, 7, DR_GOLD); c.row(-7, 1, 9, DR_GOLD); c.row(-6, 0, 11, DR_GOLD); c.row(-5, -1, 12, DR_GOLD);
-  c.row(-4, -2, 13, DR_GOLD); c.row(-3, -2, 23, DR_GOLD); c.row(-2, -2, 23, DR_GOLD); c.row(-1, -2, 24, DR_GOLD);
-  c.row(0, -2, 24, DR_GOLD); c.row(1, -2, 23, DR_GOLD); c.row(2, -1, 8, DR_GOLD); c.row(3, 0, 21, DR_GOLD);
-  c.row(4, 1, 19, DR_GOLD); c.row(5, 2, 14, DR_GOLD);
-  c.row(-5, 20, 22, DR_GOLD); c.row(-4, 20, 23, DR_GOLD);
-  // open mouth: dark gape between the lips, a fang and a tooth
-  c.row(2, 9, 21, DR_MOUTH);
-  c.dot(21, 2, DR_IVORY); c.dot(20, 2, DR_IVORY); c.dot(15, 2, DR_PALE);
-  // light on the skull, the snout ridge and the nose; shade under the lip, the jaw and the throat
-  c.row(-8, 3, 7, DR_HI); c.row(-7, 2, 8, DR_HI); c.row(-6, 1, 5, DR_HI);
-  c.dot(4, -8, DR_SHINE); c.dot(5, -8, DR_SHINE); c.dot(4, -7, DR_SHINE);
-  c.row(-3, 13, 19, DR_HI); c.row(-3, 14, 16, DR_SHINE); c.row(-5, 21, 22, DR_HI);
-  c.row(1, 10, 22, DR_AMBER); c.row(4, 5, 18, DR_AMBER); c.row(5, 3, 13, DR_AMBER);
-  c.dot(22, -3, DR_DEEP);
-  // eye: dark and slanted forward under a heavy brow, with a glint
-  c.row(-5, 6, 10, DR_DEEP); c.row(-4, 10, 12, DR_DEEP);
-  c.row(-4, 7, 9, DR_EYE); c.row(-3, 8, 10, DR_EYE); c.row(-2, 9, 10, DR_EYE);
-  c.dot(8, -3, '#ffffff');
-  // cheek frill sweeping back from the jaw hinge
-  c.poly([[5, 0], [8, 3], [-3, 8]], DR_FLAME);
-  c.poly([[5, 1.5], [7, 3], [-.5, 6.5]], DR_HI);
-  c.line(5, 0, -3, 8, DR_DEEP, 1);
+  // Swept branching antlers (鹿角): a darker far tine and a taller, ivory-lit near tine.
+  c.line(8, -8, 10, -20, DR_DEEP, 2); c.line(9, -14, 15, -18, DR_AMBER, 1); c.line(10, -17, 7, -21, DR_HI, 1);
+  c.line(2, -8, 0, -23, DR_GOLD, 2); c.line(1, -15, -6, -19, DR_HI, 1); c.line(0, -19, 5, -23, DR_SHINE, 1);
+  // Gold silhouette, row by row: rounded crown, heavy brow, long bridge, bulbous nose, upper lip and jaw.
+  c.row(-9, 3, 8, DR_GOLD); c.row(-8, 1, 11, DR_GOLD); c.row(-7, 0, 13, DR_GOLD);
+  c.row(-6, -2, 14, DR_GOLD); c.row(-5, -2, 16, DR_GOLD); c.row(-4, -3, 21, DR_GOLD);
+  c.row(-3, -3, 23, DR_GOLD); c.row(-2, -2, 24, DR_GOLD); c.row(-1, -2, 25, DR_GOLD);
+  c.row(0, -2, 25, DR_GOLD); c.row(1, -1, 24, DR_GOLD); c.row(2, 0, 22, DR_GOLD);
+  c.row(3, 0, 7, DR_GOLD); c.row(4, 2, 20, DR_GOLD); c.row(5, 3, 17, DR_GOLD); c.row(6, 4, 12, DR_GOLD);
+  // Raised nose tip above the bridge.
+  c.row(-5, 20, 23, DR_GOLD); c.row(-4, 20, 24, DR_GOLD);
+  // Open mouth: dark gape under the curled lip, ivory fangs and a lower tooth.
+  c.row(2, 10, 22, DR_MOUTH); c.row(3, 8, 18, DR_MOUTH);
+  c.dot(21, 2, DR_IVORY); c.dot(20, 2, DR_IVORY); c.dot(17, 3, DR_IVORY);
+  // Light on the crown, snout ridge and nose; shade along the lip, jaw and throat.
+  c.row(-9, 4, 7, DR_HI); c.row(-8, 2, 10, DR_HI); c.row(-7, 1, 7, DR_HI);
+  c.dot(4, -9, DR_SHINE); c.dot(5, -9, DR_SHINE);
+  c.row(-4, 12, 19, DR_HI); c.row(-4, 14, 17, DR_SHINE); c.row(-5, 21, 22, DR_HI); c.dot(22, -5, DR_SHINE);
+  c.row(1, 12, 23, DR_AMBER); c.row(5, 4, 18, DR_AMBER); c.row(6, 4, 11, DR_DEEP);
+  c.dot(24, -1, DR_DEEP);
+  // Nostril and a long slanted eye under a heavy brow, with a white glint.
+  c.dot(22, -4, DR_DEEP); c.dot(23, -3, DR_DEEP);
+  c.row(-6, 6, 13, DR_DEEP); c.row(-5, 7, 13, DR_DEEP); c.row(-6, 8, 12, DR_GOLD);
+  c.row(-4, 7, 12, DR_PALE); c.row(-3, 7, 12, DR_PALE);
+  c.row(-4, 8, 11, DR_EYE); c.row(-3, 9, 12, DR_EYE); c.row(-2, 10, 12, DR_EYE);
+  c.dot(9, -4, '#ffffff'); c.dot(10, -4, '#ffffff');
+  c.row(-2, 7, 9, DR_AMBER);
+  // Cheek frill sweeping back from the jaw hinge, echoing the mane layer.
+  c.poly([[5, -1], [8, 3], [-3, 9]], DR_FLAME);
+  c.poly([[5, 0], [7, 2.5], [-1, 7]], DR_HI);
+  c.line(5, -1, -3, 9, DR_DEEP, 1);
   return c.p;
 }
-/** 2× copy of a 1× sprite layer, for sampling at arbitrary headings. */
+/** HEAD_SCALE× copy of a 1× sprite layer, for sampling at arbitrary headings without losing 1px details. */
 function packHead(p: Pix): HeadLayer {
-  const w = p.w * 2, h = p.h * 2, data = new Uint8ClampedArray(w * h * 4);
+  const w = p.w * HEAD_SCALE, h = p.h * HEAD_SCALE, data = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const si = (Math.floor(y / 2) * p.w + Math.floor(x / 2)) * 4, di = (y * w + x) * 4;
+    const si = (Math.floor(y / HEAD_SCALE) * p.w + Math.floor(x / HEAD_SCALE)) * 4, di = (y * w + x) * 4;
     data[di] = p.data[si]!; data[di + 1] = p.data[si + 1]!; data[di + 2] = p.data[si + 2]!; data[di + 3] = p.data[si + 3]!;
   }
   return { w, h, data };
@@ -681,7 +755,7 @@ function packHead(p: Pix): HeadLayer {
 let headLayers: { mane: HeadLayer; face: HeadLayer } | null = null;
 /** Reads one head-local point out of a layer; writes RGBA into `out` and reports whether it hit. */
 function sampleHead(layer: HeadLayer, lx: number, ly: number, out: number[]): boolean {
-  const sx = Math.floor((lx + HEAD_OX) * 2), sy = Math.floor((ly + HEAD_OY) * 2);
+  const sx = Math.floor((lx + HEAD_OX) * HEAD_SCALE), sy = Math.floor((ly + HEAD_OY) * HEAD_SCALE);
   if (sx < 0 || sy < 0 || sx >= layer.w || sy >= layer.h) return false;
   const i = (sy * layer.w + sx) * 4; if (layer.data[i + 3] !== 255) return false;
   out[0] = layer.data[i]!; out[1] = layer.data[i + 1]!; out[2] = layer.data[i + 2]!;
@@ -698,7 +772,7 @@ function drawDragonHead(p: Pix, x: number, y: number, angle: number, time: numbe
   const half = HEAD_BOX / 2, c = Math.cos(angle), s = Math.sin(angle), roll = facing ? 1 : -1;
   const flow = Math.sin(time * 2.6) * 1.5, flow2 = Math.sin(time * 2.6 + 1.1) * 1.3;
   const rgba = [0, 0, 0];
-  const reach = 30;
+  const reach = 34;
   const face = makePix(HEAD_BOX, HEAD_BOX), rest = makePix(HEAD_BOX, HEAD_BOX);
   for (let py = half - reach; py < half + reach; py++) for (let px = half - reach; px < half + reach; px++) {
     const dx = px + .5 - half, dy = py + .5 - half;
@@ -736,10 +810,32 @@ function drawDragonHead(p: Pix, x: number, y: number, angle: number, time: numbe
       put(tmp, Math.round(wx), Math.round(wy), color);
     }
   };
-  whisker([24, -2], [28.5, -3.5], [31.5, -3], [33.5, -6.5], flow * .5, DR_SHINE);
-  whisker([23, 1], [27, 2.5], [28.5, 6.5], [25.5, 9.5], flow2 * .5, DR_HI);
+  whisker([24, -3], [30, -7], [34, -12], [30, -16], flow * .7, DR_SHINE);
+  whisker([22, 2], [30, 4], [33, 10], [24, 14], flow2 * .7, DR_HI);
 
   blit(p, tmp, Math.round(x - HEAD_BOX / 2), Math.round(y - HEAD_BOX / 2));
+}
+
+/** A rare electric breath: a short, two-beat fork of blue-white lightning from the muzzle. */
+function drawDragonElectric(p: Pix, pose: DragonPose, head: BodyFrame): void {
+  const cycle = ((pose.time % 9.5) + 9.5) % 9.5;
+  const flash = cycle < .20 ? 1 - cycle * 2.2 : cycle > .31 && cycle < .43 ? .68 : 0;
+  if (flash <= 0) return;
+  const c = Math.cos(pose.angle), s = Math.sin(pose.angle);
+  const event = Math.floor(pose.time / 9.5);
+  const jitter = (event % 2 ? 1 : -1) * 2;
+  const local: Point[] = [[23, 0], [30, -2], [35, 3 + jitter], [42, -4], [49, 1], [57, -2 + jitter * .4]];
+  const at = ([x, y]: Point): Point => [head.x + x * c - y * s, head.y + x * s + y * c];
+  const bolt = local.map(at);
+  for (let i = 0; i + 1 < bolt.length; i++) {
+    const a = bolt[i]!, b = bolt[i + 1]!;
+    line(p, a[0], a[1], b[0], b[1], '#35cde9', 3);
+    line(p, a[0], a[1], b[0], b[1], '#e4fbff', 1);
+  }
+  const fork0 = at([39, -2]), fork1 = at([43, -10 + jitter]), fork2 = at([49, -12 + jitter]);
+  line(p, fork0[0], fork0[1], fork1[0], fork1[1], '#35cde9', 2);
+  line(p, fork1[0], fork1[1], fork2[0], fork2[1], '#e4fbff', 1);
+  put(p, Math.round(head.x + 24 * c - 2 * s), Math.round(head.y + 24 * s + 2 * c), DR_SHINE);
 }
 
 /** Rasterise the dragon into `out`, keeping only the nodes that belong to `layer`. */
@@ -764,70 +860,70 @@ function rasterDragon(pose: DragonPose, layer: 'back' | 'front', out: Pix): void
     }
   }
 
-  // four clawed legs: a near and a far leg at the shoulder and at the hip
-  for (const [at, phase] of [[Math.round(n * .2), 0], [Math.round(n * .56), 1.7]] as const) {
+  // Four jointed legs: forelegs sit just behind the neck, hind legs under the middle.
+  // Stagger the far pair toward the tail so the side view shows four limbs without a splayed pile.
+  const gravity = pose.pillarX === null ? .38 : 0;
+  for (const [at, side, phase, reach] of [
+    [Math.round(n * .21), -1, .7, .92], [Math.round(n * .56), -1, 2.1, .88],
+    [Math.round(n * .14), 1, 0, 1.02], [Math.round(n * .49), 1, 1.7, 1.0],
+  ] as const) {
     const f = frames[at]!;
-    if (!mine(f.z)) continue;
-    for (const side of [1, -1]) {
-      const reach = side === 1 ? 1 : .82;
-      const swing = Math.sin(pose.time * 2.4 + phase + (side === 1 ? 0 : 1.4)) * .35;
-      let lx = f.nx * side - f.tx * .45, ly = f.ny * side - f.ty * .45;
-      const ll = Math.hypot(lx, ly) || 1; lx /= ll; ly /= ll;
-      const c = Math.cos(swing), s = Math.sin(swing);
-      const rx = lx * c - ly * s, ry = lx * s + ly * c;
-      const rootX = f.x + f.nx * side * f.r * .5, rootY = f.y + f.ny * side * f.r * .5;
-      const kneeX = rootX + rx * 5.6 * reach, kneeY = rootY + ry * 5.6 * reach;
-      let fx = rx * .6 + f.tx * .7, fy = ry * .6 + f.ty * .7; const fl = Math.hypot(fx, fy) || 1; fx /= fl; fy /= fl;
-      const footX = kneeX + fx * 3.4 * reach, footY = kneeY + fy * 3.4 * reach;
-      const toes = [-.85, 0, .85].map(k => [fx * Math.cos(k) - fy * Math.sin(k), fx * Math.sin(k) + fy * Math.cos(k)] as const);
-      // ink first, then fill, so the toes do not erase each other
-      line(out, rootX, rootY, kneeX, kneeY, DR_INK, 5);
-      line(out, kneeX, kneeY, footX, footY, DR_INK, 4);
-      for (const [cx, cy] of toes) line(out, footX, footY, footX + cx * 3.6 * reach, footY + cy * 3.6 * reach, DR_INK, 3);
-      line(out, rootX, rootY, kneeX, kneeY, side === 1 ? DR_GOLD : DR_AMBER, 3);
-      line(out, kneeX, kneeY, footX, footY, side === 1 ? DR_HI : DR_GOLD, 2);
-      for (const [cx, cy] of toes) line(out, footX, footY, footX + cx * 3.3 * reach, footY + cy * 3.3 * reach, DR_IVORY, 1);
-    }
+    if (mine(f.z)) drawDragonLeg(out, f, side, phase, pose.time, reach, gravity);
   }
 
-  // a mane of flame along the back
-  for (let i = 2; i < n - 5; i += 3) {
+  // a crest of flame along the back, edged in warm brown-gold instead of black
+  for (let i = 2; i < n - 4; i += 2) {
+    if (i % 8 === 5) continue;
     const f = frames[i]!;
     if (!mine(f.z)) continue;
     let dx = -f.ux - f.tx * .55, dy = -f.uy - f.ty * .55;
     const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
-    const sway = Math.sin(pose.time * 2.8 + i * .5) * .9;
-    const len = f.r > 2.2 ? 5.4 : 3.8;
+    const sway = Math.sin(pose.time * 2.8 + i * .5) * .8;
+    const len = (f.r > 3.2 ? 4.8 : f.r > 2.2 ? 3.8 : 2.8) * (i % 4 === 2 ? 1 : .8);
     const rootX = f.x - f.ux * (f.r - .9), rootY = f.y - f.uy * (f.r - .9);
-    const color = i % 6 === 2 ? DR_FLAME : DR_HI;
-    tuft(out, rootX, rootY, dx, dy, len, 1.2, sway, color, true);
-    tuft(out, rootX, rootY, dx, dy, len, 1.2, sway, color, false);
+    const color = i % 6 === 2 ? DR_FLAME : i % 6 === 4 ? DR_GOLD : DR_HI;
+    tuft(out, rootX, rootY, dx, dy, len + .5, 1.1, sway, DR_DEEP, false);
+    tuft(out, rootX, rootY, dx, dy, len - .4, .7, sway, color, false);
   }
 
-  // serpentine body: bronze silhouette, then gold with a shaded belly, pale belly band and bright back
-  for (const i of idx) { const f = frames[i]!; dab(out, f.x, f.y, f.r + 1, DR_INK); }
+  // serpentine body: slim bronze silhouette, then gold with a shaded belly, cream belly band and bright back
+  for (const i of idx) { const f = frames[i]!; dab(out, f.x, f.y, f.r + .55, DR_INK); }
   for (const i of idx) {
     const f = frames[i]!; const r = f.r;
     dab(out, f.x, f.y, r, DR_GOLD);
     if (r < 1.7) continue;
     const rot = Math.atan2(f.ty, f.tx);
     ellipseRot(out, f.x + f.ux * r * .42, f.y + f.uy * r * .42, r * .9, r * .52, rot, DR_AMBER);
-    ellipseRot(out, f.x + f.ux * r * .76, f.y + f.uy * r * .76, r * .95, r * .3, rot, DR_PALE);
+    ellipseRot(out, f.x + f.ux * r * .78, f.y + f.uy * r * .78, r * .95, r * .3, rot, DR_CREAM);
     ellipseRot(out, f.x - f.ux * r * .5, f.y - f.uy * r * .5, r * .9, r * .34, rot, DR_HI);
     if (i % 2 === 0) put(out, Math.round(f.x - f.ux * r * .72), Math.round(f.y - f.uy * r * .72), DR_SHINE);
-    if (i % 3 === 0) {
-      put(out, Math.round(f.x + f.tx * .9), Math.round(f.y + f.ty * .9), DR_AMBER);
-      put(out, Math.round(f.x - f.tx * .9 - f.ux * r * .22), Math.round(f.y - f.ty * .9 - f.uy * r * .22), DR_AMBER);
-    } else if (i % 3 === 1) {
-      put(out, Math.round(f.x + f.ux * r * .1), Math.round(f.y + f.uy * r * .1), DR_DEEP);
+    // Small overlapping scale plates: a warm crescent seam and a crisp lit edge make the
+    // serpentine body read as layered gold instead of a plain tube, even at tank scale.
+    if (r > 2.2 && i % 2 === 0) {
+      const rows = r > 3.7 ? [-.48, -.06, .36] : [-.32, .1];
+      const shift = i % 4 === 0 ? .8 : -.8;
+      for (let q = 0; q < rows.length; q++) {
+        const u = rows[q]! * r;
+        const sx = f.x + f.ux * u + f.tx * shift, sy = f.y + f.uy * u + f.ty * shift;
+        const side = (q + (i >> 1)) % 2 === 0 ? 1 : -1;
+        // A shallow, staggered chevron suggests the rounded lower edge of each scale.
+        line(out, sx - f.tx * 1.05, sy - f.ty * 1.05, sx + f.ux * side * .45, sy + f.uy * side * .45, DR_AMBER, 1);
+        line(out, sx + f.ux * side * .45, sy + f.uy * side * .45, sx + f.tx * 1.05, sy + f.ty * 1.05, DR_AMBER, 1);
+        put(out, Math.round(sx - f.ux * side * .72 - f.tx * .35), Math.round(sy - f.uy * side * .72 - f.ty * .35), DR_SHINE);
+      }
     }
-    if (i % 4 === 0) {
-      put(out, Math.round(f.x + f.ux * r * .82), Math.round(f.y + f.uy * r * .82), DR_DEEP);
-      put(out, Math.round(f.x + f.ux * r * .56 + f.tx * .6), Math.round(f.y + f.uy * r * .56 + f.ty * .6), DR_DEEP);
+    // Segmented belly plates across the cream underside.
+    if (r > 2.2 && i % 3 === 1) {
+      const bx = f.x + f.ux * r * .78, by = f.y + f.uy * r * .78;
+      line(out, bx - f.ux * 1.2 + f.tx * .7, by - f.uy * 1.2 + f.ty * .7,
+                bx + f.ux * 1.2 - f.tx * .7, by + f.uy * 1.2 - f.ty * .7, DR_AMBER, 1);
     }
   }
 
-  if (mine(pose.headZ)) drawDragonHead(out, frames[0]!.x, frames[0]!.y, pose.angle, pose.time, pose.facing ?? Math.cos(pose.angle) >= 0);
+  if (mine(pose.headZ)) {
+    drawDragonHead(out, frames[0]!.x, frames[0]!.y, pose.angle, pose.time, pose.facing ?? Math.cos(pose.angle) >= 0);
+    if (layer === 'front') drawDragonElectric(out, pose, frames[0]!);
+  }
 }
 
 interface Box { x0: number; y0: number; x1: number; y1: number }
@@ -892,6 +988,7 @@ export function dragonLayerPix(pose: DragonPose, layer: 'back' | 'front'): Pix {
 /* Picker / asset-pack portrait: the same procedural dragon posed on one S-curve in three wave
  * phases. It is rasterised on a scratch canvas and cropped to the union of the three phases,
  * so no frame ever loses its horns, whiskers or tail flame to the frame edge. */
+const PORTRAIT_W = 118, PORTRAIT_H = 38;
 let dragonPortraitBox: { x: number; y: number; w: number; h: number } | null = null;
 function dragonPortraitScratch(frame: number): Pix {
   const p = makePix(240, 120);
@@ -899,7 +996,7 @@ function dragonPortraitScratch(frame: number): Pix {
   const nodes: DragonNode[] = [];
   for (let i = 0; i < 40; i++) {
     const t = i / 39;
-    nodes.push({ x: 140 - t * 78, y: 60 + Math.sin(t * 7 - phase) * 7 * (.2 + .8 * t), z: 1 });
+    nodes.push({ x: 136 - t * 70, y: 58 + Math.sin(t * 7 - phase) * 5 * (.2 + .8 * t), z: 1 });
   }
   const head = nodes[0]!, neck = nodes[1]!;
   rasterDragon({ nodes, angle: Math.atan2(head.y - neck.y, head.x - neck.x), headZ: 1, time: frame * .9, pillarX: null }, 'front', p);
@@ -915,13 +1012,18 @@ function buildDragon(frame: number): Pix {
         if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
       }
     }
-    dragonPortraitBox = { x: Math.max(0, x0 - 1), y: Math.max(0, y0 - 1), w: x1 - x0 + 3, h: y1 - y0 + 3 };
+    dragonPortraitBox = { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
   }
   const box = dragonPortraitBox; const src = dragonPortraitScratch(frame);
-  const out = makePix(box.w, box.h);
-  for (let y = 0; y < box.h; y++) for (let x = 0; x < box.w; x++) {
-    const si = ((box.y + y) * src.w + box.x + x) * 4, di = (y * box.w + x) * 4;
-    out.data[di] = src.data[si]!; out.data[di + 1] = src.data[si + 1]!; out.data[di + 2] = src.data[si + 2]!; out.data[di + 3] = src.data[si + 3]!;
+  const out = makePix(PORTRAIT_W, PORTRAIT_H);
+  // Fit the union of all three wave phases into the 118×38 portrait contract without clipping horns or claws.
+  const scale = Math.min(1, PORTRAIT_W / box.w, PORTRAIT_H / box.h);
+  const ox = Math.floor((PORTRAIT_W - box.w * scale) / 2), oy = Math.floor((PORTRAIT_H - box.h * scale) / 2);
+  for (let y = 0; y < PORTRAIT_H; y++) for (let x = 0; x < PORTRAIT_W; x++) {
+    const sx = Math.floor(box.x + (x - ox) / scale), sy = Math.floor(box.y + (y - oy) / scale);
+    if (sx < 0 || sy < 0 || sx >= src.w || sy >= src.h) continue;
+    const si = (sy * src.w + sx) * 4, di = (y * PORTRAIT_W + x) * 4;
+    for (let c = 0; c < 4; c++) out.data[di + c] = src.data[si + c]!;
   }
   return out;
 }
@@ -1381,196 +1483,10 @@ export function drawFish(ctx: CanvasRenderingContext2D, kind: CreatureKind, cx: 
 }
 
 /* ------------------------------------------------------------------ *
- * Reef island (static part, 320×280 logical)
+ * Reef island (static part, 320×280 logical) — see reef-art.ts
  * ------------------------------------------------------------------ */
-const SAND_L = '#fbeac3', SAND = '#f5d9a5', SAND_M = '#e9c287', SAND_D = '#d3a06c', SAND_DD = '#b07c56';
-const BLUE_HI = '#b9d2ef', BLUE_L = '#93b3dd', BLUE = '#7193c5', BLUE_M = '#5676aa', BLUE_D = '#3f5c8b', BLUE_DD = '#2c4168';
-const BROWN_HI = '#dcb99b', BROWN_L = '#c9a184', BROWN = '#ad7f66', BROWN_M = '#91634f', BROWN_D = '#734c3f', BROWN_DD = '#523630';
-const PINK_HI = '#f9c3c6', PINK_L = '#f0a1ab', PINK = '#e17f93', PINK_D = '#ba5a76';
-const PURPLE_HI = '#efd9f6', PURPLE_L = '#d6b4e6', PURPLE = '#b48fd2', PURPLE_D = '#8c67b0', PURPLE_DD = '#66478c';
-const GREEN_HI = '#c3e68c', GREEN_L = '#9bd46c', GREEN = '#6fb457', GREEN_D = '#468a4e';
+import { buildReefPix, REEF } from './reef-art';
 
-/** Small deterministic "random" scatter helper. */
-function scatter(seed: number, n: number, loop: (i: number, x: number, y: number) => void, x0: number, x1: number, y0: number, y1: number): void {
-  let s = seed >>> 0;
-  for (let i = 0; i < n; i++) {
-    s = (s * 1664525 + 1013904223) >>> 0; const x = x0 + (s % (x1 - x0));
-    s = (s * 1664525 + 1013904223) >>> 0; const y = y0 + (s % (y1 - y0));
-    loop(i, x, y);
-  }
-}
-
-function drawSand(p: Pix): void {
-  // silhouette + stepped dither bands: dark rim → mid → base → light
-  ellipse(p, 160, 251, 139, 23, SAND_DD);
-  ellipse(p, 160, 250, 138, 21, SAND_D, undefined, 0);
-  ellipse(p, 160, 248, 136, 21, SAND_M, undefined, 1);
-  ellipse(p, 159, 246, 134, 19, SAND_M);
-  ellipse(p, 159, 244, 133, 19, SAND, undefined, 0);
-  ellipse(p, 157, 241, 128, 16, SAND);
-  ellipse(p, 157, 239, 126, 14, SAND_L, undefined, 1);
-  ellipse(p, 154, 236, 108, 10, SAND_L);
-  ellipse(p, 148, 233, 78, 6, '#fdf1d3');
-  // a small sandy tongue on the left & right for an organic silhouette
-  ellipse(p, 56, 244, 38, 13, SAND);
-  ellipse(p, 54, 241, 35, 10, SAND_L);
-  ellipse(p, 262, 246, 36, 11, SAND);
-  ellipse(p, 260, 244, 33, 8, SAND_L);
-  // speckles
-  scatter(7, 46, (i, x, y) => { if (!pxOpaque(p, x, y)) return; const y0 = 232 + (i % 3) * 8; put(p, x, Math.max(y0, Math.min(268, y)), i % 4 === 0 ? SAND_L : i % 4 === 1 ? SAND_M : i % 4 === 2 ? SAND_D : '#f7e2b6'); }, 40, 282, 228, 270);
-}
-
-function drawBrownRock(p: Pix): void {
-  // rock ridge with a warm archway, sitting behind the blue stack
-  const rock = makePix(LOGICAL_W, LOGICAL_H);
-  poly(rock, [[96, 228], [102, 208], [118, 193], [138, 183], [160, 177], [192, 177], [212, 183], [226, 195], [233, 210], [236, 228], [214, 232], [140, 232]], BROWN_M);
-  ellipse(rock, 166, 191, 52, 12, BROWN_L);
-  ellipse(rock, 160, 184, 36, 6, BROWN_HI);
-  ellipse(rock, 160, 185, 22, 3, '#ecd2b8');
-  ellipse(rock, 214, 212, 18, 14, BROWN_D);
-  // strata lines and cracks
-  rect(rock, 118, 204, 34, 2, BROWN_D); rect(rock, 196, 199, 30, 2, BROWN_M);
-  rect(rock, 150, 188, 24, 1, BROWN);
-  put(rock, 134, 198, BROWN_D); put(rock, 133, 199, BROWN_D); put(rock, 206, 192, BROWN_D);
-  // arch opening: rim + dark cave, open toward the sand
-  ellipse(rock, 164, 222, 15, 16, BROWN_L);
-  ellipse(rock, 164, 223, 13, 14, BROWN_HI);
-  ellipse(rock, 164, 226, 10, 14, BROWN_DD);
-  rect(rock, 153, 228, 22, 2, '#3a2824');
-  rect(rock, 150, 234, 28, 8, SAND_M);
-  ellipse(rock, 164, 236, 12, 5, SAND);
-  rect(rock, 157, 238, 14, 2, SAND_L);
-  outline(rock, '#4f342d');
-  blit(p, rock);
-}
-
-function rockBlock(p: Pix, pts: readonly Point[], topY: number, topH: number, lightX: number, lightW: number): void {
-  const g = makePix(LOGICAL_W, LOGICAL_H);
-  poly(g, pts, BLUE);
-  const xs = pts.map(pt => pt[0]); const x0 = Math.min(...xs), x1 = Math.max(...xs);
-  const baseY = Math.max(...pts.map(pt => pt[1]));
-  // all shading is clipped to the block silhouette already in `g`
-  for (let y = topY; y < topY + topH; y++) {
-    const row = y === topY ? '#fbeed2' : y === topY + topH - 1 ? '#d9bd93' : '#f3ddb4';
-    rect(g, x0, y, x1 - x0 + 1, 1, row, g);
-  }
-  // lit left column, shaded right flank and base
-  rect(g, lightX, topY + topH, lightW, baseY - topY - topH, BLUE_L, g);
-  rect(g, x1 - 9, topY + topH, 9, baseY - topY - topH, BLUE_M, g);
-  rect(g, x1 - 4, topY + topH, 4, baseY - topY - topH, BLUE_D, g);
-  rect(g, x0, baseY - 6, x1 - x0 + 1, 6, BLUE_M, g);
-  rect(g, x0, baseY - 2, x1 - x0 + 1, 2, BLUE_D, g);
-  // subtle chip highlights along the lit edge
-  put(g, lightX, topY + topH, BLUE_HI); put(g, lightX + 1, topY + topH + 1, BLUE_HI); put(g, lightX + 2, topY + topH + 2, BLUE_HI);
-  put(g, x0 + 4, topY + topH + 3, BLUE_HI);
-  outline(g, BLUE_DD);
-  blit(p, g);
-}
-
-function drawBlueRock(p: Pix): void {
-  // back tall pillar
-  rockBlock(p, [[66, 226], [68, 176], [74, 163], [104, 160], [112, 170], [114, 226]], 160, 8, 70, 7);
-  // low front slab
-  rockBlock(p, [[38, 249], [40, 216], [54, 203], [96, 206], [106, 217], [108, 249], [92, 253], [52, 252]], 203, 9, 45, 9);
-  // side step between them
-  rockBlock(p, [[92, 235], [98, 214], [118, 212], [132, 220], [132, 236], [112, 241]], 212, 7, 100, 7);
-  // cracks
-  for (const [x, y] of [[80, 178], [81, 179], [82, 180], [83, 181], [62, 220], [63, 221], [64, 222], [102, 228], [103, 229]] as Point[]) put(p, x, y, BLUE_D);
-  // dark seams between stacks
-  rect(p, 66, 212, 2, 12, BLUE_DD); rect(p, 92, 236, 2, 10, BLUE_DD);
-}
-
-function branchCoral(p: Pix, ox: number, oy: number, s: number, hue: 'pink' | 'pale'): void {
-  const c = hue === 'pink' ? { hi: PINK_HI, l: PINK_L, b: PINK, d: PINK_D, o: '#8e425c' } : { hi: '#ffe1de', l: '#f8c2c4', b: '#eb9dab', d: '#c5728c', o: '#8d4b62' };
-  const g = makePix(LOGICAL_W, LOGICAL_H);
-  const seg = (x0: number, y0: number, x1: number, y1: number, color: string, thick: number): void => {
-    line(g, ox + x0 * s, oy + y0 * s, ox + x1 * s, oy + y1 * s, color, Math.max(1, Math.round(thick * s)));
-  };
-  // trunk & branches (thick lines)
-  seg(0, 0, 0, -26, c.b, 5);
-  seg(0, -9, -13, -20, c.b, 4); seg(-13, -20, -17, -32, c.b, 4);
-  seg(0, -13, 12, -24, c.b, 4); seg(12, -24, 15, -37, c.b, 4);
-  seg(0, -25, -3, -38, c.b, 4);
-  seg(12, -24, 21, -27, c.b, 3); seg(-13, -20, -21, -23, c.b, 3);
-  // highlights on upper-left edges
-  seg(-1, -4, -1, -24, c.l, 1);
-  seg(-14, -21, -17, -30, c.l, 1);
-  seg(11, -25, 14, -35, c.l, 1);
-  seg(0, -28, -2, -36, c.l, 1);
-  for (const [x, y] of [[-3, -38], [15, -37], [-17, -32], [-21, -23], [21, -27], [0, -26]] as Point[]) { rect(g, Math.round(ox + x * s) - 1, Math.round(oy + y * s) - 1, 2, 2, c.hi); }
-  outline(g, c.o);
-  blit(p, g);
-}
-
-function drawPinkCorals(p: Pix): void {
-  // small sprigs behind the blue pillar
-  branchCoral(p, 60, 190, .55, 'pale');
-  branchCoral(p, 188, 202, .62, 'pale');
-  // main coral on the right
-  branchCoral(p, 247, 234, 1.05, 'pink');
-  branchCoral(p, 272, 236, .55, 'pink');
-}
-
-function drawPurpleTubes(p: Pix): void {
-  const g = makePix(LOGICAL_W, LOGICAL_H);
-  const tubes: readonly [number, number, number][] = [[96, 238, 20], [105, 242, 26], [114, 240, 17], [121, 244, 13]];
-  for (const [x, baseY, h] of tubes) {
-    rect(g, x, baseY - h, 7, h, PURPLE);
-    rect(g, x, baseY - h, 2, h, PURPLE_L);
-    rect(g, x + 5, baseY - h, 2, h, PURPLE_D);
-    rect(g, x, baseY - h, 7, 2, PURPLE_HI);
-    rect(g, x + 1, baseY - h, 5, 2, PURPLE_DD);
-    rect(g, x + 2, baseY - h, 2, 1, PURPLE_D);
-    rect(g, x + 1, baseY - 2, 5, 2, PURPLE_D);
-  }
-  ellipse(g, 108, 246, 16, 4, PURPLE_D);
-  outline(g, '#4f3672');
-  blit(p, g);
-}
-
-function drawStarfish(p: Pix): void {
-  const cx = 177, cy = 255, outer = 8, inner = 3.4;
-  const pts: Point[] = [];
-  for (let i = 0; i < 10; i++) { const r = i % 2 === 0 ? outer : inner; const a = -Math.PI / 2 + i * Math.PI / 5; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r * .92]); }
-  const g = makePix(LOGICAL_W, LOGICAL_H);
-  poly(g, pts, '#e79488');
-  line(g, cx - 1, cy - 4, cx - 1, cy - 6, '#f6b7a4', 1); line(g, cx - 4, cy + 1, cx - 6, cy + 2, '#f6b7a4', 1);
-  rect(g, cx - 1, cy, 2, 2, '#f6b7a4'); put(g, cx + 3, cy + 1, '#c9736d'); put(g, cx - 1, cy + 4, '#c9736d'); put(g, cx + 1, cy - 3, '#c9736d');
-  outline(g, '#9c5457');
-  blit(p, g);
-}
-
-function drawStones(p: Pix): void {
-  const stones: readonly [number, number, number, number, string, string][] = [
-    [50, 256, 11, 5, BLUE, BLUE_L], [63, 260, 7, 3, BLUE_M, BLUE], [232, 261, 9, 4, BLUE_M, BLUE_L],
-    [128, 261, 7, 3, BLUE, BLUE_L], [282, 248, 6, 3, BLUE_M, BLUE_L], [150, 265, 5, 2, BLUE, BLUE_L],
-  ];
-  const g = makePix(LOGICAL_W, LOGICAL_H);
-  for (const [x, y, rx, ry, body, light] of stones) {
-    ellipse(g, x, y, rx, ry, body); ellipse(g, x - rx * .2, y - ry * .4, rx * .6, ry * .45, light);
-    ellipse(g, x + rx * .2, y + ry * .45, rx * .75, ry * .45, BLUE_D);
-  }
-  outline(g, '#243654');
-  blit(p, g);
-}
-
-function drawShellBits(p: Pix): void {
-  const bits: readonly [number, number][] = [[86, 258], [118, 250], [146, 249], [204, 248], [214, 262], [268, 252], [74, 246], [196, 262]];
-  for (const [x, y] of bits) { put(p, x, y, '#fff3d6'); put(p, x + 1, y, '#f6c9c0'); put(p, x, y + 1, '#e0b38a'); }
-}
-
-function buildReefPix(): Pix {
-  const p = makePix(LOGICAL_W, LOGICAL_H);
-  drawSand(p);
-  drawBrownRock(p);
-  drawBlueRock(p);
-  drawPinkCorals(p);
-  drawPurpleTubes(p);
-  drawStones(p);
-  drawStarfish(p);
-  drawShellBits(p);
-  return p;
-}
 export function reefPix(): Pix { return buildReefPix(); }
 export function clamPix(frame: number, storage: StorageStage = 'healthy'): Pix { return buildClam(frame & 1, storage); }
 /** Clam pose for an explicit openness: 0 closed, 0.5 half, 1 open. Exposed for sprite tests. */
@@ -1589,35 +1505,35 @@ function buildClam(open: number, storage: StorageStage = 'healthy'): Pix {
   // coordinates local; placed at logical (210, 220)
   const cx = 32, baseY = 36;
   // lower bowl with a dark under-shadow and pale rim
-  ellipse(p, cx, baseY + 3, 24, 6, PURPLE_DD);
-  ellipse(p, cx, baseY + 1, 24, 7, PURPLE_D);
-  ellipse(p, cx, baseY, 23, 7, '#c698cf');
-  ellipse(p, cx, baseY - 1, 21, 5, '#e3bfe6');
+  ellipse(p, cx, baseY + 3, 24, 6, REEF.purpleDD);
+  ellipse(p, cx, baseY + 1, 24, 7, REEF.purpleD);
+  ellipse(p, cx, baseY, 23, 7, REEF.purple);
+  ellipse(p, cx, baseY - 1, 21, 5, REEF.purpleL);
   // scalloped rim
-  for (let i = 0; i <= 6; i++) { const x = cx - 21 + i * 7; ellipse(p, x, baseY - 5, 4.2, 2.8, i % 2 === 0 ? '#e7c6ea' : '#f5e2f4'); put(p, Math.round(x) - 1, baseY - 7, '#fff6fd'); }
+  for (let i = 0; i <= 6; i++) { const x = cx - 21 + i * 7; ellipse(p, x, baseY - 5, 4.2, 2.8, i % 2 === 0 ? REEF.purpleL : REEF.pinkHi); put(p, Math.round(x) - 1, baseY - 7, REEF.sandHi); }
   // dark mouth interior so the pearl pops
-  ellipse(p, cx, baseY - 5, 18, 5, '#8a5fa6');
-  ellipse(p, cx, baseY - 4, 15, 4, '#684687');
+  ellipse(p, cx, baseY - 5, 18, 5, REEF.purpleD);
+  ellipse(p, cx, baseY - 4, 15, 4, REEF.purpleDD);
   // Upper lid: closed / half / open lift it by 0 / 1 / 2 px. Rounding the raw 0.5 offset used to
   // collapse "half-closed" onto the closed sprite, so the three states are mapped explicitly.
   const lift = open >= 0.75 ? 2 : open >= 0.25 ? 1 : 0;
   const lidY = baseY - 9 - lift;
-  ellipse(p, cx, lidY, 23, 8.4, '#d8b0e0');
-  ellipse(p, cx, lidY - 1, 21.5, 6.6, '#f0d8f1');
-  ellipse(p, cx, lidY - 2, 16, 4.4, '#faf0fa');
+  ellipse(p, cx, lidY, 23, 8.4, REEF.purple);
+  ellipse(p, cx, lidY - 1, 21.5, 6.6, REEF.purpleL);
+  ellipse(p, cx, lidY - 2, 16, 4.4, REEF.pinkHi);
   for (let i = -3; i <= 3; i++) {
     const ex = cx + i * 6.2, ey = lidY - 7 + Math.abs(i) * 1.1;
-    line(p, cx + i * 2.2, lidY - 2, ex, ey, i % 2 === 0 ? '#d3a8dc' : '#e3c0e8', 1);
-    rect(p, Math.round(ex) - 1, Math.round(ey) - 1, 2, 2, i % 2 === 0 ? '#fff8fe' : '#f4e2f6');
+    line(p, cx + i * 2.2, lidY - 2, ex, ey, i % 2 === 0 ? REEF.purpleD : REEF.purpleL, 1);
+    rect(p, Math.round(ex) - 1, Math.round(ey) - 1, 2, 2, i % 2 === 0 ? REEF.sandHi : REEF.purpleL);
   }
   // pearl: warm rim, cream body, specular block that dims with reef storage
-  ellipse(p, cx, baseY - 11, 6.2, 6.2, '#b9946a');
-  ellipse(p, cx, baseY - 11.4, 5.4, 5.4, gloss >= 0.55 ? '#f3e0b6' : gloss >= 0.35 ? '#d9c8a5' : '#b5a589');
-  ellipse(p, cx - .5, baseY - 12.2, 4.2, 4.0, gloss >= 0.55 ? '#fffaf0' : gloss >= 0.35 ? '#e6d8bb' : '#c4b497');
-  if (gloss >= 0.5) rect(p, cx - 3, baseY - 16, 2, 2, gloss >= 0.8 ? '#ffffff' : '#e9e1d0');
-  else put(p, cx - 3, baseY - 16, gloss >= 0.35 ? '#c9bda6' : '#978b78');
-  put(p, cx + 2, baseY - 8, gloss >= 0.5 ? '#e6cf9f' : '#a8977a');
-  outline(p, '#57407a');
+  ellipse(p, cx, baseY - 11, 6.2, 6.2, REEF.sandDD);
+  ellipse(p, cx, baseY - 11.4, 5.4, 5.4, gloss >= 0.55 ? REEF.sandL : gloss >= 0.35 ? REEF.sandM : REEF.sandD);
+  ellipse(p, cx - .5, baseY - 12.2, 4.2, 4.0, gloss >= 0.55 ? REEF.sandHi : gloss >= 0.35 ? REEF.sandL : REEF.sandM);
+  if (gloss >= 0.5) rect(p, cx - 3, baseY - 16, 2, 2, REEF.sandHi);
+  else put(p, cx - 3, baseY - 16, gloss >= 0.35 ? REEF.sandM : REEF.sandDD);
+  put(p, cx + 2, baseY - 8, gloss >= 0.5 ? REEF.sandL : REEF.sandD);
+  outline(p, REEF.purpleDD);
   return p;
 }
 
@@ -1868,6 +1784,33 @@ export function paintWaterFront(ctx: CanvasRenderingContext2D, t: number, habita
   const { pressure, heat } = habitat;
   const level = Math.max(0, Math.min(1, heat.level));
 
+  // ---- Shared sunlight wash + stepped caustics on sand and rock tops, clipped to painted pixels.
+  if (night < .85) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    for (let i = 0; i < 3; i++) {
+      const x = 60 + i * 98 + (reduced ? 0 : Math.sin(t * .2 + i * 1.9) * 6);
+      ctx.fillStyle = rgba('#c4f0ff', .032 * (1 - night * .6));
+      for (let y = 52; y < 238; y += 8) {
+        const k = (y - 52) / 186;
+        const cx = x + k * 18;
+        ctx.fillRect(Math.round(cx - 5 - k * 12), y, Math.round(10 + k * 24), 8);
+      }
+    }
+    if (!reduced) {
+      const shift = Math.floor(t * 3) / 3;
+      for (let i = 0; i < 12; i++) {
+        const x = Math.round(((i * 27 + shift * 5) % 320) - 12);
+        const y = 230 + (i % 4) * 8 + Math.round(Math.sin(shift + i * 1.3) * 2);
+        const len = 5 + (i % 3) * 3;
+        ctx.fillStyle = `rgba(255,240,204,${(.12 + (Math.sin(shift * 1.4 + i) + 1) * .05) * (1 - night * .6)})`;
+        ctx.fillRect(x, y, len, 1);
+        if (i % 3 === 0) ctx.fillRect(x + 2, y + 2, Math.round(len * .6), 1);
+      }
+    }
+    ctx.restore();
+  }
+
   // ---- Low tide dims the water slightly without painting an opaque wash; source-atop keeps empty pixels transparent.
   if (habitat.tide.level > .002) {
     ctx.save();
@@ -1969,10 +1912,10 @@ export function paintWaterFront(ctx: CanvasRenderingContext2D, t: number, habita
 }
 
 /* ------------------------------------------------------------------ *
- * Dragon pillars — jade columns with gold bands, standing on the sand
+ * Sunken ruin pillar — weathered stone, corroded hoops, moss and barnacles
  * ------------------------------------------------------------------ */
-const JADE_HI = '#e6f5ee', JADE = '#bfdfd1', JADE_M = '#93c0ae', JADE_D = '#5f9482', JADE_INK = '#23443b';
-const BAND = '#ffd15c', BAND_D = '#c98a1e';
+/** Corroded hoop heights relative to the sprite top; also used by the runtime glints. */
+const BAND_OFFSETS = [38, 74, 110] as const;
 
 function buildPillar(def: PillarDef): Pix {
   const hw = def.halfWidth;
@@ -1980,46 +1923,178 @@ function buildPillar(def: PillarDef): Pix {
   const p = makePix(w, h);
   const cx = w / 2;
   const shaftTop = 12, shaftBottom = h - 12;
-  // shaft: lit left edge, fluted middle, shaded right flank
-  for (let x = cx - hw; x < cx + hw; x++) {
-    const k = x - (cx - hw);
-    const color = k < 2 ? JADE_HI : k >= hw * 2 - 2 ? JADE_D : k % 3 === 2 ? JADE_M : JADE;
-    rect(p, x, shaftTop, 1, shaftBottom - shaftTop, color);
+  // Weathered stone shaft: uneven eroded edges, horizontal strata and chipped notches.
+  for (let y = shaftTop; y < shaftBottom; y++) {
+    const k = y - shaftTop;
+    const left = cx - hw + (k % 29 < 3 ? 1 : 0) + (k % 47 === 0 ? 1 : 0);
+    const right = cx + hw - (k % 23 < 2 ? 1 : 0) - (k % 37 >= 34 ? 2 : 0);
+    for (let x = left; x < right; x++) {
+      const d = x - left;
+      const strata = k % 19 < 2 ? REEF.brownD : k % 31 === 0 ? REEF.blueDD : null;
+      const color = strata ?? (d < 2 ? REEF.blueL : d < 4 ? REEF.blue : d < 8 ? REEF.blueD : REEF.blueDD);
+      put(p, x, y, color);
+    }
+    put(p, right - 1, y, REEF.blueDD);
   }
-  // gold bands every few spans, overhanging the shaft by a pixel
-  for (let y = shaftTop + 20; y < shaftBottom - 12; y += 26) {
-    rect(p, cx - hw - 1, y, hw * 2 + 2, 2, BAND);
-    rect(p, cx - hw - 1, y + 1, hw * 2 + 2, 1, BAND_D);
+  // Broken capital: only the left shoulder survives; the right side is sheared off.
+  rect(p, cx - hw - 4, 3, hw * 2 + 4, 3, REEF.blue);
+  rect(p, cx - hw - 4, 3, hw * 2 + 1, 1, REEF.blueL);
+  rect(p, cx - hw - 4, 6, hw * 2 + 2, 1, REEF.blueD);
+  rect(p, cx - hw - 2, 7, hw * 2 - 2, 3, REEF.blueD);
+  rect(p, cx - hw - 2, 7, hw * 2 - 4, 1, REEF.blueL);
+  rect(p, cx + hw - 2, 3, 6, 3, REEF.brownD);
+  put(p, cx + hw + 3, 4, REEF.brownDD);
+  for (const dx of [-4, 0]) { put(p, cx + dx - 1, 4, REEF.blueDD); put(p, cx + dx, 5, REEF.blueDD); }
+  // Three surviving bronze hoops, broken on the shaded side rather than uniform gold rings.
+  for (const y of BAND_OFFSETS) {
+    if (y + 2 >= shaftBottom) continue;
+    rect(p, cx - hw - 1, y, hw * 2 + 2, 2, REEF.brassD);
+    rect(p, cx - hw - 1, y, Math.round(hw * 1.4), 1, REEF.brass);
+    rect(p, cx - hw, y + 1, hw * 2, 1, REEF.brassDD);
+    rect(p, cx + hw - 1, y, 2, 2, REEF.blueDD);
+    put(p, cx - hw - 1, y, REEF.brassL);
   }
-  // carved capital: two overhanging slabs, a cloud-scroll notch and a gold collar
-  rect(p, cx - hw - 5, 3, hw * 2 + 10, 4, JADE_M);
-  rect(p, cx - hw - 5, 3, hw * 2 + 10, 1, JADE_HI);
-  rect(p, cx - hw - 5, 6, hw * 2 + 10, 1, JADE_D);
-  rect(p, cx - hw - 3, 7, hw * 2 + 6, 3, JADE);
-  rect(p, cx - hw - 3, 7, hw * 2 + 6, 1, JADE_HI);
-  for (const dx of [-4, 0, 4]) { put(p, cx + dx - 1, 4, JADE_D); put(p, cx + dx, 5, JADE_D); }
-  rect(p, cx - hw - 1, 10, hw * 2 + 2, 2, BAND);
-  rect(p, cx - hw - 1, 11, hw * 2 + 2, 1, BAND_D);
-  // plinth: a step, a gold ring and a wide foot
-  rect(p, cx - hw - 3, shaftBottom, hw * 2 + 6, 4, JADE_M);
-  rect(p, cx - hw - 3, shaftBottom, hw * 2 + 6, 1, JADE_HI);
-  rect(p, cx - hw - 1, shaftBottom + 4, hw * 2 + 2, 2, BAND);
-  rect(p, cx - hw - 1, shaftBottom + 5, hw * 2 + 2, 1, BAND_D);
-  rect(p, cx - hw - 6, shaftBottom + 6, hw * 2 + 12, 6, JADE_D);
-  rect(p, cx - hw - 6, shaftBottom + 6, hw * 2 + 12, 1, JADE_M);
-  // a little reef life creeping up the foot
-  put(p, cx - hw - 5, shaftBottom + 8, PINK_L); put(p, cx - hw - 4, shaftBottom + 9, PINK); put(p, cx - hw - 6, shaftBottom + 10, PINK_L);
-  put(p, cx + hw + 3, shaftBottom + 7, GREEN); put(p, cx + hw + 4, shaftBottom + 8, GREEN_L); put(p, cx + hw + 5, shaftBottom + 9, GREEN_D);
-  put(p, cx - 2, shaftBottom + 10, GREEN_D); put(p, cx - 1, shaftBottom + 9, GREEN);
-  outline(p, JADE_INK);
+  // Wide stone plinth half-buried in the sand, with small drifts against it.
+  rect(p, cx - hw - 3, shaftBottom, hw * 2 + 6, 4, REEF.blueD);
+  rect(p, cx - hw - 3, shaftBottom, hw * 2 + 4, 1, REEF.blueL);
+  rect(p, cx - hw - 5, shaftBottom + 4, hw * 2 + 10, 5, REEF.brownD);
+  rect(p, cx - hw - 5, shaftBottom + 4, hw * 2 + 10, 1, REEF.blue);
+  rect(p, cx - hw - 6, shaftBottom + 7, hw * 2 + 12, 2, REEF.brownDD);
+  ellipse(p, cx - hw - 3, shaftBottom + 7, 5, 2, REEF.sandM);
+  ellipse(p, cx + hw + 3, shaftBottom + 7, 5, 2, REEF.sand);
+  put(p, cx - hw - 5, shaftBottom + 6, REEF.sandL);
+  // Moss climbing the lit shoulder, barnacles, encrusting coral and a grass tuft.
+  for (let k = 0; k < 14; k++) {
+    const yy = shaftBottom - 6 - k * 3;
+    if (yy <= shaftTop) continue;
+    const xx = cx - hw + ((k * 7) % 3);
+    put(p, xx, yy, k % 4 === 0 ? REEF.kelpL : k % 3 === 0 ? REEF.kelp : REEF.kelpD);
+    if (k % 5 === 0) put(p, xx + 1, yy, REEF.kelpDD);
+  }
+  const barnacles: readonly Point[] = [
+    [cx - hw + 3, shaftTop + 18], [cx + hw - 3, shaftTop + 52],
+    [cx - hw + 2, shaftTop + 84], [cx + hw - 4, shaftTop + 100],
+  ];
+  for (const [bx, by] of barnacles) {
+    if (by >= shaftBottom - 2) continue;
+    put(p, bx, by, REEF.sandL); put(p, bx + 1, by, REEF.sandM); put(p, bx, by + 1, REEF.brownL);
+  }
+  rect(p, cx - hw - 4, shaftBottom + 1, 2, 3, REEF.pinkD);
+  put(p, cx - hw - 5, shaftBottom, REEF.pink); put(p, cx - hw - 3, shaftBottom, REEF.pinkL);
+  line(p, cx + hw + 3, shaftBottom + 4, cx + hw + 5, shaftBottom - 3, REEF.kelpD, 1);
+  put(p, cx + hw + 5, shaftBottom - 3, REEF.kelpL); put(p, cx + hw + 4, shaftBottom - 1, REEF.kelp);
+  line(p, cx - 3, shaftTop + 32, cx - 1, shaftTop + 38, REEF.inkWater, 1);
+  line(p, cx + 2, shaftTop + 88, cx + 4, shaftTop + 95, REEF.inkWater, 1);
+  outline(p, REEF.inkWater);
   return p;
 }
 
-/** The pillars, drawn between the dragon's back layer and its front layer. */
-export function paintPillars(ctx: CanvasRenderingContext2D, pillars: readonly PillarDef[] = PILLARS): void {
+/** Low half-buried stone base left in the sand while the pillar sleeps beneath it. */
+function paintRuinBase(ctx: CanvasRenderingContext2D, x: number, bottom: number): void {
+  const cx = Math.round(x), y = Math.round(bottom);
+  ctx.fillStyle = REEF.blueDD; ctx.fillRect(cx - 10, y - 2, 20, 2);
+  ctx.fillStyle = REEF.blueD;  ctx.fillRect(cx - 9, y - 3, 18, 1);
+  ctx.fillStyle = REEF.blueL;  ctx.fillRect(cx - 9, y - 3, 7, 1);
+  ctx.fillStyle = REEF.brownD; ctx.fillRect(cx - 11, y, 22, 1);
+  ctx.fillStyle = REEF.kelpD;  ctx.fillRect(cx - 8, y - 4, 2, 1);
+  ctx.fillStyle = REEF.sandM;  ctx.fillRect(cx + 7, y - 1, 4, 1);
+}
+
+/** The pillar, drawn between the dragon's back layer and its front layer.
+ *  `rise` (0..1) grows the shaft up out of the sand as the guardian dragon comes to coil. */
+export function paintPillars(ctx: CanvasRenderingContext2D, pillars: readonly PillarDef[] = PILLARS, rise = 1, time = 0, reduced = false): void {
+  const r = Math.max(0, Math.min(1, rise));
+  const qt = Math.floor(time * 4) / 4;
   for (const pillar of pillars) {
     const sprite = pixCanvas(`pillar:${pillar.id}`, () => buildPillar(pillar));
-    drawSprite(ctx, sprite, pillar.x - sprite.width / 2, pillar.top - 3);
+    paintRuinBase(ctx, pillar.x, pillar.bottom);
+    if (r <= .01) continue;
+    const visible = Math.max(1, Math.round(sprite.height * r));
+    const sy = sprite.height - visible;
+    const dy = pillar.bottom + 3 - visible;
+    ctx.drawImage(sprite, 0, sy, sprite.width, visible, Math.round(pillar.x - sprite.width / 2), dy, sprite.width, visible);
+    // As the capital breaks the sand, a short jade waterline runs around the
+    // exposed rim. The glow fades with the emergence instead of sitting on the
+    // pillar as a permanent outline.
+    if (r < .97 && !reduced) {
+      const emergence = Math.min(1, r * 4) * (1 - Math.max(0, r - .72) / .25);
+      const shimmer = .22 + (Math.sin(time * 9) + 1) * .12;
+      ctx.fillStyle = `rgba(165,242,222,${Math.max(0, emergence * shimmer)})`;
+      ctx.fillRect(Math.round(pillar.x - pillar.halfWidth - 2), dy, pillar.halfWidth * 2 + 4, 1);
+      ctx.fillStyle = `rgba(255,230,166,${Math.max(0, emergence * .42)})`;
+      ctx.fillRect(Math.round(pillar.x - 2), dy, 4, 1);
+    }
+    // A slow glint walks up the surviving bronze hoops once the capital has cleared the sand.
+    if (r > .78 && !reduced) {
+      const lit = Math.floor(qt * 1.5) % BAND_OFFSETS.length;
+      for (let i = 0; i < BAND_OFFSETS.length; i++) {
+        const by = BAND_OFFSETS[i]!;
+        if (by < sy) continue;
+        const screenY = dy + by;
+        ctx.fillStyle = i === lit ? REEF.brassHi : REEF.brass;
+        ctx.fillRect(Math.round(pillar.x - pillar.halfWidth - 1), screenY, i === lit ? 3 : 1, 1);
+      }
+    }
+    // Sand puffs, a widening sediment ring and a bubble mark the column's rise.
+    if (r < .97 && !reduced) {
+      const step = Math.floor(qt * 6);
+      for (let i = 0; i < 4; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const dx = Math.round(pillar.x + side * (9 + ((step + i * 3) % 7)));
+        const yy = Math.round(pillar.bottom - 1 - ((step + i * 2) % 5));
+        ctx.fillStyle = i % 2 === 0 ? REEF.sandL : REEF.sandM;
+        ctx.fillRect(dx, yy, 1, 1);
+      }
+      const bx = Math.round(pillar.x + 8 + Math.sin(qt * 2) * 2);
+      const by = Math.round(pillar.bottom - 6 - ((step * 2) % 14));
+      ctx.fillStyle = REEF.foam;
+      ctx.fillRect(bx, by, 1, 1);
+
+      const cycle = (time * 1.25) % 1;
+      const radius = 5 + cycle * 14;
+      const alpha = Math.min(1, r * 5) * (1 - cycle) * .52;
+      ctx.fillStyle = `rgba(206,236,204,${alpha})`;
+      for (const side of [-1, 1] as const) {
+        const x = Math.round(pillar.x + side * radius);
+        ctx.fillRect(x, pillar.bottom - 4, 3, 1);
+        ctx.fillRect(x + side * 2, pillar.bottom - 6, 2, 1);
+      }
+      ctx.fillStyle = `rgba(218,190,131,${alpha * .72})`;
+      ctx.fillRect(Math.round(pillar.x - radius * .68), pillar.bottom - 2, 2, 1);
+      ctx.fillRect(Math.round(pillar.x + radius * .68), pillar.bottom - 2, 2, 1);
+    }
+  }
+}
+
+/** Intermittent dragon charge: pixel bolts snap around the pillar while it is occupied. */
+export function paintPillarLightning(ctx: CanvasRenderingContext2D, pillars: readonly PillarDef[], time: number, active: boolean, reduced = false): void {
+  if (!active || reduced) return;
+  const phase = time % 1.65;
+  const flash = phase < .16 ? 1 - phase / .16 : phase > .23 && phase < .31 ? .35 : 0;
+  if (flash <= 0) return;
+  for (const pillar of pillars) {
+    const x = Math.round(pillar.x), top = pillar.top + 18, bottom = Math.min(pillar.bottom - 20, top + 82);
+    ctx.save();
+    ctx.globalAlpha = flash;
+    for (const side of [-1, 1] as const) {
+      const offset = side * (pillar.halfWidth + 5);
+      const points: Point[] = [
+        [x + offset, top], [x + offset + side * 4, top + 9], [x + offset - side * 2, top + 16],
+        [x + offset + side * 6, top + 27], [x + offset + side, top + 37],
+        [x + offset - side * 3, top + 48], [x + offset + side * 5, top + 59], [x + offset, bottom],
+      ];
+      for (let i = 0; i + 1 < points.length; i++) {
+        const a = points[i]!, b = points[i + 1]!;
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+        ctx.strokeStyle = '#4be6eb'; ctx.lineWidth = 3; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+        ctx.strokeStyle = i % 2 ? DR_SHINE : DR_HI; ctx.lineWidth = 1; ctx.stroke();
+      }
+      const forkY = top + 27;
+      ctx.beginPath(); ctx.moveTo(x + offset + side * 6, forkY); ctx.lineTo(x + offset + side * 13, forkY + 6);
+      ctx.strokeStyle = DR_SHINE; ctx.lineWidth = 1; ctx.stroke();
+    }
+    ctx.restore();
   }
 }
 
@@ -2031,6 +2106,8 @@ export function pillarPix(def: PillarDef): Pix { return buildPillar(def); }
  * ------------------------------------------------------------------ */
 /** Top-left corner of the gate sprite on the logical canvas; its columns stand at x 140–144 and 176–180. */
 export const GATE_SPRITE = { x: 134, y: 0 } as const;
+const JADE_HI = '#d8efe3', JADE = '#a9d3c2', JADE_M = '#7fb2a0', JADE_D = '#4f8473', JADE_INK = '#28493f';
+const BAND = REEF.brassL, BAND_D = REEF.brassD;
 function buildGate(): Pix {
   const p = makePix(52, 30);
   const roof = '#2f6f6a', roofL = '#4a9a8e', roofD = '#1f4f4b', plaque = '#3a1f14', cloud = '#fff7e6', cloudD = '#cfdde8';
@@ -2147,62 +2224,87 @@ export function paintReefMotion(ctx: CanvasRenderingContext2D, t: number, opts: 
   const stepHz = 2.4 + rustle * 2.4;
   const swayT = Math.floor(t * stepHz) / stepHz;
 
-  // --- tall kelp blades on the left, swaying in quantised steps ---
-  const blades: readonly [number, number, number, number, number, string, string, string][] = [
-    [47, 242, 70, 0.4, 4, '#2f6b48', GREEN_D, GREEN],
-    [56, 243, 92, 1.9, 5, GREEN_D, GREEN, GREEN_L],
-    [66, 244, 108, 3.1, 5, GREEN, GREEN_L, GREEN_HI],
-    [75, 243, 84, 4.4, 4, GREEN_D, GREEN, GREEN_L],
-    [83, 242, 66, 5.3, 5, GREEN, GREEN_L, GREEN_HI],
-    [92, 243, 54, 2.6, 4, GREEN_D, GREEN, GREEN_L],
-  ];
-  for (const [bx, by, height, phase, width, dark, mid, light] of blades) {
-    // Heat makes the blades droop slightly; high memory pulls them in a little.
-    const droop = heatStage === 'boiling' ? 2 : heatStage === 'hot' ? 1 : 0;
+  // --- ribbon-like kelp blades: individual resting curl, tapered tips, slanted leaflets ---
+  const paintBlade = (bx: number, by: number, height: number, phase: number, width: number, curl: number, dark: string, mid: string, light: string, isKelp: boolean): void => {
+    const droop = heatStage === 'boiling' ? 3 : heatStage === 'hot' ? 1 : 0;
     const effectiveHeight = Math.max(12, height - droop);
-    for (let y = 0; y < effectiveHeight; y += 2) {
-      const k = y / effectiveHeight; // 0 rooted, 1 tip
-      let bend = (Math.sin(k * 3.1 + phase + swayT * 1.35) * 6.5 * k + Math.sin(swayT * .85 + phase * 1.7) * 2.4 * k) * amp * (heatStage === 'hot' ? .9 : heatStage === 'boiling' ? .8 : 1);
+    const heatFactor = heatStage === 'hot' ? .9 : heatStage === 'boiling' ? .75 : 1;
+    const centerAt = (k: number): number => {
+      const ease = Math.pow(k, 1.35);
+      let bend = curl * ease + Math.sin(k * 4.6 + phase * 1.3) * 2.4 * Math.pow(k, 1.1);
+      bend += (Math.sin(k * 2.6 + phase + swayT * 1.25) * 6.0 + Math.sin(swayT * .8 + phase * 1.5) * 2.2) * ease * amp * heatFactor;
       if (pressureLevel > 0) bend += (64 - bx) * .075 * pressureLevel * k;
-      if (opts.kelpHidden) {
+      if (isKelp && opts.kelpHidden) {
         // blades around the occupant lean toward it and shiver when it peeks out
         const near = Math.max(0, 1 - Math.abs(bx - 64) / 36);
         bend += (64 - bx) * .24 * near * (.55 + .45 * k);
         bend += Math.sin(t * 8.4 + phase) * 1.5 * near * kelpPeek;
       }
-      const x = Math.round(bx + bend);
+      return Math.round(bx + bend);
+    };
+    const leafYs = [.28, .52, .74].map(f => Math.round(effectiveHeight * f / 2) * 2);
+    for (let y = 0; y < effectiveHeight; y += 2) {
+      const k = 1 - y / effectiveHeight; // y counts down from the tip, so 0 = rooted, 1 = tip
+      const cx = centerAt(k);
       const yy = by - effectiveHeight + y;
-      const w = k > .84 ? 2 : k > .5 ? width - 1 : width;
-      ctx.fillStyle = dark; ctx.fillRect(x, yy, w, 2);
-      ctx.fillStyle = mid; ctx.fillRect(x, yy, Math.max(1, w - 1), 1);
-      if (k > .2) { ctx.fillStyle = light; ctx.fillRect(x, yy, 1, 2); }
-      if (y === 0) { ctx.fillStyle = dark; ctx.fillRect(x - 1, yy, w + 1, 2); }
-      if (k > .9) { ctx.fillStyle = GREEN_HI; ctx.fillRect(x, yy, 2, 2); }
+      const w = k > .9 ? 1 : Math.max(1, Math.round(width * (1 - Math.pow(k, 2.2) * .85)));
+      const x0 = cx - Math.floor((w - 1) / 2);
+      // shaded right rim, lit body and a broken sunlit vein down the left edge
+      ctx.fillStyle = dark; ctx.fillRect(x0, yy, w, 2);
+      ctx.fillStyle = mid; ctx.fillRect(x0, yy, Math.max(1, w - 1), 2);
+      if (w > 1) { ctx.fillStyle = dark; ctx.fillRect(x0 + w - 1, yy, 1, 2); }
+      if (k > .1 && k < .95 && y % 6 !== 0) { ctx.fillStyle = light; ctx.fillRect(x0, yy, 1, 2); }
+      if (k > .9) { ctx.fillStyle = light; ctx.fillRect(cx, yy, 1, 2); }
+      // 3 slanted leaflets per blade, narrow and tapering rather than square teeth
+      for (let li = 0; li < leafYs.length; li++) {
+        if (y !== leafYs[li] || k > .82) continue;
+        const side = (li + Math.round(phase)) % 2 === 0 ? 1 : -1;
+        const lx = side > 0 ? x0 + w : x0 - 1;
+        const len = 4 + (li % 2) + (w > 3 ? 1 : 0);
+        for (let s = 0; s < len; s++) {
+          ctx.fillStyle = s === len - 1 ? light : s === 0 ? mid : dark;
+          ctx.fillRect(lx + side * s, yy + 1 - Math.round(s * .8), 1, 1);
+        }
+      }
     }
-  }
-  // --- short foreground grass tufts between the tubes and the cave, and beside the cave's right foot ---
-  const tufts: readonly [number, number, number, number, number][] = [
-    [131, 244, 20, 0.7, 2],
-    [135, 245, 28, 2.2, 3],
-    [139, 244, 18, 3.9, 2],
-    [143, 245, 24, 5.1, 2],
-    [187, 243, 18, 1.3, 2],
-    [191, 244, 24, 3.1, 3],
-    [195, 243, 16, 4.7, 2],
+    ctx.fillStyle = dark; ctx.fillRect(bx - 1, by - 1, 3, 2);
+  };
+  // Back row in deeper shadow, front row sunlit: six blades with staggered roots, heights and curls.
+  const blades: readonly [number, number, number, number, number, number, string, string, string][] = [
+    [48, 242, 64, 0.4, 4, -12, REEF.kelpDD, REEF.kelpD, REEF.kelp],
+    [76, 243, 74, 4.3, 4, 14, REEF.kelpD, REEF.kelp, REEF.kelpL],
+    [92, 242, 52, 2.8, 3, -9, REEF.kelpDD, REEF.kelpD, REEF.kelp],
+    [56, 244, 96, 1.9, 5, 15, REEF.kelpD, REEF.kelp, REEF.kelpL],
+    [66, 244, 112, 3.1, 5, -17, REEF.kelp, REEF.kelpL, REEF.kelpHi],
+    [83, 242, 82, 5.3, 4, 12, REEF.kelp, REEF.kelpL, REEF.kelpHi],
   ];
-  for (const [bx, by, height, phase, width] of tufts) {
+  for (const [bx, by, height, phase, width, curl, dark, mid, light] of blades) paintBlade(bx, by, height, phase, width, curl, dark, mid, light, true);
+  // Tall reeds on the right frame the coral ledge without touching the kelp habitat spot
+  const rightReeds: readonly [number, number, number, number, number, number, string, string, string][] = [
+    [290, 246, 50, 0.9, 3, -9, REEF.kelpDD, REEF.kelpD, REEF.kelp],
+    [297, 246, 72, 2.4, 4, 11, REEF.kelpD, REEF.kelp, REEF.kelpL],
+    [306, 248, 44, 4.2, 3, -8, REEF.kelpD, REEF.kelp, REEF.kelpL],
+  ];
+  for (const [bx, by, height, phase, width, curl, dark, mid, light] of rightReeds) paintBlade(bx, by, height, phase, width, curl, dark, mid, light, false);
+  // --- short foreground grass tufts, each blade leaning on its own ---
+  const paintTuft = (bx: number, by: number, height: number, phase: number, lean: number): void => {
     for (let y = 0; y < height; y += 2) {
-      const k = y / height;
-      const bend = (Math.sin(k * 2.8 + phase + swayT * 1.5) * 5.2 * k + Math.sin(swayT * .9 + phase * 1.4) * 1.8 * k) * amp;
-      const x = Math.round(bx + bend);
+      const k = 1 - y / height;
+      const bend = (lean * 4.5 + Math.sin(k * 2.4 + phase + swayT * 1.4) * 3.2 * k) * amp;
+      const x = Math.round(bx + bend * k);
       const yy = by - height + y;
-      const w = k > .84 ? 1 : k > .5 ? width - 1 : width;
-      ctx.fillStyle = GREEN_D; ctx.fillRect(x, yy, w, 2);
-      ctx.fillStyle = GREEN; ctx.fillRect(x, yy, Math.max(1, w - 1), 1);
-      if (k > .35) { ctx.fillStyle = GREEN_L; ctx.fillRect(x, yy, 1, 2); }
-      if (k > .9) { ctx.fillStyle = GREEN_HI; ctx.fillRect(x, yy, 1, 2); }
+      const w = k > .7 ? 1 : 2;
+      ctx.fillStyle = REEF.kelpD; ctx.fillRect(x, yy, w, 2);
+      ctx.fillStyle = REEF.kelp; ctx.fillRect(x, yy, 1, 2);
+      if (k > .4 && y % 4 === 0) { ctx.fillStyle = REEF.kelpL; ctx.fillRect(x, yy, 1, 1); }
+      if (k > .9) { ctx.fillStyle = REEF.kelpHi; ctx.fillRect(x, yy, 1, 1); }
     }
-  }
+  };
+  const tufts: readonly [number, number, number, number, number][] = [
+    [129, 244, 18, 0.7, -1], [133, 245, 26, 2.2, 1], [137, 244, 15, 3.9, -1], [142, 245, 22, 5.1, 1],
+    [186, 243, 16, 1.3, 1], [190, 244, 24, 3.1, -1], [194, 243, 14, 4.7, 1],
+  ];
+  for (const [bx, by, height, phase, lean] of tufts) paintTuft(bx, by, height, phase, lean);
   // --- a perched resident makes the coral tips catch the light ---
   if (opts.coralPerched) {
     const tw = Math.floor(t * 3) % 3;
@@ -2320,41 +2422,76 @@ function drawBitmapText(ctx: CanvasRenderingContext2D, text: string, x: number, 
 
 function pad2(n: number): string { return n < 10 ? `0${n}` : String(n); }
 
-/** Optional translucent pale-blue water + gentle pixel current, drawn behind the reef. */
+function rgba(hex: string, alpha: number): string {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha.toFixed(3)})`;
+}
+
+/** Stepped teal water volume, wavy surface, dithered light rays and drifting current. */
 export function paintWater(ctx: CanvasRenderingContext2D, t: number, night: number, reduced: boolean): void {
-  const dim = 1 - night * .35;
-  // Banded pale-blue wash in 4px pixel steps: subtle over the wallpaper, never opaque.
-  for (let y = 0; y < LOGICAL_H; y += 4) {
-    const k = y / LOGICAL_H;
-    const alpha = (0.11 + k * 0.07) * dim;
-    ctx.fillStyle = `rgba(126, 202, 226, ${alpha.toFixed(3)})`;
-    ctx.fillRect(0, y, LOGICAL_W, 4);
+  const dim = 1 - night * .38;
+  const qt = Math.floor(t * 4) / 4;
+  // 1. Stepped water depth bands in 4px pixel steps; a 4px softer border avoids a hard desktop rectangle.
+  const bands: readonly (readonly [number, string, number])[] = [
+    [0, REEF.foam, .46], [64, REEF.waterHi, .56], [136, REEF.waterL, .58], [204, REEF.waterM, .54],
+  ];
+  for (let y = 8; y < LOGICAL_H; y += 4) {
+    let color = bands[0]![1], base = bands[0]![2];
+    for (const band of bands) if (y >= band[0]) { color = band[1]; base = band[2]; }
+    const alpha = base * dim;
+    ctx.fillStyle = rgba(color, alpha);
+    ctx.fillRect(4, y, LOGICAL_W - 8, 4);
+    ctx.fillStyle = rgba(color, alpha * .58);
+    ctx.fillRect(0, y, 4, 4);
+    ctx.fillRect(LOGICAL_W - 4, y, 4, 4);
+    if (y < 16) { ctx.fillStyle = rgba(color, alpha * .58); ctx.fillRect(4, y, LOGICAL_W - 8, 4); }
   }
-  // Broken waterline near the top.
-  ctx.fillStyle = `rgba(210, 244, 252, ${(0.18 * dim).toFixed(3)})`;
-  for (let x = 0; x < LOGICAL_W; x += 8) {
-    const wave = Math.round(Math.sin(x * .08 + (reduced ? 0 : t * .8)));
-    if ((x / 8 + Math.floor(t * .5)) % 3 !== 0) ctx.fillRect(x, 4 + wave, 5, 1);
+  // 2. Continuous sunlit waterline below the clock plate.
+  for (let x = 0; x < LOGICAL_W; x += 2) {
+    const wave = Math.round(Math.sin(x * .06 + (reduced ? 0 : qt * .9)) * 2 + Math.sin(x * .15 - qt * .5));
+    const y = 48 + wave;
+    ctx.fillStyle = rgba(REEF.foam, .55 * dim);
+    ctx.fillRect(x, y, 2, 2);
+    if ((x + Math.floor(qt * 10)) % 18 < 4) {
+      ctx.fillStyle = rgba('#dff8ff', .72 * dim);
+      ctx.fillRect(x, y - 1, 2, 1);
+    }
   }
-  // Slow drifting current ribbons.
-  const bands: readonly [number, number, number, number][] = [
+  // 3. Diagonal stepped light shafts with a softer outer tier.
+  const rays: readonly (readonly [number, number])[] = [[42, .13], [118, .16], [196, .15], [268, .12]];
+  for (let i = 0; i < rays.length; i++) {
+    const [baseX, strength] = rays[i]!;
+    const drift = reduced ? 0 : Math.sin(qt * .2 + i * 1.5) * 6;
+    for (let y = 50; y < 228; y += 6) {
+      const k = (y - 50) / 178;
+      const cx = baseX + drift + k * 22;
+      const half = 7 + k * 15;
+      const alpha = strength * (1 - k * .5) * dim;
+      ctx.fillStyle = rgba('#b8efff', alpha * .42);
+      ctx.fillRect(Math.round(cx - half), y, Math.round(half * 2), 6);
+      ctx.fillStyle = rgba('#b8efff', alpha);
+      ctx.fillRect(Math.round(cx - half * .55), y, Math.round(half * 1.1), 6);
+    }
+  }
+  // 4. Slow drifting current ribbons.
+  const breathes: readonly [number, number, number, number][] = [
     [78, 0.45, 34, 0], [112, 0.7, 42, 1.7], [148, 0.55, 38, 3.1],
     [186, 0.8, 46, 4.5], [222, 0.5, 30, 2.3],
   ];
-  for (const [y, drift, len, phase] of bands) {
+  for (const [y, drift, len, phase] of breathes) {
     const offset = reduced ? phase * 40 : (t * (9 + drift * 8) + phase * 40) % (LOGICAL_W + len + 40);
     const x = Math.round(offset - len - 20);
-    ctx.fillStyle = `rgba(196, 236, 248, ${(0.13 * dim).toFixed(3)})`;
+    ctx.fillStyle = rgba('#c4f0fa', .17 * dim);
     ctx.fillRect(x, y, len, 1);
-    ctx.fillStyle = `rgba(232, 250, 255, ${(0.10 * dim).toFixed(3)})`;
+    ctx.fillStyle = rgba('#e8faff', .13 * dim);
     ctx.fillRect(x + 6, y + 2, Math.round(len * .55), 1);
   }
   // Tiny rising specks hinting at underwater movement.
   if (!reduced) {
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 14; i++) {
       const x = Math.round((i * 37 + Math.sin(t * .4 + i) * 6 + LOGICAL_W) % LOGICAL_W);
       const y = Math.round(LOGICAL_H - ((t * (7 + (i % 3) * 2) + i * 29) % (LOGICAL_H - 40)) - 20);
-      ctx.fillStyle = `rgba(218, 246, 255, ${(0.14 * dim).toFixed(3)})`;
+      ctx.fillStyle = rgba('#daf6ff', .22 * dim);
       ctx.fillRect(x, y, 1, 1);
     }
   }

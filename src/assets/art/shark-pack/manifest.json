@@ -1,0 +1,37 @@
+{
+  "pack": "studio.lanterntide.shark-v1",
+  "role": "vendor",
+  "version": "0.1.0",
+  "assets": [
+    {
+      "id": "fish-shark-egg",
+      "file": "assets/art/fish/fish-shark-egg.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-shark-pup",
+      "file": "assets/art/fish/fish-shark-pup.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-shark",
+      "file": "assets/art/fish/fish-shark.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-shark-great",
+      "file": "assets/art/fish/fish-shark-great.webp",
+      "role": "fish",
+      "frames": 3
+    },
+    {
+      "id": "fish-shark-mega",
+      "file": "assets/art/fish/fish-shark-mega.webp",
+      "role": "fish",
+      "frames": 3
+    }
+  ]
+}

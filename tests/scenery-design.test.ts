@@ -14,7 +14,8 @@ describe('scenery schemes', () => {
     expect(workspace.designs).toHaveLength(5);
     expect(activeScenery(workspace).id).toBe('scenery-classic');
     expect(workspace.designs.find(item => item.id === 'scenery-kelp')?.props.length).toBeGreaterThanOrEqual(4);
-    expect(activeScenery(workspace).objects.map(item => item.kind)).toEqual(expect.arrayContaining(['conch', 'pillar-west', 'pillar-east', 'shipwreck']));
+    expect(activeScenery(workspace).objects.map(item => item.kind)).toEqual(['shipwreck', 'conch', 'pillar-west']);
+    expect(sceneryPillars(activeScenery(workspace))).toHaveLength(1);
     expect(workspace.designs.find(item => item.id === 'scenery-wreck')?.objects.find(item => item.kind === 'shipwreck')?.enabled).toBe(true);
   });
 
@@ -31,7 +32,7 @@ describe('scenery schemes', () => {
 
   it('keeps props inside the safe placement area and enforces the prop cap', () => {
     let design = defaultSceneryWorkspace(DAY).designs[0]!;
-    for (let i = 0; i < MAX_SCENERY_PROPS + 4; i++) { const result = addSceneryProp(design, i % 2 ? 'shell' : 'lantern'); design = result.design; }
+    for (let i = 0; i < MAX_SCENERY_PROPS + 4; i++) { const result = addSceneryProp(design, i % 2 ? 'shell' : 'starfish'); design = result.design; }
     expect(design.props).toHaveLength(MAX_SCENERY_PROPS);
     expect(design.props.every(item => item.x >= 10 && item.x <= 310 && item.y >= 78 && item.y <= 262)).toBe(true);
     expect(validateSceneryDesign(design)).toEqual([]);
@@ -60,14 +61,14 @@ describe('scenery schemes', () => {
     const workspace = defaultSceneryWorkspace(DAY);
     const design = workspace.designs[0]!;
     expect(sceneryConch(design)?.x).toBe(94);
-    expect(sceneryPillars(design).map(item => item.x)).toEqual([136, 206]);
+    expect(sceneryPillars(design).map(item => item.x)).toEqual([206]);
     const moved = { ...design, objects: design.objects.map(item => item.kind === 'conch' ? { ...item, enabled: false } : item.kind === 'pillar-west' ? { ...item, x: 112 } : item) };
     expect(sceneryConch(moved)).toBeUndefined();
     expect(sceneryPillars(moved).find(item => item.id === 'pillar-west')?.x).toBe(112);
 
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     pond.setPillars([]);
-    expect(pond.tap(136, 150).kind).toBe('water');
+    expect(pond.tap(206, 150).kind).toBe('water');
     pond.setPillars(sceneryPillars({ ...moved, objects: moved.objects.map(item => item.kind === 'pillar-west' ? { ...item, enabled: true } : item) }));
     expect(pond.tap(112, 150)).toMatchObject({ kind: 'pillar', action: 'summoned' });
   });

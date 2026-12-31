@@ -62,14 +62,14 @@ const DRAGON_HOME: readonly [number, number] = [156, 126];
 const DRAGON_ORBIT: readonly [number, number] = [126, 65];
 const DRAGON_SLEEP: readonly [number, number] = [132, 190];
 /** The dragon's body is a spine of nodes resampled along the path its head has travelled. */
-const DRAGON_SEGMENTS = 76;
-const DRAGON_SPACING = 2;
+const DRAGON_SEGMENTS = 90;
+const DRAGON_SPACING = 2.1;
 const DRAGON_NECK_GAP = 4;
 const DRAGON_TRAIL_MAX = DRAGON_SEGMENTS * DRAGON_SPACING + 48;
-/** Wrapping a pillar: climb per radian of wrap (~19px a turn), how fast the head may turn
+/** Wrapping a pillar: vertical travel per radian, how fast the head may turn
  *  while it rounds the column, and when the dragon goes looking for a pillar on its own. */
-const COIL_PITCH = 4.2;
-/** A night roost climbs more steeply than a daytime wrap: it starts at the foot of the column
+const COIL_PITCH = 8.1;
+/** A night roost starts at the foot of the column
  *  and winds up, so the dragon sleeps with its head near the top and its tail hanging below. */
 const SLEEP_PITCH = 8;
 const COIL_TURN_RATE = 6.2;
@@ -366,6 +366,9 @@ export class Pond {
   private appearances: Record<string, ResidentAppearance> = {};
   private extras: ExtraResident[] = [];
   private pillars: readonly PillarDef[] = PILLARS;
+  /** 0..1: the sunken ruin pillar grows out of the sand only while 阿曜 is coiling around it. */
+  private pillarRise = 0;
+  private pillarHold = 0;
 
   constructor(selection: ResidentSelection = clampResidentSelection(undefined), unlocked = false) {
     this.selection = clampResidentSelection(selection);
@@ -413,6 +416,11 @@ export class Pond {
     if (before === JSON.stringify(this.pillars)) return;
     for (const fish of this.fish) if (fish.dragon) { fish.dragon.coil = null; fish.dragon.pose = null; fish.dragon.coilIn = Math.max(4, fish.dragon.coilIn); }
   }
+
+  /** How far the sunken ruin pillar has risen out of the sand (0 = hidden, 1 = fully up). */
+  pillarPresence(): number { return this.pillarRise; }
+  /** Whether the dragon is currently wrapped around a pillar. */
+  pillarCoiled(): boolean { return this.fish.some(fish => !!fish.dragon?.coil); }
 
   /** The koi's progress and the guardian dragon's lock, as last told to the pond. */
   setKoiState(seconds: number, unlocked: boolean): void {
@@ -482,6 +490,7 @@ export class Pond {
     this.rustle = 0; this.resting = false;
     this.fireworks = []; this.bursts = []; this.events = [];
     this.replayReady = false;
+    this.pillarRise = 0; this.pillarHold = 0;
   }
 
   private buildSchool(): Fish[] {
@@ -554,19 +563,21 @@ export class Pond {
     return { trail, coilIn: COIL_FIRST, coil: null, wraps: 0, wave: 1, wavePhase: 0, px: fish.x, py: fish.y, pose: null, poseFrame: -1 };
   }
 
-  /** Send the dragon to wrap itself around a pillar, joining the column from wherever its head is.
-   *  A roost (bedtime) instead starts at the foot of the column and always climbs upward. */
+  /** Send the dragon to wrap itself around a pillar. Daytime visits alternate
+   *  between a full climb and a full descent; a roost always climbs from the foot. */
   private startCoil(fish: Fish, pillar: number, roost = false): void {
     const body = fish.dragon; if (!body) return;
     const def = this.pillars[pillar]; if (!def) return;
     const reach = def.halfWidth + DRAGON_BODY_RADIUS + .5;
     const foot = Math.min(def.bottom - 14, SWIM.yMax - 6);
+    const ascending = body.wraps % 2 === 0;
     body.coil = {
       pillar,
       theta: Math.asin(clamp((fish.x - def.x) / reach, -1, 1)),
-      y: roost ? foot : clamp(fish.y, def.top + 18, def.bottom - 16),
-      // A dragon always winds itself up the column; it only comes back down if it starts at the top.
-      dir: roost ? 1 : fish.y > def.top + 60 ? 1 : -1,
+      // Start at the matching end so every visit travels the useful height of
+      // the pillar. dir=1 moves toward smaller screen-y values (up the shaft).
+      y: roost || ascending ? foot : def.top + 16,
+      dir: roost || ascending ? 1 : -1,
       pitch: roost ? SLEEP_PITCH : COIL_PITCH,
       roost,
       time: 0,
@@ -1161,8 +1172,7 @@ export class Pond {
 
       /* ---- the dragon's own rhythm: wrap a pillar now and then, let go for food or fright; at bedtime it coils up on a pillar for the night ---- */
       const body = fish.dragon;
-      // How far the head actually travelled since the last step: the wrap advances by this, not by a clock.
-      const movedX = body ? fish.x - body.px : 0, movedY = body ? fish.y - body.py : 0;
+      // Track the head for the trailing spine and the wrap approach.
       if (body) { body.px = fish.x; body.py = fish.y; }
       if (body) {
         const coil = body.coil;
@@ -1263,7 +1273,7 @@ export class Pond {
         const pitch = coil.pitch;
         // Aim a little further round the column than the head already is, so there is always
         // somewhere to go — on the way in and while winding alike.
-        const lead = .5;
+        const lead = .38;
         const aimX = def.x + reach * Math.sin(coil.theta + lead);
         const aimY = coil.y - coil.dir * pitch * lead;
         if (coil.phase === 'wrap' && Math.hypot(aimX - fish.x, aimY - fish.y) > 16) {
@@ -1272,22 +1282,22 @@ export class Pond {
           dx = aimX - fish.x; dy = aimY - fish.y;
           targetSpeed = sleeping ? wakeCruise * .85 : cruise;
         } else if (coil.phase === 'wrap') {
-          let tx = reach * Math.cos(coil.theta), ty = -coil.dir * pitch;
-          const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
-          // The wrap only ever advances, and only by however far the head really moved along the
-          // column: swimming up to the pillar must not count as winding, and it never unwinds.
-          const adv = Math.max(0, (movedX * tx + movedY * ty) / tl);
+          // Advance by the distance the dragon intends to swim, then steer toward a short
+          // lookahead on that helix. Projecting screen movement back onto the tangent made a
+          // tight feedback loop: any missed turn reduced progress and could send the head around
+          // the same ring repeatedly. A bounded step keeps the climb smooth at variable frame rates.
+          const adv = Math.min(.12, (cruise * .62 * safeDt) / Math.hypot(reach, pitch));
           coil.theta += adv; coil.turned += adv;
           const yLo = def.top + 16, yHi = Math.min(def.bottom - 14, SWIM.yMax - 6);
           coil.y = clamp(coil.y - coil.dir * pitch * adv, yLo, yHi);
           // A roost only climbs: if it reaches the capital it keeps circling until it settles.
           if (!coil.roost) { if (coil.y <= yLo) coil.dir = -1; else if (coil.y >= yHi) coil.dir = 1; }
-          dx = tx * .6 + (aimX - fish.x) * .8;
-          dy = ty * .6 + (aimY - fish.y) * .8;
+          dx = aimX - fish.x;
+          dy = aimY - fish.y;
           turnRate = COIL_TURN_RATE; targetSpeed = (sleeping ? wakeCruise : cruise) * .62; burstPulse = .45; effortExtra = .35;
-          // One body length around the column is enough, and it settles with its face to the
-          // viewer rather than tucked away behind the shaft.
-          if (coil.turned >= COIL_WRAP_TURNS * TAU && Math.cos(coil.theta) > .45) coil.phase = 'rest';
+          // Finish on the intended turn count; waiting for a preferred screen-facing angle
+          // after that threshold caused an extra orbit on some approaches.
+          if (coil.turned >= COIL_WRAP_TURNS * TAU) coil.phase = 'rest';
         } else {
           // Coiled on the column: hold still and watch the water (the pose turns the head
           // slowly from side to side). The heading stays on the helix tangent, so letting go is
@@ -1699,6 +1709,21 @@ export class Pond {
           });
         }
       }
+    }
+
+    /* ---- the ruin pillar rises out of the sand only while 阿曜 coils around it ---- */
+    const coiled = this.fish.some(f => f.dragon?.coil);
+    if (reducedMotion) {
+      this.pillarRise = coiled ? 1 : 0;
+      this.pillarHold = 0;
+    } else if (coiled) {
+      this.pillarHold = 2.0;
+      this.pillarRise = Math.min(1, this.pillarRise + safeDt / 1.4);
+    } else if (this.pillarHold > 0) {
+      this.pillarHold = Math.max(0, this.pillarHold - safeDt);
+      this.pillarRise = Math.min(1, this.pillarRise + safeDt / 1.4);
+    } else {
+      this.pillarRise = Math.max(0, this.pillarRise - safeDt / 1.2);
     }
   }
 

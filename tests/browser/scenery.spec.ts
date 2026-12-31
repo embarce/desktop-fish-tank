@@ -23,7 +23,7 @@ test('edits, saves and applies a scenery scheme to the tank', async ({ page, con
   const workspace = await page.evaluate(() => JSON.parse(localStorage.getItem('lantern-tide-scenery-v1') ?? 'null'));
   expect(workspace.activeId).toBe('scenery-kelp');
   const saved = workspace.designs.find((design: { id: string }) => design.id === 'scenery-kelp');
-  expect(saved.props).toHaveLength(7);
+  expect(saved.props).toHaveLength(6);
   expect(saved.props.at(-1).x).toBe(123);
 
   const tank = await context.newPage();
@@ -42,7 +42,7 @@ test('supports keyboard nudging and local package import without changing fixed 
 
   const packageJson = JSON.stringify({ format: 'tidescenery', formatVersion: 1, design: {
     id: 'imported-scenery', version: 1, name: '导入的潮灯礁', description: '本机导入', theme: 'dusk',
-    props: [{ id: 'p1', kind: 'lantern', x: 250, y: 140, layer: 'front', scale: 1, flip: false }], createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z',
+    props: [{ id: 'p1', kind: 'coral-chip', x: 250, y: 140, layer: 'front', scale: 1, flip: false }], createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z',
   } });
   const bytes = new TextEncoder().encode(packageJson);
   await page.locator('input[type=file][accept=".tidescenery,application/json"]').setInputFiles({ name: 'tide.tidescenery', mimeType: 'application/json', buffer: Buffer.from(bytes) });
@@ -67,7 +67,7 @@ test('cancels and moves functional objects and lets the tank use the new anchors
   await page.getByRole('button', { name: '取消这个造景' }).click();
   await expect(page.locator('.sc-object-row').filter({ hasText: '神奇海螺' })).toContainText('已隐藏');
 
-  await page.locator('.sc-object-row').filter({ hasText: '西侧盘龙柱' }).click();
+  await page.locator('.sc-object-row').filter({ hasText: '遗迹残柱' }).click();
   const x = page.getByRole('spinbutton', { name: '造景对象横坐标' });
   await x.fill('112'); await x.blur();
   await page.getByRole('button', { name: '保存并应用' }).click();
@@ -76,7 +76,7 @@ test('cancels and moves functional objects and lets the tank use the new anchors
   const tank = await context.newPage();
   await tank.goto('/'); await expect(tank.locator('.tide-root')).toBeVisible();
   await expect(tank.locator('.tide-root')).toHaveAttribute('data-scenery-conch', 'off');
-  await expect(tank.locator('.tide-root')).toHaveAttribute('data-scenery-pillars', 'pillar-west:112,pillar-east:206');
+  await expect(tank.locator('.tide-root')).toHaveAttribute('data-scenery-pillars', 'pillar-west:112');
   await expect(tank.locator('.conch-hit')).toBeHidden();
   await tank.close();
 });

@@ -1,7 +1,7 @@
 /** Local scenery schemes. Core reef interactions stay fixed; schemes style the water and add decor props. */
 
 export type SceneryTheme = 'reef' | 'kelp' | 'dusk' | 'jade';
-export type SceneryBuiltinPropKind = 'shell' | 'starfish' | 'pebble' | 'grass' | 'coral-chip' | 'lantern';
+export type SceneryBuiltinPropKind = 'shell' | 'starfish' | 'pebble' | 'grass' | 'coral-chip';
 export type SceneryPropKind = SceneryBuiltinPropKind | 'custom';
 export type SceneryLayer = 'back' | 'front';
 export type SceneryObjectKind = 'conch' | 'pillar-west' | 'pillar-east' | 'shipwreck';
@@ -71,14 +71,14 @@ export const SCENERY_THEME_LABELS: Record<SceneryTheme, string> = {
 };
 
 export const SCENERY_PROP_LABELS: Record<SceneryBuiltinPropKind, string> = {
-  shell: '贝壳', starfish: '海星', pebble: '卵石', grass: '短草', 'coral-chip': '珊瑚枝', lantern: '潮灯',
+  shell: '贝壳', starfish: '海星', pebble: '卵石', grass: '短草', 'coral-chip': '珊瑚枝',
 };
 
 export const SCENERY_OBJECT_LABELS: Record<SceneryObjectKind, string> = {
-  conch: '神奇海螺', 'pillar-west': '西侧盘龙柱', 'pillar-east': '东侧盘龙柱', shipwreck: '沉船',
+  conch: '神奇海螺', 'pillar-west': '遗迹残柱', 'pillar-east': '东侧盘龙柱', shipwreck: '沉船',
 };
 
-export const DEFAULT_PILLAR_HEIGHTS: Record<'pillar-west' | 'pillar-east', number> = { 'pillar-west': 174, 'pillar-east': 146 };
+export const DEFAULT_PILLAR_HEIGHTS: Record<'pillar-west' | 'pillar-east', number> = { 'pillar-west': 140, 'pillar-east': 146 };
 
 export const SCENERY_THEMES: Record<SceneryTheme, { water: string; overlay: string; accent: string; paper: string }> = {
   reef: { water: '#0a3947', overlay: '#f7efd900', accent: '#f2ca84', paper: '#143842' },
@@ -100,8 +100,7 @@ export function defaultSceneryObjects(): SceneryObject[] {
   return [
     sceneryObject('shipwreck', 236, 205, false, 'back'),
     sceneryObject('conch', 94, 204, true, 'front'),
-    sceneryObject('pillar-west', 136, 72, true, 'back'),
-    sceneryObject('pillar-east', 206, 98, true, 'back'),
+    sceneryObject('pillar-west', 206, 104, true, 'back'),
   ];
 }
 
@@ -113,19 +112,19 @@ export function defaultSceneryWorkspace(now = new Date()): SceneryWorkspace {
     },
     {
       id: 'scenery-kelp', version: 1, name: '海藻庭院', description: '短草、卵石和贝壳沿礁床两侧展开，适合群游鱼。', theme: 'kelp',
-      props: [prop('kelp-1', 'grass', 44, 216, 'front'), prop('kelp-2', 'grass', 90, 232, 'back'), prop('kelp-3', 'pebble', 122, 246), prop('kelp-4', 'shell', 212, 246), prop('kelp-5', 'starfish', 278, 235, 'front'), prop('kelp-6', 'lantern', 270, 132, 'front')], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
+      props: [prop('kelp-1', 'grass', 44, 216, 'front'), prop('kelp-2', 'grass', 90, 232, 'back'), prop('kelp-3', 'pebble', 122, 246), prop('kelp-4', 'shell', 212, 246), prop('kelp-5', 'starfish', 278, 235, 'front')], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
     {
-      id: 'scenery-dusk', version: 1, name: '暮色珊瑚', description: '紫调水体配以珊瑚枝和一盏暖灯。', theme: 'dusk',
-      props: [prop('dusk-1', 'coral-chip', 32, 226), prop('dusk-2', 'coral-chip', 286, 216, 'back', 2, true), prop('dusk-3', 'lantern', 222, 128, 'front'), prop('dusk-4', 'starfish', 118, 244, 'front'), prop('dusk-5', 'pebble', 74, 246)], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
+      id: 'scenery-dusk', version: 1, name: '暮色珊瑚', description: '紫调水体配以错落的珊瑚枝和海星。', theme: 'dusk',
+      props: [prop('dusk-1', 'coral-chip', 32, 226), prop('dusk-2', 'coral-chip', 286, 216, 'back', 2, true), prop('dusk-4', 'starfish', 118, 244, 'front'), prop('dusk-5', 'pebble', 74, 246)], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
     {
       id: 'scenery-jade', version: 1, name: '青玉浅滩', description: '更清亮的浅水色，海星和贝壳分成前后两层。', theme: 'jade',
       props: [prop('jade-1', 'shell', 38, 238, 'front'), prop('jade-2', 'starfish', 76, 247), prop('jade-3', 'grass', 116, 224), prop('jade-4', 'pebble', 226, 247), prop('jade-5', 'coral-chip', 282, 222, 'back', 1, true)], objects: defaultSceneryObjects(), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
     {
-      id: 'scenery-wreck', version: 1, name: '沉船秘境', description: '礁床后方停着一艘长满海藻的小沉船，海螺和双柱仍可自由调整。', theme: 'kelp',
-      props: [prop('wreck-1', 'grass', 58, 224, 'front'), prop('wreck-2', 'shell', 92, 247, 'front'), prop('wreck-3', 'lantern', 188, 150, 'front'), prop('wreck-4', 'coral-chip', 288, 226, 'back', 1, true)],
+      id: 'scenery-wreck', version: 1, name: '沉船秘境', description: '礁床后方停着一艘长满海藻的小沉船，海螺和遗迹残柱仍可自由调整。', theme: 'kelp',
+      props: [prop('wreck-1', 'grass', 58, 224, 'front'), prop('wreck-2', 'shell', 92, 247, 'front'), prop('wreck-4', 'coral-chip', 288, 226, 'back', 1, true)],
       objects: defaultSceneryObjects().map(item => item.kind === 'shipwreck' ? { ...item, enabled: true, x: 236, y: 205 } : item), customAssets: [], createdAt: stamp, updatedAt: stamp,
     },
   ];
@@ -162,18 +161,22 @@ export function clampSceneryObject(source: SceneryObject): SceneryObject {
 }
 
 export function activeScenery(workspace: SceneryWorkspace): SceneryDesign {
-  return workspace.designs.find(design => design.id === workspace.activeId) ?? workspace.designs[0] ?? defaultSceneryWorkspace().designs[0]!;
+  const design = workspace.designs.find(item => item.id === workspace.activeId) ?? workspace.designs[0] ?? defaultSceneryWorkspace().designs[0]!;
+  // Existing saved designs may still contain the retired lantern prop.
+  return { ...design, props: design.props.filter(item => (item.kind as string) !== 'lantern') };
 }
 
 export function sceneryConch(design: SceneryDesign): SceneryObject | undefined {
   return design.objects.find(item => item.kind === 'conch' && item.enabled);
 }
 
-/** Convert enabled pillar objects into the same shape Pond already consumes. */
+/** Convert the enabled ruin pillar into the same shape Pond already consumes.
+ *  Older schemes may still carry a legacy `pillar-east`; it is intentionally ignored so only one
+ *  pillar ever rises out of the sand. */
 export function sceneryPillars(design: SceneryDesign): Array<{ id: string; label: string; latin: string; blurb: string; x: number; top: number; bottom: number; halfWidth: number }> {
-  return design.objects.filter(item => item.enabled && (item.kind === 'pillar-west' || item.kind === 'pillar-east')).map(item => ({
-    id: item.kind, label: '盘龙柱', latin: 'DRAGON PILLAR', x: item.x, top: item.y, bottom: item.y + DEFAULT_PILLAR_HEIGHTS[item.kind as 'pillar-west' | 'pillar-east'], halfWidth: 6,
-    blurb: item.kind === 'pillar-west' ? '一根从沙里立起来的玉柱，柱身箍着金环。轻点柱子，守护龙会游过来绕着它盘旋而上。' : '矮一些的玉柱，柱头雕着云纹。守护龙盘累了会换到另一根柱子上歇歇。',
+  return design.objects.filter(item => item.enabled && item.kind === 'pillar-west').map(item => ({
+    id: item.kind, label: '盘龙柱', latin: 'DRAGON PILLAR', x: item.x, top: item.y, bottom: item.y + DEFAULT_PILLAR_HEIGHTS['pillar-west'], halfWidth: 6,
+    blurb: '沙里埋着一截风化的遗迹石柱。守护龙来盘柱时它会破沙升起，龙走后又沉回沙床。',
   }));
 }
 
@@ -205,10 +208,10 @@ export function addSceneryProp(design: SceneryDesign, kind: SceneryBuiltinPropKi
   if (design.props.length >= MAX_SCENERY_PROPS) return { design };
   const ordinal = design.props.filter(item => item.kind === kind).length;
   const base: Record<SceneryBuiltinPropKind, readonly [number, number]> = {
-    shell: [70, 240], starfish: [100, 220], pebble: [135, 248], grass: [52, 224], 'coral-chip': [284, 224], lantern: [252, 136],
+    shell: [70, 240], starfish: [100, 220], pebble: [135, 248], grass: [52, 224], 'coral-chip': [284, 224],
   };
   const [bx, by] = base[kind];
-  const created = clampSceneryProp({ id: `${design.id}-${kind}-${Date.now().toString(36)}-${ordinal}`, kind, x: bx + (ordinal % 5) * 10, y: by - (ordinal % 4) * 8, layer: kind === 'lantern' || kind === 'starfish' ? 'front' : 'back', scale: 1, flip: false });
+  const created = clampSceneryProp({ id: `${design.id}-${kind}-${Date.now().toString(36)}-${ordinal}`, kind, x: bx + (ordinal % 5) * 10, y: by - (ordinal % 4) * 8, layer: kind === 'starfish' ? 'front' : 'back', scale: 1, flip: false });
   return { design: { ...design, props: [...design.props, created] }, prop: created };
 }
 

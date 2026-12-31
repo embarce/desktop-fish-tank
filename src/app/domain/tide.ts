@@ -34,8 +34,7 @@ export function blankSnapshot(): Snapshot {
 export function nextMode(mode: Mode): Mode { return mode === 'float' ? 'shelved' : 'float'; }
 export function shelfCapacity(rows: number): number { return Math.min(24, rows >= 5 ? 4 : 3); }
 
-/** Native and CSS window size stay a square matching the chosen preset; the
- * tray uses its compact size without changing the user's aquarium choice. */
+/** The tray uses its full readable layout while keeping the saved tank preset. */
 export function viewScale(mode: Mode, tankScale: number, shelfScale: number): number {
   return mode === 'shelved' ? shelfScale : tankScale;
 }

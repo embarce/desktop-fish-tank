@@ -24,7 +24,7 @@ const SPEC = {
   'fish-koi-gold': { role: 'fish', w: 34, h: 22, frames: 3, maxColors: 20 },
   'dragon-gate': { role: 'scenery', w: 52, h: 30, frames: 1, maxColors: 24 },
   'dragon': { role: 'life', w: 118, h: 38, frames: 3, maxColors: 20 },
-  'pillar-west': { role: 'scenery', w: 28, h: 180, frames: 1, maxColors: 24 },
+  'pillar-west': { role: 'scenery', w: 28, h: 146, frames: 1, maxColors: 24 },
   'pillar-east': { role: 'scenery', w: 28, h: 152, frames: 1, maxColors: 24 },
   'turtle-green': { role: 'life', w: 34, h: 24, frames: 3, maxColors: 16 },
   'turtle-amber': { role: 'life', w: 34, h: 24, frames: 3, maxColors: 16 },

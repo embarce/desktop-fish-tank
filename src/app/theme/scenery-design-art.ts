@@ -69,13 +69,8 @@ function paintProp(ctx: CanvasRenderingContext2D, item: SceneryProp, time: numbe
       rect(ctx, -5 + i * 2 + lean, -h, 1, h, i % 2 ? '#6fb457' : '#a8d77a'); rect(ctx, -5 + i * 2 + lean, -2, 1, 2, '#468a4e');
     }
   } else if (item.kind === 'coral-chip') {
-    rect(ctx, -1, -11, 3, 12, '#8c67b0'); rect(ctx, -6, -8, 5, 2, '#d6b4e6'); rect(ctx, 2, -7, 6, 2, '#d6b4e6');
+    rect(ctx, -1, -11, 3, 12, '#8c67b0'); rect(ctx, -6, -8, 5, 2, accent); rect(ctx, 2, -7, 6, 2, '#d6b4e6');
     rect(ctx, -8, -11, 2, 4, '#f0a1ab'); rect(ctx, 7, -10, 2, 4, '#f0a1ab'); rect(ctx, -5, -8, 1, 2, '#efd9f6'); rect(ctx, 4, -7, 1, 2, '#efd9f6');
-  } else {
-    const glow = .72 + Math.sin(time * 1.8 + item.x * .05) * .18;
-    rect(ctx, -1, -14, 2, 15, '#734c3f'); rect(ctx, -4, -17, 8, 6, '#7d5a27');
-    ctx.globalAlpha = Math.max(.45, glow); rect(ctx, -2, -15, 4, 3, accent); ctx.globalAlpha = 1;
-    rect(ctx, -1, -14, 2, 1, '#fff5d8'); rect(ctx, -5, 1, 10, 2, '#523630');
   }
   ctx.restore();
 }

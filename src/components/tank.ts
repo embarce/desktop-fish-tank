@@ -14,7 +14,7 @@ import { el, ICON } from '../app/lib/dom';
 import { clipTime, formatBytes } from '../app/domain/status';
 import { ACHIEVEMENT_BY_ID, SYSTEM_SPECIES, activeCreature, compiledVisual, completeKoiAscension, formOf, speciesById, type CodexState } from '../app/domain/species';
 import { activeScenery, sceneryConch, sceneryPillars, type SceneryDesign, type SceneryObject } from '../app/domain/scenery-design';
-import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintClock, paintConch, paintDragonGate, paintNightLights, paintPillars, paintReefBase, paintReefMotion, paintWater, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
+import { describeResidentSelection, LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintClock, paintConch, paintDragonGate, paintNightLights, paintPillarLightning, paintPillars, paintReefBase, paintReefMotion, paintWater, paintWaterBack, paintWaterFront, paintWeather } from '../app/theme/art';
 import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme, registerSceneryAssets } from '../app/theme/scenery-design-art';
 import { registerCompiledVisual } from '../app/theme/species-art';
 import { emblemSvg } from '../app/theme/logo';
@@ -155,6 +155,14 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   ]);
   const contextMenu = el('div', { class: 'tank-menu', role: 'menu', 'aria-label': '鱼缸功能菜单', 'aria-hidden': 'true' });
   scene.append(canvas, top, caption, weatherTag, conchButton, rail, railToggle, banner, dropVeil, fishWhisper, clipQuick);
+  let pixiAtmosphere: import('../app/render/pixi-atmosphere').PixiAtmosphere | null = null;
+  try {
+    const { createPixiAtmosphere } = await import('../app/render/pixi-atmosphere');
+    pixiAtmosphere = await createPixiAtmosphere();
+    scene.insertBefore(pixiAtmosphere.canvas, canvas);
+  } catch {
+    // Canvas 2D remains fully usable if WebGL or the Pixi bundle is unavailable.
+  }
 
   const drawer = el('section', { class: 'shelf-drawer', id: 'shelf', 'aria-label': '潮汐匣 · 临时存放的文件' });
   const shelfTitle = el('span', { class: 'drawer-title' }, ['潮汐匣']);
@@ -612,7 +620,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       paintSceneryObjects(ctx, sceneryDesign, time, 'back');
     }
     pond.paintDragonBack(ctx);
-    paintPillars(ctx, activePillars);
+    paintPillars(ctx, activePillars, pond.pillarPresence(), time, reduced());
     pond.paintTucked(ctx);
     paintReefMotion(ctx, time, {
       tempo: tide(snapshot).stress, reduced: reduced(), night: nightMix, rustle: pond.rustle,
@@ -633,6 +641,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
       paintSceneryObjects(ctx, sceneryDesign, time, 'front');
       paintSceneryProps(ctx, sceneryDesign, time, 'front');
     }
+    paintPillarLightning(ctx, activePillars, time, pond.pillarCoiled(), reduced());
     if (nightMix > .02) {
       ctx.save(); ctx.globalCompositeOperation = 'source-atop';
       ctx.fillStyle = `rgba(24,30,92,${Math.round(nightMix * .40 * 100) / 100})`;
@@ -642,6 +651,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     paintWeather(ctx, settings.weather ?? environment.weather ?? '', time, nightMix);
     paintNightLights(ctx, time, nightMix, visual.tide.level);
     if (settings.showClock && shell.dataset['gate'] !== 'on') paintClock(ctx, now, nightMix);
+    pixiAtmosphere?.render(time, nightMix, reduced(), settings.showWater);
   };
   const maybeHeatSound = (nowMs: number): void => {
     if (!settings.sound || mode !== 'float' || document.hidden) return;
@@ -1041,7 +1051,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   };
   // Clipboard history in the drawer: one readable card per copy, newest first.
   // Full text never crosses into the tank renderer; only the bounded preview does.
-  const CLIP_PREVIEW_LIMIT = 12;
+  const CLIP_PREVIEW_LIMIT = 60;
   let activeDrawerTab: 'files' | 'clipboard' = 'files';
   let clipStateCache: ClipboardState | undefined;
   const setDrawerTab = (next: 'files' | 'clipboard'): void => {
@@ -1062,7 +1072,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
     setDrawerTab(next);
     (next === 'clipboard' ? clipTab : fileTab).focus();
   });
-  setDrawerTab('files');
+  setDrawerTab('clipboard');
   const refreshClipboard = (entries: ClipboardEntry[], state?: ClipboardState) => {
     if (state) clipStateCache = state;
     const status = clipStateCache;
@@ -1427,7 +1437,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   const toggleWater = (): void => {
     settings = { ...settings, showWater: !settings.showWater };
     void bridge.saveSettings(settings);
-    notify(settings.showWater ? '已打开淡淡的浅蓝水体与水流。' : '已隐藏水体，恢复透明背景。');
+    notify(settings.showWater ? '已打开青蓝水体、光束与水流。' : '已隐藏水体，恢复透明背景。');
     nextFrame();
   };
   const toggleClock = (): void => {
@@ -1622,7 +1632,7 @@ export async function mountTank(root: HTMLElement, variant: 'float' | 'client' =
   window.addEventListener('lantern-mock-sample', () => { snapshot = { ...snapshot, cpuPercent: 72, memoryPercent: 58, revision: snapshot.revision + 1, sampledAt: new Date().toISOString() }; applyHabitat(true); nextFrame(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { pond.cancelLeap(); flushProgress(); void syncTyping(); } else { maybeDropGolden(); maybeDailyFish(); void syncTyping(); nextFrame(); } });
   if (bridge.isTauri()) { notify('鱼缸已经就位。'); void bridge.getSnapshot().then(s => { document.documentElement.dataset['nativeSnapshot'] = String(s.revision); }).catch(e => bridge.reportUiIssue('sample', e)); }
-  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); window.clearTimeout(dailyFishTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
+  window.addEventListener('beforeunload', () => { flushProgress(); audio.shutdown(); pixiAtmosphere?.destroy(); cancelAnimationFrame(raf); cancelAnimationFrame(dragRegionFrame); dragObserver?.disconnect(); conchPreview?.remove(); evolutionOverlay?.remove(); window.removeEventListener('resize', queueDragRegionSync); window.removeEventListener('keydown', keyHandle); window.removeEventListener('pointermove', pointerIdle); window.clearInterval(motionTick); window.clearInterval(tema); window.clearInterval(clockTick); window.clearTimeout(noticeTimer); window.clearTimeout(drawerNoticeTimer); window.clearTimeout(feedTimer); window.clearTimeout(peekTimer); window.clearTimeout(bannerTimer); window.clearTimeout(evolutionOverlayTimer); window.clearTimeout(dailyFishTimer); void bridge.setTankDragRegions([]); for (const stop of unlisten) void stop(); }, { once: true });
   try {
     snapshot = await bridge.getSnapshot(); environment = await bridge.getEnvironment(); settings = await bridge.readSettings();
     conchStatus = await bridge.getConchStatus();
@@ -1659,6 +1669,7 @@ const tankCSS = `
 .tide-root button { appearance: none; border: 0; color: inherit; }
 .aquarium { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
+.aquarium canvas.pixi-atmosphere { z-index: 0; pointer-events: none; }
 .conch-hit { position: absolute; z-index: 3; appearance: none; border: 0; border-radius: 0; background: transparent; padding: 0; pointer-events: auto; cursor: pointer; }
 .conch-hit:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200); outline-offset: calc(-4px / var(--tank-scale)); }
 .tank-top { position: absolute; inset: 0; pointer-events: none; }
@@ -1987,6 +1998,7 @@ html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0,
 .tide-root button { appearance: none; border: 0; color: inherit; }
 .aquarium { position: absolute; left: 0; top: calc(44px / var(--tank-scale)); width: 640px; height: 560px; z-index: 0; pointer-events: none; }
 .aquarium canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: auto; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; touch-action: manipulation; }
+.aquarium canvas.pixi-atmosphere { z-index: 0; pointer-events: none; }
 .conch-hit { position: absolute; z-index: 3; appearance: none; border: 0; border-radius: 0; background: transparent; padding: 0; pointer-events: auto; cursor: pointer; }
 .conch-hit:focus-visible { outline: calc(2px / var(--tank-scale)) solid var(--gold-200); outline-offset: calc(-4px / var(--tank-scale)); }
 .tank-top { position: absolute; inset: 0; pointer-events: none; }
@@ -2125,11 +2137,11 @@ html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0,
 .clip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .clip-title { font: 600 14px/1.5 "Noto Serif SC Variable", serif; letter-spacing: 1px; color: var(--gold-200, #ffe6ab); }
 .clip-count { font: 11px/1 "Silkscreen", "Bricolage Grotesque Variable", sans-serif; letter-spacing: .8px; color: var(--mist-300, #a9c8be); }
-.clip-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; max-height: 148px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
-.clip-row { display: flex; align-items: center; gap: 8px; border: 2px solid var(--sea-700, #1d4c57); background: var(--sea-850, #0f2c35); padding: 8px 10px; min-height: 46px; }
-.clip-row:hover { background: var(--sea-800, #143842); border-color: var(--sea-500, #3f8a93); }
+.clip-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; max-height: none; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sea-500, #3f8a93) transparent; }
+.clip-row { display: flex; align-items: center; gap: 10px; border: 1px solid #245561; background: rgba(15, 44, 53, .92); padding: 8px 10px; min-height: 50px; box-shadow: inset 3px 0 0 transparent; transition: background .12s steps(2), border-color .12s steps(2), box-shadow .12s steps(2); }
+.clip-row:hover { background: #143842; border-color: var(--sea-500, #3f8a93); box-shadow: inset 3px 0 0 var(--gold-300, #f2ca84); }
 .clip-copy { flex: 1; min-width: 0; overflow: hidden; }
-.clip-copy p { margin: 0; font: 13px/1.5 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip-copy p { margin: 0; font: 13px/1.4 "Noto Serif SC Variable", serif; color: var(--cream-100, #f7efd9); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .clip-copy span { display: block; margin-top: 3px; font: 11px/1.3 "Noto Serif SC Variable", serif; color: var(--mist-300, #a9c8be); letter-spacing: .3px; }
 .clip-act { flex-shrink: 0; border: 2px solid var(--sea-600, #2c6b76); background: var(--sea-900, #0a2128); color: var(--gold-300, #f2ca84); padding: 5px 9px; font: 12px/1 "Noto Serif SC Variable", serif; cursor: pointer; }
 .clip-act:hover:not(:disabled) { background: var(--sea-800, #143842); border-color: var(--gold-300, #f2ca84); }
@@ -2198,6 +2210,7 @@ html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0,
 .tide-root[data-view='client'] .aquarium { inset: 0; width: auto; height: auto; display: grid; place-items: center; pointer-events: none; }
 .tide-root[data-view='client'] .metrics-panel { display: none; }
 .tide-root[data-view='client'] .aquarium canvas { position: static; width: calc(320px * var(--client-zoom)); height: calc(280px * var(--client-zoom)); pointer-events: auto; }
+.tide-root[data-view='client'] .aquarium canvas.pixi-atmosphere { position: absolute; top: 50%; left: 50%; width: calc(320px * var(--client-zoom)); height: calc(280px * var(--client-zoom)); transform: translate(-50%, -50%); pointer-events: none; }
 .tide-root[data-view='client'] .plate,
 .tide-root[data-view='client'] .client-btn,
 .tide-root[data-view='client'] .pin-btn,
@@ -2212,7 +2225,11 @@ html[data-font='latin'] .mixer-sheet-row { grid-template-columns: 86px minmax(0,
 .tide-root[data-view='client'] .ivory-btn .icon { width: 20px; height: 20px; display: block; }
 .tide-root[data-view='client'] .rail-gap { height: 20px; margin: 0 5px; }
 .tide-root[data-view='client'] .tank-tip { left: 50%; top: 62px; width: auto; height: auto; translate: -50% 0; font-size: 13px; max-width: 330px; padding: 6px 12px; border-width: 2px; border-bottom: 2px solid var(--gold-300, #f2ca84); }
-.tide-root[data-view='client'] .shelf-drawer { inset: 18px; }
+.tide-root[data-view='client'] .shelf-drawer { inset: 50% auto auto 50%; width: min(612px, calc(100vw - 36px)); height: auto; max-height: calc(100vh - 36px); transform: translate(-50%, -50%); }
+.tide-root[data-view='client'] .drawer-panels { flex: 1; min-height: 0; }
+.tide-root[data-view='client'] .drawer-panel { height: auto; }
+.tide-root[data-view='client'] .clip-rows { flex: 1; min-height: 0; max-height: none; }
+.tide-root[data-view='client'] .shelf-rows { flex: 0 1 auto; max-height: min(360px, 45vh); }
 
 @media (prefers-reduced-motion: reduce) { .ivory-btn, .tank-tip, .tank-rail, .rail-toggle { transition: none; } }
 .tide-root[data-size='pet'] .gate-prompt { position: absolute; top: calc(100% + 4px); min-height: 0; padding: calc(3px / var(--tank-scale)) calc(6px / var(--tank-scale)); gap: calc(3px / var(--tank-scale)); border-width: calc(1px / var(--tank-scale)) !important; box-shadow: calc(2px / var(--tank-scale)) calc(2px / var(--tank-scale)) 0 rgba(2, 13, 17, .55); }

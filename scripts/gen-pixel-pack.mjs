@@ -37,6 +37,8 @@ const slots = [
   { id: 'reef-base', role: 'scenery', frames: 1, make: () => [reefPix()] },
   { id: 'clam', role: 'scenery', frames: 2, make: () => [clamPix(0), clamPix(1)] },
   ...PILLARS.map(pillar => ({ id: pillar.id, role: 'scenery', frames: 1, make: () => [pillarPix(pillar)] })),
+  // Legacy east slot kept for the artifact contract; rendered from the same ruin pillar at 146px shaft height.
+  { id: 'pillar-east', role: 'scenery', frames: 1, make: () => [pillarPix({ ...PILLARS[0], bottom: PILLARS[0].top + 146 })] },
   { id: 'dragon-gate', role: 'scenery', frames: 1, make: () => [gatePix()] },
   { id: 'seahorse', role: 'life', frames: 2, make: () => [seahorsePix(0), seahorsePix(1)] },
   ...fish.map(([kind, id]) => ({ id, role: 'fish', frames: 3, make: () => [fishPix(kind, 0), fishPix(kind, 1), fishPix(kind, 2)] })),

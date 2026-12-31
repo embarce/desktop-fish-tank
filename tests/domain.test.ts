@@ -31,9 +31,9 @@ describe('tide mapping', () => {
     expect(fixed(2048)).toBe('2.0 KB');
     expect(fixed(-1)).toBe('—');
     expect(nextMode(nextMode('float'))).toBe('float');
-    expect(viewScale('shelved', 1, 0.5)).toBe(0.5);
+    expect(viewScale('float', 0.5, 1)).toBe(0.5);
     expect(viewScale('float', 1, 0.5)).toBe(1);
-    expect(viewScale('float', 0.5, 0.5)).toBe(0.5);
+    expect(viewScale('shelved', 0.75, 0.75)).toBe(0.75);
   });
 });
 describe('pond deterministic model', () => {
@@ -460,7 +460,7 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     const dragon = pond.fish[0]!; const body = dragon.dragon!;
     const pillar = PILLARS[0]!;
-    expect(pond.dragonSpine()).toHaveLength(76);
+    expect(pond.dragonSpine()).toHaveLength(90);
     expect(pond.focusNearest(pillar.x, 150)).toMatchObject({ name: pillar.label, latin: pillar.latin });
     expect(pond.tap(pillar.x, 150)).toMatchObject({ kind: 'pillar', pillar: pillar.id, action: 'summoned' });
     expect(body.coil).toMatchObject({ pillar: 0 });
@@ -480,6 +480,24 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     expect(front).toBeGreaterThan(8);                // …and part in front of it
     expect(closest).toBeLessThan(pillar.halfWidth + 8);
   });
+  it('keeps the ruin pillar buried until 阿曜 coils, then raises and sinks it with the dragon', () => {
+    expect(PILLARS).toHaveLength(1);
+    const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
+    const pillar = PILLARS[0]!;
+    expect(pond.pillarPresence()).toBe(0);
+    expect(pond.tap(pillar.x, 150)).toMatchObject({ kind: 'pillar', pillar: pillar.id, action: 'summoned' });
+    for (let i = 0; i < 60 * 2.2; i++) pond.step(dt, 'calm', false, false);
+    expect(pond.pillarPresence()).toBeGreaterThan(.95);
+    // Once the dragon lets go, the column lingers briefly and then sinks back into the sand.
+    pond.fish[0]!.dragon!.coil = null;
+    pond.fish[0]!.dragon!.coilIn = 999;
+    for (let i = 0; i < 60 * 4; i++) pond.step(dt, 'calm', false, false);
+    expect(pond.pillarPresence()).toBe(0);
+    // Reduced motion snaps to the visible state without an animation.
+    expect(pond.tap(pillar.x, 150)).toMatchObject({ kind: 'pillar', action: 'summoned' });
+    pond.step(dt, 'calm', false, true);
+    expect(pond.pillarPresence()).toBe(1);
+  });
   it('goes looking for a pillar on its own, lets go again, and only a dragon in the tank answers', () => {
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     const body = pond.fish[0]!.dragon!;
@@ -494,7 +512,7 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     // a school without the guardian dragon: the pillar only ripples
     pond.setResidents({ mode: 'single', species: ['clown'] });
     expect(pond.dragonSpine()).toBeNull();
-    expect(pond.tap(PILLARS[1]!.x, 150)).toMatchObject({ kind: 'pillar', pillar: PILLARS[1]!.id, action: 'none' });
+    expect(pond.tap(PILLARS[0]!.x, 150)).toMatchObject({ kind: 'pillar', pillar: PILLARS[0]!.id, action: 'none' });
     // bedtime: the dragon coils around a pillar to sleep, and a tap on the pillar does not wake it
     const night = new Pond({ mode: 'single', species: ['dragon'] }, true); night.reset();
     for (let i = 0; i < 180; i++) night.step(dt, 'calm', true, false);

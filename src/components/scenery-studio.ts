@@ -4,7 +4,7 @@ import { LOGICAL_H, LOGICAL_W, RENDER_SCALE, paintConch, paintPillars, paintReef
 import { paintSceneryObjects, paintSceneryProps, paintSceneryTheme, registerSceneryAssets } from '../app/theme/scenery-design-art';
 import { readSpriteFile } from '../app/theme/species-forge';
 import {
-  MAX_SCENERY_PROPS, SCENERY_OBJECT_LABELS, SCENERY_PROP_LABELS, SCENERY_THEME_LABELS, SCENERY_THEMES,
+  DEFAULT_PILLAR_HEIGHTS, MAX_SCENERY_PROPS, SCENERY_OBJECT_LABELS, SCENERY_PROP_LABELS, SCENERY_THEME_LABELS, SCENERY_THEMES,
   activeScenery, addSceneryProp, clampSceneryObject, clampSceneryProp, createSceneryDesign, defaultSceneryObjects, duplicateSceneryDesign,
   importSceneryPackage, sceneryConch, sceneryPackage, sceneryPillars, updateSceneryDesign, validateSceneryDesign,
   type SceneryAsset, type SceneryBuiltinPropKind, type SceneryDesign, type SceneryObject, type SceneryObjectKind, type SceneryTheme, type SceneryWorkspace,
@@ -32,7 +32,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
   let dragging: 'prop' | 'object' | null = null;
   let activeCanvas: HTMLCanvasElement | null = null;
 
-  const selected = (): SceneryDesign => workspace.designs.find(item => item.id === selectedId) ?? activeScenery(workspace);
+  const selected = (): SceneryDesign => activeScenery({ ...workspace, activeId: selectedId });
   const applyDesign = (next: SceneryDesign): void => { workspace = updateSceneryDesign(workspace, next); };
   const propLabel = (design: SceneryDesign, prop: SceneryDesign['props'][number]): string => prop.kind === 'custom' ? design.customAssets?.find(asset => asset.id === prop.assetId)?.name ?? '自定义装饰' : SCENERY_PROP_LABELS[prop.kind];
   const addCustomInstance = (asset: SceneryAsset): void => {
@@ -78,7 +78,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
   const objectBounds = (item: SceneryObject): { x: number; y: number; w: number; h: number } => {
     if (item.kind === 'conch') return { x: item.x - 2, y: item.y - 2, w: 24, h: 20 };
     if (item.kind === 'shipwreck') return { x: item.x - 42 * item.scale, y: item.y - 48 * item.scale, w: 84 * item.scale, h: 64 * item.scale };
-    const height = item.kind === 'pillar-west' ? 174 : 146;
+    const height = DEFAULT_PILLAR_HEIGHTS[item.kind as 'pillar-west' | 'pillar-east'] ?? 140;
     return { x: item.x - 12, y: item.y - 6, w: 24, h: height + 12 };
   };
   const updateObject = (id: string, patch: Partial<SceneryObject>): void => {
@@ -214,7 +214,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
       main.append(library);
     }
     const objectTools = el('div', { class: 'sc-object-tools' });
-    for (const kind of ['conch', 'pillar-west', 'pillar-east', 'shipwreck'] as SceneryObjectKind[]) {
+    for (const kind of ['conch', 'pillar-west', 'shipwreck'] as SceneryObjectKind[]) {
       const existing = design.objects.find(item => item.kind === kind);
       const label = SCENERY_OBJECT_LABELS[kind];
       objectTools.append(button(existing?.enabled ? `管理 · ${label}` : `启用 · ${label}`, () => {
@@ -271,7 +271,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
         actions.append(button(object.flip ? '已翻转' : '翻转', () => { updateObject(object.id, { flip: !object.flip }); options.onChanged(); }, 'ghost'));
       }
       detail.append(el('div', { class: 'sc-prop-card sc-object-card' }, [el('h3', {}, [`选中 · ${SCENERY_OBJECT_LABELS[object.kind]}`]), el('div', { class: 'sc-position' }, [el('label', {}, ['X ', x]), el('label', {}, ['Y ', y])]), actions,
-        el('p', { class: 'sc-note' }, [object.kind === 'conch' ? '海螺会同时控制绘制、悬停提示和点击聊天入口；取消后不会留下透明热区。' : object.kind === 'shipwreck' ? '沉船只影响观感，不占栖位。' : '盘龙柱坐标会同步给 Pond；移动后阿曜会围绕新位置盘旋，取消后不会选择该柱。'])]));
+        el('p', { class: 'sc-note' }, [object.kind === 'conch' ? '海螺会同时控制绘制、悬停提示和点击聊天入口；取消后不会留下透明热区。' : object.kind === 'shipwreck' ? '沉船只影响观感，不占栖位。' : '遗迹柱平时只露沙中残基，阿曜盘柱时破沙升起；坐标同步给 Pond，取消后不会选择该柱。'])]));
     } else if (prop) {
       const x = el('input', { type: 'number', class: 'sp-input', min: 10, max: 310, value: String(prop.x), 'aria-label': '装饰横坐标' });
       const y = el('input', { type: 'number', class: 'sp-input', min: 78, max: 262, value: String(prop.y), 'aria-label': '装饰纵坐标' });
@@ -287,7 +287,7 @@ export async function createSceneryStudio(options: Options): Promise<SceneryStud
     } else {
       detail.append(el('div', { class: 'sc-help' }, [el('strong', {}, ['怎样设计']), el('p', {}, ['1. 选一个方案，或新建/复制。']), el('p', {}, ['2. 从上方添加装饰，在预览里拖动；选中后可在右侧调整层级、大小和翻转。']), el('p', {}, ['3. 水体主题影响整体色调，所有装饰都限制在可摆放区域内。']), el('p', {}, ['4. “保存并应用”会写入本机数据库并立即更新鱼缸。'])]));
     }
-    detail.append(el('div', { class: 'sc-fixed-note' }, [el('strong', {}, ['固定生态地形']), el('p', {}, ['石洞、左侧海草和右侧粉珊瑚与礁石画面、裁切动画和寻路绑定，继续固定。海螺、两根盘龙柱和沉船可以移动或取消；顶部龙门属于化龙仪式，始终固定。'])]));
+    detail.append(el('div', { class: 'sc-fixed-note' }, [el('strong', {}, ['固定生态地形']), el('p', {}, ['石洞、左侧海草和右侧粉珊瑚与礁石画面、裁切动画和寻路绑定，继续固定。海螺、遗迹残柱和沉船可以移动或取消；顶部龙门属于化龙仪式，始终固定。'])]));
     return detail;
   };
 

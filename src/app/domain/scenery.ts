@@ -105,12 +105,8 @@ export interface PillarDef {
 
 export const PILLARS: readonly PillarDef[] = [
   {
-    id: 'pillar-west', label: '盘龙柱', latin: 'DRAGON PILLAR', x: 136, top: 72, bottom: 246, halfWidth: 6,
-    blurb: '一根从沙里立起来的玉柱，柱身箍着金环。轻点柱子，守护龙会游过来绕着它盘旋而上。',
-  },
-  {
-    id: 'pillar-east', label: '盘龙柱', latin: 'DRAGON PILLAR', x: 206, top: 98, bottom: 244, halfWidth: 6,
-    blurb: '矮一些的玉柱，柱头雕着云纹。守护龙盘累了会换到另一根柱子上歇歇。',
+    id: 'pillar-west', label: '盘龙柱', latin: 'DRAGON PILLAR', x: 206, top: 104, bottom: 244, halfWidth: 6,
+    blurb: '沙里埋着一截风化的遗迹石柱。守护龙来盘柱时它会破沙升起，龙走后又沉回沙床。',
   },
 ];
 

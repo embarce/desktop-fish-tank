@@ -25,7 +25,7 @@ export const MOCK_SNAPSHOT: Snapshot = { ...blankSnapshot(), revision: 1, cpuPer
   sampledAt: new Date().toISOString(), platform: { os: 'browser', capabilities: ['preview', 'temperature', 'thermal-state', 'battery', 'fan'] } };
 export const defaultSettings: Settings = { weather: null, sound: false, ambient: false, reducedMotion: false, autoWeather: false,
   forecastCity: '', contextHint: false, wear: false, keepAwake: false, autoStart: false, hardwareMapping: true, tankScale: 0.5, railCollapsed: false,
-  showWater: false, showClock: true,
+  showWater: true, showClock: true,
   topBarHidden: false, language: 'system', soundMix: defaultSoundMix(), clipboardQuick: false, typingCompanion: false, fishWhisper: true, fishWhisperModel: false,
   tankResidents: clampResidentSelection(DEFAULT_RESIDENT_SELECTION) };
 type LegacySettings = Partial<Settings> & { tankTheme?: unknown; dragon?: unknown };
@@ -46,7 +46,7 @@ function clampLanguage(value: unknown): LanguagePreference { return value === 'z
  * Pixel art stays crisp at integer scales, so the two presets are 0.5 (desktop pet, 320×280)
  * and 1 (640×560); in-between persisted values snap to the nearest preset. */
 export const TANK_SCALE_DEFAULT = 0.5, TANK_SCALE_MIN = 0.5, TANK_SCALE_MAX = 1;
-/** The drawer opens at the full 640×560 layout so its text remains readable; the user's tank preset is preserved. */
+/** The drawer uses the full 640×560 layout; the saved tank preset is preserved. */
 export const SHELF_SCALE = 1;
 export function clampTankScale(scale: number): number {
   if (!Number.isFinite(scale)) return TANK_SCALE_DEFAULT;

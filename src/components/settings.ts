@@ -99,7 +99,7 @@ export async function mountSettings(root: HTMLElement): Promise<void> {
   const mixerShortcut = el('button', { type: 'button', class: 'set-btn ghost mixer-shortcut-btn' }, ['在鱼缸中调音 (Shift M)']);
   mixerShortcut.addEventListener('click', () => void bridge.openTankMixer().catch(e => { saveState.textContent = String(e); }));
   rowGroup.append(
-    switchFor('显示鱼缸里的水', 'showWater', '淡淡的浅蓝色水与缓慢水流；关闭时保持全透明壁纸效果。'),
+    switchFor('显示鱼缸里的水', 'showWater', '青蓝水体、阶梯光束、水面波纹与气泡；关闭时保持全透明壁纸效果。'),
     switchFor('显示鱼缸时间', 'showClock', '在点阵时钟与状态栏显示实时时间；也可在鱼缸右键菜单里随时切换。'),
     switchFor(copy.reducedMotion[0], 'reducedMotion', copy.reducedMotion[1]),
     el('div', { class: 'set-line set-inline-action' }, [
