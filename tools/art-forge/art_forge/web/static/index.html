@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Art Forge · 潮汐窗素材工作台</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand-block">
+        <span class="brand-mark" aria-hidden="true">LT</span>
+        <div>
+          <p class="brand-kicker">LANTERN TIDE</p>
+          <h1>Art Forge</h1>
+          <p class="brand-subtitle">本地 AI 像素素材工作台</p>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span class="local-badge" title="只监听 127.0.0.1，不向局域网开放">仅本机</span>
+        <span id="version-label" class="mono-label">v-</span>
+        <span id="sync-status" class="sync-status" data-state="syncing" title="任务队列同步状态">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <span id="sync-status-text">正在连接...</span>
+        </span>
+        <button id="refresh-button" class="button button-quiet" type="button">刷新任务</button>
+      </div>
+    </header>
+
+    <main class="workspace" aria-label="素材生产工作台">
+      <aside class="panel composer-panel" aria-labelledby="composer-title">
+        <div class="panel-heading">
+          <div>
+            <p class="section-index">NEW ASSET</p>
+            <h2 id="composer-title">生成新素材</h2>
+          </div>
+          <span id="asset-count-note" class="panel-note">加载素材模板...</span>
+        </div>
+
+        <form id="run-form" class="form-stack">
+          <div class="field-grid field-grid-2">
+            <label class="field">
+              <span>素材分类</span>
+              <select id="asset-category-select" name="asset_category" required></select>
+            </label>
+            <label class="field">
+              <span>生成供应商</span>
+              <select id="provider-select" name="provider" required></select>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>素材文件</span>
+            <select id="asset-select" name="asset"></select>
+          </label>
+
+          <div id="asset-custom-fields" class="asset-custom-fields" hidden>
+            <div class="field-grid field-grid-2">
+              <label class="field">
+                <span>素材名称</span>
+                <input id="asset-label-input" name="asset_label" type="text" placeholder="例如：小丑鱼" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>素材 ID（文件名）</span>
+                <input id="asset-id-input" name="asset_id_custom" type="text" placeholder="自动生成" autocomplete="off" spellcheck="false" />
+              </label>
+            </div>
+            <details class="spec-details">
+              <summary>规格微调（可选）</summary>
+              <div class="field-grid field-grid-2 spec-override-grid">
+                <label class="field">
+                  <span>宽度（像素）</span>
+                  <input id="spec-width-input" type="number" min="8" max="1024" />
+                </label>
+                <label class="field">
+                  <span>高度（像素）</span>
+                  <input id="spec-height-input" type="number" min="8" max="1024" />
+                </label>
+                <label class="field">
+                  <span>帧数</span>
+                  <input id="spec-frames-input" type="number" min="1" max="16" />
+                </label>
+                <label class="field">
+                  <span>最多颜色</span>
+                  <input id="spec-colors-input" type="number" min="4" max="64" />
+                </label>
+                <label class="field field-span-2">
+                  <span>程序动画</span>
+                  <select id="spec-animation-select">
+                    <option value="tail_wave">摆尾（tail_wave）</option>
+                    <option value="bob">上下浮动（bob）</option>
+                    <option value="none">静态（none）</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          </div>
+
+          <div id="asset-spec" class="spec-line" aria-live="polite"></div>
+
+          <label class="field">
+            <span>物种或场景想法</span>
+            <textarea
+              id="idea-input"
+              name="idea"
+              rows="4"
+              placeholder="例如：圆润活泼的小丑鱼，橙白横带，大眼睛，偶尔追着气泡游"
+            ></textarea>
+          </label>
+
+          <div class="field model-field">
+            <span id="model-field-label">生成模型</span>
+            <div id="model-picker" class="model-picker">
+              <input id="model-input" name="model" type="hidden" />
+              <button
+                id="model-trigger"
+                class="model-trigger"
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-controls="model-popover"
+                aria-labelledby="model-field-label model-trigger-label"
+              >
+                <span class="model-trigger-copy">
+                  <strong id="model-trigger-label">加载模型列表...</strong>
+                  <span id="model-trigger-id" class="model-trigger-id" hidden></span>
+                </span>
+                <span id="model-trigger-badge" class="model-trigger-badge" hidden>自定义</span>
+                <span class="model-trigger-chevron" aria-hidden="true"></span>
+              </button>
+              <div id="model-popover" class="model-popover" hidden>
+                <div class="model-search-row">
+                  <input
+                    id="model-search"
+                    class="model-search"
+                    type="text"
+                    role="combobox"
+                    aria-label="搜索生成模型"
+                    aria-autocomplete="list"
+                    aria-expanded="true"
+                    aria-controls="model-options"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="搜索模型名称、ID、别名或用途"
+                  />
+                  <button id="model-search-clear" class="model-search-clear" type="button" hidden>清除</button>
+                </div>
+                <div id="model-options" class="model-options" role="listbox" aria-label="可选模型"></div>
+                <div class="model-popover-foot" aria-hidden="true">
+                  <span><kbd>↑</kbd><kbd>↓</kbd> 移动</span>
+                  <span><kbd>Enter</kbd> 选择</span>
+                  <span><kbd>Esc</kbd> 关闭</span>
+                </div>
+              </div>
+            </div>
+            <small class="field-help">可搜索预设模型，也可直接输入任意模型 ID。</small>
+            <small id="provider-note" class="field-help"></small>
+          </div>
+
+          <div class="field-grid field-grid-2">
+            <label class="field">
+              <span>最多尝试</span>
+              <input id="candidates-input" name="candidates" type="number" min="1" max="5" value="5" />
+              <small class="field-help">最多生成 5 张，达标或试满即停止</small>
+            </label>
+            <label class="field">
+              <span>有效目标</span>
+              <input id="min-valid-input" name="min_valid" type="number" min="1" max="5" value="2" />
+              <small class="field-help">达到该有效数量立即结束</small>
+            </label>
+            <input id="rounds-input" name="rounds" type="hidden" value="1" />
+          </div>
+
+          <fieldset class="reference-fieldset">
+            <legend>参考图</legend>
+            <div id="reference-list" class="reference-list"></div>
+            <p id="reference-history-note" class="reference-history-note" hidden></p>
+            <label class="upload-row">
+              <span>上传本地参考图</span>
+              <input id="upload-input" type="file" accept="image/png,image/jpeg,image/webp" multiple />
+            </label>
+            <ul id="upload-list" class="upload-list" aria-live="polite"></ul>
+          </fieldset>
+
+          <label class="field">
+            <span>安装目录，可留空</span>
+            <input id="target-input" name="target" type="text" placeholder="留空使用 src/assets/art/v4" />
+            <small class="field-help">相对路径按 tools/art-forge 解析，例如 staging/dry-run-pack</small>
+          </label>
+
+          <fieldset class="toggle-fieldset">
+            <legend>流水线选项</legend>
+            <label class="toggle-row">
+              <input id="use-llm-input" type="checkbox" checked />
+              <span><strong>LLM 写提示词并自动审稿</strong><small id="llm-status-note">未配置 LLM 时自动回退模板</small></span>
+            </label>
+            <label class="toggle-row">
+              <input id="rembg-input" type="checkbox" />
+              <span><strong>强制 rembg 抠图</strong><small>适合背景不纯、边缘复杂的主体</small></span>
+            </label>
+            <label class="toggle-row">
+              <input id="auto-install-input" type="checkbox" />
+              <span><strong>完成后自动推荐并安装</strong><small>仅通过自动质检的候选项会被采用</small></span>
+            </label>
+          </fieldset>
+
+          <div class="submit-dock">
+            <p id="form-error" class="inline-error" role="alert" hidden></p>
+            <button id="submit-button" class="button button-primary" type="submit">开始生成</button>
+          </div>
+        </form>
+      </aside>
+
+      <section class="panel queue-panel" aria-labelledby="queue-title">
+        <div class="panel-heading">
+          <div>
+            <p class="section-index">QUEUE</p>
+            <h2 id="queue-title">任务队列</h2>
+          </div>
+          <span id="queue-count" class="panel-note">0 个任务</span>
+        </div>
+        <div id="job-list" class="job-list" aria-live="polite"></div>
+      </section>
+
+      <section class="panel detail-panel" aria-labelledby="detail-title">
+        <div id="detail-empty" class="empty-state">
+          <span class="empty-index">NO JOB SELECTED</span>
+          <h2 id="detail-title">选择一个任务</h2>
+          <p>从左侧填写想法开始生成，或在任务队列中选择已有任务查看候选、审批与安装。</p>
+        </div>
+
+        <div id="detail-content" hidden>
+          <div class="detail-header">
+            <div>
+              <p class="section-index">JOB DETAIL</p>
+              <div class="detail-title-row">
+                <h2 id="detail-asset">-</h2>
+                <span id="detail-status" class="status-badge">-</span>
+              </div>
+              <p class="detail-meta-line">
+                <span id="detail-id" class="mono-label detail-id">-</span>
+                <span id="detail-time" class="mono-label detail-time">-</span>
+              </p>
+            </div>
+            <div class="detail-actions">
+              <button id="apply-job-button" class="button button-quiet" type="button">填入表单</button>
+              <button id="rerun-button" class="button button-quiet" type="button">再次生成</button>
+              <button id="validate-button" class="button button-quiet" type="button">校验资源包</button>
+            </div>
+          </div>
+
+          <div class="detail-summary">
+            <p id="detail-idea" class="idea-copy"></p>
+            <div id="attempt-meter" class="attempt-meter" role="img" aria-label="尝试进度"></div>
+            <dl class="summary-grid">
+              <div><dt>供应商</dt><dd id="detail-provider">-</dd></div>
+              <div><dt>规格</dt><dd id="detail-spec">-</dd></div>
+              <div><dt>尝试进度</dt><dd id="detail-progress">-</dd></div>
+              <div><dt>推荐</dt><dd id="detail-recommended">-</dd></div>
+            </dl>
+          </div>
+
+          <div id="detail-warnings" class="notice-list" hidden></div>
+
+          <section class="trace-section" aria-labelledby="trace-title">
+            <div class="candidate-toolbar trace-heading">
+              <div>
+                <p class="section-index">REQUEST TRACE</p>
+                <h3 id="trace-title">请求与执行步骤</h3>
+              </div>
+              <span id="trace-count" class="panel-note">0 步</span>
+            </div>
+            <div id="trace-list" class="trace-list" aria-live="polite"></div>
+          </section>
+
+          <div class="selection-bar">
+            <div>
+              <span class="selection-label">当前选择</span>
+              <strong id="selected-candidate-label">尚未选择</strong>
+            </div>
+            <div class="selection-actions">
+              <button id="approve-recommended-button" class="button button-secondary" type="button" disabled>批准推荐候选</button>
+              <label class="target-inline">
+                <span>安装目标</span>
+                <input id="install-target-input" type="text" placeholder="使用默认 v4 目录" />
+              </label>
+              <button id="install-button" class="button button-primary" type="button" disabled>安装到资源包</button>
+            </div>
+          </div>
+
+          <div id="install-result" class="install-result" hidden></div>
+          <div id="validation-result" class="validation-result" hidden></div>
+
+          <div class="candidate-toolbar">
+            <h3>候选结果</h3>
+            <div class="candidate-toolbar-meta">
+              <span id="candidate-count-note" class="panel-note"></span>
+              <a id="contact-sheet-link" class="text-link" href="#" target="_blank" rel="noreferrer" hidden>打开联系表</a>
+            </div>
+          </div>
+          <div id="candidate-grid" class="candidate-grid" aria-live="polite"></div>
+          <div id="candidate-empty" class="inline-empty" hidden>任务正在运行，候选生成后会出现在这里。</div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

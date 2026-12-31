@@ -1,0 +1,189 @@
+{
+  "llm_providers": [
+    {
+      "id": "moark",
+      "label": "模力方舟 Moark LLM",
+      "api_key_env": "MOARK_API_KEY",
+      "base_url_env": "MOARK_LLM_BASE_URL",
+      "model_env": "MOARK_LLM_BRIEF_MODEL / MOARK_LLM_JUDGE_MODEL",
+      "default_model": "qwen3-vl-plus",
+      "models": [
+        {
+          "id": "qwen3-vl-plus",
+          "aliases": ["qwen-vl", "qwen3-vl"],
+          "label": "Qwen3 VL Plus",
+          "recommended_for": "默认视觉模型：参考图分析、提示词编写与候选审稿"
+        },
+        {
+          "id": "Qwen3-VL-32B-Thinking",
+          "aliases": ["qwen3-vl-32b", "qwen-vl-thinking"],
+          "label": "Qwen3 VL 32B Thinking",
+          "recommended_for": "更细致的视觉推理，但耗时更高"
+        },
+        {
+          "id": "Qwen2.5-VL-7B-Instruct",
+          "aliases": ["qwen2.5-vl", "qwen-vl-7b"],
+          "label": "Qwen2.5 VL 7B Instruct",
+          "recommended_for": "轻量快速的视觉审稿备选"
+        },
+        {
+          "id": "ERNIE-4.5-Turbo-VL",
+          "aliases": ["ernie-vl", "ernie-4.5-vl"],
+          "label": "ERNIE 4.5 Turbo VL",
+          "recommended_for": "中文理解与视觉分析的差异模型"
+        },
+        {
+          "id": "DeepSeek-V4.1-Flash-1214",
+          "aliases": ["deepseek-flash", "deepseek-v4.1-flash"],
+          "label": "DeepSeek V4.1 Flash",
+          "recommended_for": "思考型模型，建议用于 Brief 生成并配置充足输出预算"
+        }
+      ]
+    },
+    {
+      "id": "google",
+      "label": "Google Gemini LLM",
+      "api_key_env": "GEMINI_API_KEY",
+      "model_env": "GOOGLE_LLM_BRIEF_MODEL / GOOGLE_LLM_JUDGE_MODEL",
+      "default_model": "gemini-4-hydrogen",
+      "models": [
+        {
+          "id": "gemini-4-hydrogen",
+          "aliases": ["hydrogen", "gemini-4"],
+          "label": "Gemini 4 Hydrogen",
+          "recommended_for": "默认：强推理与视觉理解，适合 Brief 生成与自动审稿"
+        },
+        {
+          "id": "gemini-3.1-pro-preview",
+          "aliases": ["gemini-3.1-pro"],
+          "label": "Gemini 3.1 Pro Preview",
+          "recommended_for": "高质量多模态备选"
+        },
+        {
+          "id": "gemini-2.5-flash",
+          "aliases": ["gemini-flash"],
+          "label": "Gemini 2.5 Flash",
+          "recommended_for": "快速、低成本视觉审稿与 Brief 备选"
+        }
+      ]
+    }
+  ],
+  "providers": [
+    {
+      "id": "moark",
+      "label": "模力方舟 Moark",
+      "api_key_env": "MOARK_API_KEY",
+      "base_url_env": "MOARK_BASE_URL",
+      "model_env": "MOARK_MODEL",
+      "default_model": "flux-3-image-klein",
+      "models": [
+        {
+          "id": "flux-3-image-klein",
+          "aliases": ["klein", "flux-klein", "flux3"],
+          "label": "FLUX.3 Klein",
+          "recommended_for": "通用角色与场景母图，提示词遵循与画面层次优先"
+        },
+        {
+          "id": "minimax-h3-image",
+          "aliases": ["minimax", "minimax-h3"],
+          "label": "MiniMax H3 Image",
+          "recommended_for": "更丰富的插画表现与氛围场景备选"
+        },
+        {
+          "id": "qwen-image-2.1-viggle-turbo",
+          "aliases": ["qwen", "qwen-turbo", "viggle"],
+          "label": "Qwen Image 2.1 Viggle Turbo",
+          "recommended_for": "中文概念理解与快速批量候选"
+        },
+        {
+          "id": "flux-1-schnell",
+          "aliases": ["schnell", "flux-schnell"],
+          "label": "FLUX.1 Schnell",
+          "recommended_for": "更快的批量试稿与结构迭代"
+        },
+        {
+          "id": "LongCat-Image",
+          "aliases": ["longcat"],
+          "label": "LongCat Image",
+          "recommended_for": "作为风格差异较大的备选模型"
+        },
+        {
+          "id": "FLUX.2-klein-9B",
+          "aliases": ["flux2-9b", "flux-2-klein-9b", "flux2-klein-9b"],
+          "label": "FLUX.2 Klein 9B",
+          "recommended_for": "FLUX.2 高质量轻量档，适合角色与道具试稿；同步直出，约 ¥0.005/张",
+          "transport": "sync"
+        },
+        {
+          "id": "z-image-turbo",
+          "aliases": ["zimage", "z-image", "zimage-turbo"],
+          "label": "Z-Image Turbo",
+          "recommended_for": "高速轻量蒸馏模型，适合快速探索构图与风格；同步直出，约 ¥0.05/张",
+          "transport": "sync"
+        },
+        {
+          "id": "wan2.7-image",
+          "aliases": ["wan", "wan-image", "wan2.7", "wan27"],
+          "label": "Wan 2.7 Image",
+          "recommended_for": "万相插画路线，主体一致性与复杂指令较强；同步直出，约 ¥0.2/张",
+          "transport": "sync"
+        },
+        {
+          "id": "qwen-image-2.0-pro",
+          "aliases": ["qwen-pro", "qwen-image-pro", "qwen-2.0-pro", "qwen20-pro"],
+          "label": "Qwen Image 2.0 Pro",
+          "recommended_for": "Qwen 满血旗舰，复杂中文概念与场景细节优先；同步直出，约 ¥0.5/张",
+          "transport": "sync"
+        }
+      ]
+    },
+    {
+      "id": "google",
+      "label": "Google Gemini Image",
+      "api_key_env": "GEMINI_API_KEY",
+      "model_env": "GOOGLE_IMAGE_MODEL",
+      "default_model": "gemini-nano-banana-3",
+      "models": [
+        {
+          "id": "gemini-nano-banana-3",
+          "aliases": ["banana-3", "nano-banana-3", "gemini-image", "google-image"],
+          "label": "Gemini Nano Banana 3",
+          "recommended_for": "Google 原生图像生成与编辑；默认 2K 输出与 medium 思考档"
+        },
+        {
+          "id": "gemini-nano-banana-2.1",
+          "aliases": ["banana-2.1", "nano-banana-2.1"],
+          "label": "Gemini Nano Banana 2.1",
+          "recommended_for": "上一代 Nano Banana 图像模型备选"
+        }
+      ]
+    },
+    {
+      "id": "fal-flux",
+      "label": "fal.ai FLUX",
+      "api_key_env": "FAL_KEY",
+      "model_env": "FAL_FLUX_MODEL",
+      "default_model": "fal-ai/flux/dev",
+      "models": []
+    },
+    {
+      "id": "replicate",
+      "label": "Replicate (FLUX / SDXL)",
+      "api_key_env": "REPLICATE_API_TOKEN",
+      "model_env": "REPLICATE_MODEL",
+      "default_model": "black-forest-labs/flux-schnell",
+      "models": [
+        {"id": "black-forest-labs/flux-schnell", "aliases": ["flux-schnell"], "label": "FLUX Schnell", "recommended_for": "通用 FLUX 快速生成"},
+        {"id": "stability-ai/sdxl", "aliases": ["sdxl"], "label": "Stable Diffusion XL", "recommended_for": "SDXL 快照与参数控制"}
+      ]
+    },
+    {
+      "id": "mock",
+      "label": "离线 Mock",
+      "api_key_env": "",
+      "model_env": "",
+      "default_model": "mock-shape-v1",
+      "models": []
+    }
+  ]
+}

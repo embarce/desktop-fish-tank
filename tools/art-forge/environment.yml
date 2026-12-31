@@ -1,0 +1,10 @@
+name: desktop-fish-tank
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - pip
+
+# After activating the environment, install the pinned Python packages:
+#   python -m pip install -r requirements-dev.txt
+

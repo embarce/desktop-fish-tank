@@ -1,0 +1,25 @@
+{
+  "assets": [
+    {
+      "id": "fish-32e13e",
+      "label": "鲨鱼",
+      "role": "fish",
+      "kind": "sprite",
+      "cell": [
+        64,
+        40
+      ],
+      "frames": 3,
+      "max_colors": 24,
+      "transparent": true,
+      "processing": "fit_subject",
+      "alignment": "center",
+      "margin": 2,
+      "animation": "tail_wave",
+      "min_coverage": 0.03,
+      "max_coverage": 0.62,
+      "corners_transparent": true,
+      "subject": "圆润可爱的原创鱼类角色：轮廓清楚、大眼睛、比例紧凑、面朝右，中性滑行姿态；具体物种、花纹、鳍形与配色以用户想法为准。"
+    }
+  ]
+}

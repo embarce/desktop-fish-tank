@@ -1,0 +1,31 @@
+{
+  "name": "潮汐窗",
+  "slug": "lantern-tide",
+  "manifest_pack": "studio.lanterntide.pixel-v4",
+  "manifest_version": "1.0.0",
+  "grid": {
+    "scene_unit": [320, 280],
+    "master_art": [640, 560],
+    "compact_art": [320, 280]
+  },
+  "default_target": "../../src/assets/art/v4",
+  "staging_dir": "staging",
+  "build_dir": "art-build",
+  "llm_judge_threshold": 7.0,
+  "max_installed_bytes": 358400,
+  "style": {
+    "summary": "明亮、通透、带阳光的 16-bit 手作水下像素画；饱和青蓝水体、暖沙与珊瑚作暖色糖点；三层景深；圆润可爱且轮廓清楚的原创角色。",
+    "light": "统一左上方受光，右下整块阴影，色相偏移",
+    "outline": "1 个美术像素的非纯黑描边；大型建筑 2-3 像素",
+    "texture": "2-4 像素色块与规则抖动；禁止高频噪点、柔光、写实纹理",
+    "originality": "只提取色彩、光感、像素工艺与景深规律，不模仿任何具体游戏、角色或标志性场景"
+  },
+  "style_en": {
+    "summary": "Bright handcrafted 16-bit underwater pixel art: saturated teal water, warm sand and coral accents, rounded cute original characters, crisp silhouettes.",
+    "light": "Upper-left key light; clean lower-right shadow mass with hue shift.",
+    "outline": "1-pixel dark brown/teal/indigo outline, never pure black; 2-3 pixels on large architecture.",
+    "texture": "2-4 pixel clusters, ordered dithering, 4-6 value steps; no soft glow or high-frequency noise.",
+    "originality": "Fully original; never imitate existing games, characters, anime, films or brands."
+  }
+}
+
