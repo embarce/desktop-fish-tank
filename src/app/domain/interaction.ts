@@ -120,6 +120,12 @@ export const REUNION_MAX_PER_DAY = 4;
 
 /** Logical-pixel position of the night lamp (upper right water, clear of HUD and pillar). */
 export const LAMP = { x: 250, y: 82 } as const;
+/**
+ * Where the lamp's light pool sits in the water. Cruising goals lean toward this point at
+ * night instead of the lamp itself: the lamp hangs at the very top of the tank, and pulling
+ * goals up to it crowded every fish against the top edge and under the HUD.
+ */
+export const LAMP_POOL = { x: 246, y: 128 } as const;
 
 /* -------------------------------------------------------------- time of day */
 

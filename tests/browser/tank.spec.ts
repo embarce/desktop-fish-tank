@@ -105,12 +105,14 @@ test('the upper activity band is part of the main canvas above the tank and over
 });
 
 test('residents swim up into the transparent band above the tank (fish and the guardian dragon)', async ({ browser }) => {
+  // Daytime: night sail keeps everyone in the water, so loft excursions are a daytime behaviour.
   const context = await browser.newContext({ viewport: { width: 640, height: 714 }, deviceScaleFactor: 1 });
   await context.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({
     tankScale: 1,
     tankResidents: { mode: 'single', species: ['dragon'] },
   })));
   const page = await context.newPage();
+  await page.clock.setFixedTime(new Date(2026, 11, 31, 12, 0, 0));
   await page.goto('/');
   await expect(page.locator('.tide-root')).toHaveAttribute('data-ready', 'on');
   const canvas = page.locator('.aquarium canvas:not(.pixi-atmosphere)');

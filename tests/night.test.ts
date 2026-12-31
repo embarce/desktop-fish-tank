@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Pond, type PointerPresence } from '../src/app/domain/pond';
 import type { NightClock } from '../src/app/domain/dayclock';
-import { GATHER, GATHER_RADIUS, LAMP_BOOST, MAX_CURIOUS, MAX_CURIOUS_DEEP } from '../src/app/domain/interaction';
+import { GATHER, GATHER_RADIUS, LAMP, LAMP_BOOST, LAMP_POOL, MAX_CURIOUS, MAX_CURIOUS_DEEP } from '../src/app/domain/interaction';
 
 const NIGHT: NightClock = { mix: 1, tempo: 0.85, deep: false };
 const DEEP: NightClock = { mix: 1, tempo: 0.7, deep: true };
@@ -194,5 +194,55 @@ describe('night glow: plankton, tails, ripples, bubbles, lamp boost', () => {
     expect(p.lanternBoostRemaining()).toBeGreaterThan(58.9);
     for (let i = 0; i < 60 * 60; i++) p.step(1 / 60, 'calm', NIGHT, false);
     expect(p.lanternBoostRemaining()).toBe(0);
+  });
+});
+
+describe('night sail keeps everyone in the water', () => {
+  it('never starts a loft excursion after dark and brings an existing one back down', () => {
+    const p = new Pond(); p.reset();
+    for (let i = 0; i < 60 * 120; i++) {
+      p.step(1 / 60, 'calm', NIGHT, false);
+      for (const fish of p.fish) {
+        // Only a forced lift could exist; the night never starts one.
+        if (fish.lift && !fish.lift.leaving && i > 1) throw new Error('night should not start a loft excursion');
+      }
+    }
+    const fish = p.fish[0]!;
+    fish.lift = { leaving: false, until: 1e9, dir: 1 };
+    fish.y = -4;
+    p.step(1 / 60, 'calm', NIGHT, false);
+    expect(fish.lift?.leaving).toBe(true);
+    for (let i = 0; i < 60 * 20 && fish.lift; i++) p.step(1 / 60, 'calm', NIGHT, false);
+    expect(fish.lift).toBeNull();
+    expect(fish.y).toBeGreaterThanOrEqual(30);
+  });
+
+  it('still allows daytime loft excursions', () => {
+    const p = new Pond(); p.reset();
+    let lifted = false;
+    for (let i = 0; i < 60 * 90 && !lifted; i++) {
+      p.step(1 / 60, 'calm', DAY, false);
+      if (p.fish.some(f => !!f.lift)) lifted = true;
+    }
+    expect(lifted).toBe(true);
+  });
+
+  it('gathers toward the lamp light pool below the lamp instead of pinning fish to the top edge', () => {
+    // The hanging lamp sits near the top edge; goals must lean toward a pool inside the water band.
+    expect(LAMP_POOL.y).toBeGreaterThan(LAMP.y + 25);
+    const p = new Pond(); p.reset();
+    for (let i = 0; i < 60 * 30; i++) p.step(1 / 60, 'calm', NIGHT, false);
+    let sumY = 0, count = 0, nearTop = 0;
+    for (let i = 0; i < 60 * 60; i++) {
+      p.step(1 / 60, 'calm', NIGHT, false);
+      for (const fish of p.fish) {
+        if (fish.lift || fish.hide || fish.leap) continue;
+        sumY += fish.y; count++;
+        if (fish.y < 96) nearTop++;
+      }
+    }
+    const meanY = sumY / count;
+    expect(meanY).toBeGreaterThan(108);
+    expect(nearTop / count).toBeLessThan(0.2);
   });
 });

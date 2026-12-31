@@ -5,7 +5,7 @@ import { koiQualified, koiStage, type KoiStage } from './ascension';
 import { creatureClimate, HEAT_VENTS, HEAT_VENT_INDEXES, WATER_SURFACE_Y, type HabitatState } from './habitat';
 import { DAY_CLOCK, type DayPeriod, type NightClock } from './dayclock';
 import {
-  BEG_BUDGET, BOLDNESS_MIN, CURIOUS, DART, ESCORT, EVAL_RADIUS, FED_CAP, GATHER, GATHER_RADIUS, GREET, LAMP, LAMP_BOOST,
+  BEG_BUDGET, BOLDNESS_MIN, CURIOUS, DART, ESCORT, EVAL_RADIUS, FED_CAP, GATHER, GATHER_RADIUS, GREET, LAMP_BOOST, LAMP_POOL,
   MAX_CURIOUS, MAX_CURIOUS_DEEP, NIGHT_STARTLE, PHASE_TRANSITION_SECONDS, REEF_ANCHOR, REUNION_MAX_PER_DAY, fedLevel,
   phaseParams, rapportTier, weatherParams, type PhaseParams, type PointerBand, type RapportTier, type WeatherBandKind,
   type WeatherParams,
@@ -1091,7 +1091,7 @@ export class Pond {
       }
       if (weather.snowSink > 0) {
         bestY = clamp(bestY + weather.snowSink, yLo, yHi);
-        bestX += (LAMP.x - bestX) * .12; bestY += (LAMP.y - bestY) * .1;
+        bestX += (LAMP_POOL.x - bestX) * .12; bestY += (LAMP_POOL.y - bestY) * .1;
       }
       if (weather.windDrift !== 0) bestX = clamp(bestX + weather.windDrift, 36, 284);
     }
@@ -1099,10 +1099,11 @@ export class Pond {
     if (this.weatherBlendT > 0) bestY = clamp(bestY - (this.weatherBlendT / 6) * 8, yLo, yHi);
     // A writing swell lets the school cruise a little lower and calmer.
     if (this.swellTtl > 0) bestY = clamp(bestY + 8, yLo, yHi);
-    // At night the lit lamp gently draws cruising goals toward it (never overrides food, hiding or the pointer).
+    // At night the lamp's light pool gently draws cruising goals toward the upper-right water
+    // below the lamp (never overrides food, hiding or the pointer; never pulls fish to the top edge).
     if (this.night.mix >= .5) {
-      bestX += (LAMP.x - bestX) * .15;
-      bestY += (LAMP.y - bestY) * .15;
+      bestX += (LAMP_POOL.x - bestX) * .15;
+      bestY += (LAMP_POOL.y - bestY) * .15;
     }
     fish.gx = bestX; fish.gy = bestY;
     fish.goalTime = 6.0 + (((fish.id * 7 + fish.goalN * 3) % 4) * .7);
@@ -2175,8 +2176,11 @@ export class Pond {
 
       /* ---- upper band: residents may swim up above the tank for a short excursion ---- */
       const lift = liftSpec(fish.kind);
+      // Night sail is low-stimulation: no voluntary loft excursions above the water after dark
+      // (evening/night), and anyone already up there slips back into the tank.
+      const nightQuiet = night.mix >= .5;
       if (fish.lift) {
-        if (!fish.lift.leaving && (reducedMotion || fish.hide || chasing)) {
+        if (!fish.lift.leaving && (reducedMotion || fish.hide || chasing || nightQuiet)) {
           fish.lift.leaving = true; fish.lift.until = this.lifeTime + 12; this.pickGoal(fish);
         } else if (!fish.lift.leaving && this.lifeTime >= fish.lift.until) {
           fish.lift.leaving = true; fish.lift.until = this.lifeTime + 12; this.pickGoal(fish);
@@ -2188,7 +2192,7 @@ export class Pond {
           if (fish.dragon) fish.dragon.coilIn = Math.max(fish.dragon.coilIn, DRAGON_COIL_SETTLE);
           this.pickGoal(fish);
         }
-      } else if (!reducedMotion && !fish.hide && !chasing && fish.startle <= 0 && !fish.dragon?.coil) {
+      } else if (!reducedMotion && !nightQuiet && !fish.hide && !chasing && fish.startle <= 0 && !fish.dragon?.coil) {
         // A dragon with a pillar visit due shortly coils first; it only rises again afterwards.
         const dragon = fish.dragon;
         if (!dragon || dragon.coilIn >= 9) {
