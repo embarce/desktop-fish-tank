@@ -346,7 +346,7 @@ test('settings content scrolls inside the compact pane', async ({ browser }) => 
   await context.close();
 });
 
-test('uses the pixel fish emblem as the brand mark in the tank and settings title bars', async ({ context }) => {
+test('uses the pixel tide-lantern emblem as the brand mark in the tank and settings title bars', async ({ context }) => {
   const tank = await context.newPage();
   await tank.addInitScript(() => localStorage.setItem('lantern-tide-settings', JSON.stringify({ tankScale: 1 })));
   await tank.goto('/'); await tank.evaluate(() => document.fonts.ready);

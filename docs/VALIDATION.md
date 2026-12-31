@@ -126,3 +126,12 @@ Rust 是此次会话补装到用户目录的，临时 `PATH` 没写进用户 she
 - 自动验证：`npx tsc --noEmit` 通过；`npm run check` 通过（构建 + vitest 34/34，新增 2 项鲸鱼女仆测试：三帧互异/≤24 色/轮廓体量相近/0→1→2→0 连续帧序/龙帧序未变；单条/6 条/混养 9 条游动、受惊、进食）；`npx playwright test` 13/13（新增「设置页泳者组 4 张卡、单条小鲸、6 条鲸鱼女仆、混养 9 条、预览条与设置页无横向溢出」回归）。
 - 截图审稿（本地 `.qa/`）：`whale-dark.png` / `whale-light.png`（8× 三帧联系表）、`tank-whale-single.png`、`whale-intank-zoom.png`、`tank-whale-seq.png` / `whale-seq-crop.png`（1× 缸内 6 连拍，可见尾巴/长发/腿/手臂相位连续变化）、`tank-whale-school.png`（6 条鲸鱼女仆群游）、`settings-whale-swimmer.png`（泳者组新卡片，48×36 卡面比原泳者大且自动换行，无溢出）。
 - 未验证：真实 Tauri 原生窗口与 0.5× 桌宠模式下的实际观感；仅浏览器预览（1× 与 0.5× 自动缩放）实测。
+
+
+## 2026-12-31：品牌标识更新（潮汐灯徽标 + 舷窗灯笼应用图标）与 README 改版
+
+- 母版：重写 `src/app/theme/logo.ts` 两张像素母版以匹配 UI 改造后的深海色板——16×16「潮汐灯」徽标（2px 切角深海方砖、海洋蓝玻璃边、暖金灯笼：提环 / 灯帽 / 8px 宽灯身 / 珊瑚灯火 / 底座，礁石青两行潮线与气泡，柔和暖色光晕）与 32×32 舷窗应用图标（切角深海砖 + 海洋蓝渐变舷窗环、4 枚珍珠金铆钉、深水光柱、同一盏 12px 宽灯笼与珊瑚灯焰、礁石青潮线、珊瑚枝与气泡）。`emblemSvg()` 输出结构与 `conchIconSvg()` 保持不变。
+- 导出：`scripts/gen-logo.mjs` 品牌板改为 800×300 深海径向渐变背景（`docs/art/logo.png`）；`npm run art:logo` 重新导出 `public/icon.svg`、`public/icon.png`(128)、16 个桌面 PNG、`icon.icns`、`icon.ico`、android/ios 33 个 PNG 与品牌板；`npm run check:logo` 通过。
+- 文档：重写 `README.zh-CN.md` 与 `README.md`（居中品牌板 + 新徽章配色 + 新 hero 截图 + 2×2 截图画廊；更新居民、透明活动带、鱼对白与复制气泡、新 HUD、深海玻璃界面、品牌与配色等亮点；更新快捷键、拖拽 / 工具栏 / 右键菜单说明、项目地图、隐私说明与文档索引）；`docs/ARCHITECTURE.md`、`docs/CREDITS.md` 的品牌标识描述由「潮鱼」改为「潮汐灯」；`tests/browser/tank.spec.ts` 回归标题同步更名。
+- 截图：更新 `docs/screenshots/tank-preview.png`（2× 混合鱼群 + 阿曜游出上沿活动带，模拟桌面渐变背景与白天时钟），新增 `clipboard-conch.png`、`settings.png`、`species.png`、`conch.png`，全部由当前构建实拍并压缩。
+- 验证：`npm run check` 通过（构建 + vitest 18 文件 238 条 + Rust 宿主测试 9 项）；`npm run art:logo` / `npm run check:logo` 通过；`npx playwright test` 72 通过 / 1 跳过 / 1 既有失败（透明水角像素 alpha 基线，与本次无关，改前即 60/1/1）；品牌标识回归 `uses the pixel tide-lantern emblem…` 通过。未在真实 Tauri 安装包 / Dock 里目视新图标（沿用既有系统图标缓存说明）；README 未在 GitHub 网页端实渲染，本地已校验全部相对链接与图片路径存在。

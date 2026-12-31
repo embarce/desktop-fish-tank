@@ -93,19 +93,37 @@ for (const dir of ['android', 'ios']) {
 }
 
 // ---- docs brand board (emblem + porthole app icon + size ladder) ----
-await mkdir(path.join(root, '.qa/logo'), { recursive: true });
+// Deep-sea backdrop with a soft radial glow so the tiles read on the dark README header.
+const boardW = 800, boardH = 300;
+const backdrop = `<svg xmlns="http://www.w3.org/2000/svg" width="${boardW}" height="${boardH}" viewBox="0 0 ${boardW} ${boardH}">
+  <defs>
+    <radialGradient id="g" cx="52%" cy="34%" r="78%">
+      <stop offset="0" stop-color="#1a3d55"/>
+      <stop offset="0.5" stop-color="#0e2438"/>
+      <stop offset="1" stop-color="#081521"/>
+    </radialGradient>
+    <linearGradient id="line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#54b9d3" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#8cd9d1" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#54b9d3" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="${boardW}" height="${boardH}" fill="url(#g)"/>
+  <rect x="0" y="${boardH - 3}" width="${boardW}" height="1.5" fill="#18364a"/>
+  <rect x="120" y="${boardH - 3.5}" width="${boardW - 240}" height="1.5" fill="url(#line)"/>
+</svg>`;
 const board = [
-  { input: await scale(emblem, 160), left: 32, top: 80 },
-  { input: await scale(app, 256), left: 224, top: 32 },
-  { input: await scale(app, 96), left: 520, top: 40 },
-  { input: await scale(app, 64), left: 632, top: 56 },
-  { input: await scale(app, 32), left: 712, top: 88 },
-  { input: await scale(emblem, 64), left: 520, top: 176 },
-  { input: await scale(emblem, 32), left: 600, top: 192 },
-  { input: await scale(emblem, 16), left: 646, top: 200 },
-  { input: await scale(app, 32), left: 690, top: 192 },
+  { input: await scale(emblem, 160), left: 44, top: 70 },
+  { input: await scale(app, 256), left: 268, top: 22 },
+  { input: await scale(app, 96), left: 568, top: 36 },
+  { input: await scale(app, 64), left: 680, top: 52 },
+  { input: await scale(app, 32), left: 760, top: 68 },
+  { input: await scale(emblem, 64), left: 568, top: 168 },
+  { input: await scale(emblem, 32), left: 648, top: 184 },
+  { input: await scale(emblem, 16), left: 696, top: 192 },
+  { input: await scale(app, 32), left: 736, top: 184 },
 ];
-await sharp({ create: { width: 772, height: 320, channels: 4, background: { r: 242, g: 238, b: 226, alpha: 1 } } })
+await sharp(Buffer.from(backdrop))
   .composite(board).png().toFile(path.join(root, 'docs/art/logo.png'));
 
 const icns = await readFile(path.join(icons, 'icon.icns'));

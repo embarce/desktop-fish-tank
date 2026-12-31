@@ -85,6 +85,13 @@ const DRAGON_WAVE_K = .165;
 const DRAGON_TURN_RADIUS = 8;
 const DRAGON_WAVE_MIN = 1.5;
 const DRAGON_WAVE_MAX = 6.2;
+/** Visual head posture. The side-view face never rolls through vertical: it keeps an upright
+ *  profile, flips left/right, and pitches at most this far up or down (radians). */
+const DRAGON_HEAD_PITCH = .6;
+const DRAGON_HEAD_PITCH_MAX = .85;
+const DRAGON_HEAD_PITCH_RATE = 3.2;
+/** Fish give the coiled dragon and its pillar a wide berth (logical px beyond the shaft). */
+const PILLAR_BERTH_PAD = 18;
 
 /** The leap through the Dragon Gate: approach, wind-up, the leap itself, and the dragon's dive back in. */
 const LEAP_APPROACH_SPEED = 78, LEAP_APPROACH_MAX = 5, LEAP_RUNUP = .6, LEAP_TIME = 1.4, LAND_TIME = 2;
@@ -235,6 +242,8 @@ export interface DragonBody {
   wavePhase: number;
   /** Head position at the previous step: wrap progress is measured against it. */
   px: number; py: number;
+  /** Visual head posture: an upright side profile that only pitches and flips, never spins. */
+  headPitch: number; headFace: 1 | -1;
   /** Cached pose shared by the back and front paint passes. */
   pose: DragonPose | null; poseFrame: number;
 }
@@ -872,7 +881,9 @@ export class Pond {
         z: 1,
       });
     }
-    return { trail, coilIn: COIL_FIRST, coil: null, wraps: 0, wave: 1, wavePhase: 0, px: fish.x, py: fish.y, pose: null, poseFrame: -1 };
+    const face: 1 | -1 = Math.cos(fish.angle) >= 0 ? 1 : -1;
+    const pitch = clamp(Math.atan2(-Math.sin(fish.angle), Math.abs(Math.cos(fish.angle)) + .18), -DRAGON_HEAD_PITCH_MAX, DRAGON_HEAD_PITCH_MAX);
+    return { trail, coilIn: COIL_FIRST, coil: null, wraps: 0, wave: 1, wavePhase: 0, px: fish.x, py: fish.y, headPitch: pitch, headFace: face, pose: null, poseFrame: -1 };
   }
 
   /** Send the dragon to wrap itself around a pillar. Visits alternate
@@ -921,6 +932,13 @@ export class Pond {
     return null;
   }
 
+  /** Distance from a resident to the vertical berth capsule around a pillar occupied by a coiling dragon. */
+  private pillarBerth(def: PillarDef, size: number, x: number, y: number): { ox: number; oy: number; d: number; clear: number } {
+    const py = clamp(y, def.top - 12, def.bottom + 4);
+    const ox = x - def.x, oy = y - py;
+    return { ox, oy, d: Math.hypot(ox, oy), clear: def.halfWidth + DRAGON_BODY_RADIUS + PILLAR_BERTH_PAD + Math.max(0, size - 1) * 8 };
+  }
+
   /** Let go of the column and swim off on a fresh waypoint; the body unwinds by itself. */
   private endCoil(fish: Fish): void {
     const body = fish.dragon; if (!body?.coil) return;
@@ -934,7 +952,8 @@ export class Pond {
     const body = fish.dragon!;
     if (body.pose && body.poseFrame === this.frame) return body.pose;
     const pts = body.trail; const nodes: DragonNode[] = [];
-    let cx = fish.x, cy = fish.y, cz = body.coil ? Math.cos(body.coil.theta) : 1;
+    const attached = !!body.coil && body.coil.turned > 0;
+    let cx = fish.x, cy = fish.y, cz = attached ? Math.cos(body.coil!.theta) : 1;
     let k = pts.length - 1, acc = 0, next = 0;
     const need = (i: number): number => DRAGON_NECK_GAP + i * DRAGON_SPACING;
     while (next < DRAGON_SEGMENTS && k >= 0) {
@@ -980,15 +999,28 @@ export class Pond {
       const node = nodes[i]!;
       node.x += nx[i]! * off; node.y += ny[i]! * off;
     }
-    // The head follows the neck: it yaws with the first bend of the wave instead of pointing
+    // The head follows the neck: it nods with the first bend of the wave instead of pointing
     // rigidly along the swim heading, which is what makes a snake read as alive. Perched on a
-    // pillar it also looks around the tank, slowly, like a cat on a branch.
+    // pillar it also looks around the tank with a slow nod, like a cat on a branch.
+    //
+    // The pose itself comes from the visual posture (headPitch + headFace) rather than the raw
+    // 3D swimming heading: around a pillar the screen tangent sweeps a full circle, which would
+    // roll the upright side-view head through vertical and flip its antlers. Pitch is capped and
+    // the face mirrors left/right instead, so the head stays a readable profile throughout the wrap.
     const n0 = nodes[0]!, n4 = nodes[Math.min(last, 4)]!;
     let yaw = Math.atan2(n0.y - n4.y, n0.x - n4.x) - fish.angle;
     while (yaw > Math.PI) yaw -= TAU; while (yaw < -Math.PI) yaw += TAU;
-    const perched = body.coil?.phase === 'rest' ? Math.sin(this.sway * .9) * .3 : 0;
-    const headZ = body.coil ? Math.cos(body.coil.theta) : 1;
-    body.pose = { nodes, angle: fish.angle + clamp(yaw, -.34, .34) + perched, headZ, time: this.sway, pillarX: body.coil ? this.pillars[body.coil.pillar]?.x ?? null : null, facing: fish.dir === 1 };
+    const perched = body.coil?.phase === 'rest' ? Math.sin(this.sway * .9) * .22 : 0;
+    const pitch = clamp(body.headPitch + clamp(yaw, -.28, .28) + perched, -DRAGON_HEAD_PITCH_MAX, DRAGON_HEAD_PITCH_MAX);
+    const face = body.headFace;
+    const headZ = attached ? Math.cos(body.coil!.theta) : 1;
+    body.pose = {
+      nodes,
+      angle: face === 1 ? -pitch : Math.PI + pitch,
+      headZ, time: this.sway,
+      pillarX: body.coil ? this.pillars[body.coil.pillar]?.x ?? null : null,
+      facing: face === 1,
+    };
     body.poseFrame = this.frame;
     return body.pose;
   }
@@ -2240,6 +2272,23 @@ export class Pond {
         // slow idle ripple while resting), so the body always slides along its own wave at the
         // ~1.3× ratio a real eel or snake uses.
         body.wavePhase += safeDt * (.6 + fish.speed * .107) * (body.coil?.phase === 'rest' ? .5 : 1);
+
+        // Visual head posture. On the column the head keeps an upright side profile: it pitches
+        // along the climb (up while ascending, down while descending), flips to face the side it
+        // is passing only when it travels behind the column, and settles level while resting.
+        // In open water it tracks the swim heading with the same clamped pitch + facing.
+        let wantPitch: number;
+        const coilNow = body.coil;
+        if (coilNow && coilNow.turned > 0) {
+          body.headFace = Math.cos(coilNow.theta) >= 0 ? 1 : -1;
+          wantPitch = coilNow.phase === 'rest' ? .08 : coilNow.dir === 1 ? DRAGON_HEAD_PITCH : -DRAGON_HEAD_PITCH;
+        } else {
+          const c = Math.cos(fish.angle), s = Math.sin(fish.angle);
+          if (c > .18) body.headFace = 1; else if (c < -.18) body.headFace = -1;
+          wantPitch = clamp(Math.atan2(-s, Math.abs(c) + .18), -DRAGON_HEAD_PITCH_MAX, DRAGON_HEAD_PITCH_MAX);
+        }
+        const pitchStep = DRAGON_HEAD_PITCH_RATE * safeDt;
+        body.headPitch += clamp(wantPitch - body.headPitch, -pitchStep, pitchStep);
       }
 
       /* ---- desired steering direction (dx, dy) ---- */
@@ -2326,9 +2375,10 @@ export class Pond {
           dx = aimX - fish.x;
           dy = aimY - fish.y;
           turnRate = COIL_TURN_RATE; targetSpeed = cruise * .62; burstPulse = .45; effortExtra = .35;
-          // Finish on the intended turn count; waiting for a preferred screen-facing angle
-          // after that threshold caused an extra orbit on some approaches.
-          if (coil.turned >= COIL_WRAP_TURNS * TAU) coil.phase = 'rest';
+          // Finish on the intended turn count, then keep winding only until the head comes back
+          // to the viewer-facing side of the column (cos > 0.35): resting behind the pillar hides
+          // the head for the whole rest, and resting at the silhouette leaves it edge-on.
+          if (coil.turned >= COIL_WRAP_TURNS * TAU && Math.cos(coil.theta) > .35) coil.phase = 'rest';
         } else {
           // Coiled on the column: hold still and watch the water (the pose turns the head
           // slowly from side to side). The heading stays on the helix tangent, so letting go is
@@ -2500,13 +2550,30 @@ export class Pond {
       }
 
       /* ---- personal space: scales with sprite size so the dragon keeps a wider berth ----
-       * A dragon wrapped around a pillar holds its course: the small fry give way to it. */
-      const spaceWeight = fish.hide ? .35 : body?.coil ? .1 : 1;
+       * A dragon on its way to or wrapped around a pillar holds its course and is never nudged
+       * off the helix: the small fry give way to it instead. */
+      const spaceWeight = fish.hide ? .35 : body?.coil ? 0 : 1;
       for (const other of this.fish) {
         if (other === fish) continue;
         const ox = fish.x - other.x, oy = fish.y - other.y; const od = Math.hypot(ox, oy);
         const reach = 15 * (fish.size + other.size);
         if (od > .01 && od < reach) { const push = ((reach - od) / reach) * 2.0 * spaceWeight; dx += ox / od * push; dy += oy / od * push; }
+      }
+      // A dragon that is coiling owns the water around its pillar. The other residents steer
+      // around the shaft (a vertical capsule with a wide berth) instead of crossing the coil;
+      // together with the pinned dragon below, this keeps fish from shoving or blocking the wrap.
+      if (!fish.hide && !body?.coil) {
+        for (const other of this.fish) {
+          const coil = other === fish ? null : other.dragon?.coil;
+          if (!coil) continue;
+          const def = this.pillars[coil.pillar]; if (!def) continue;
+          const berth = this.pillarBerth(def, fish.size, fish.x, fish.y);
+          if (berth.d < berth.clear) {
+            const k = ((berth.clear - berth.d) / berth.clear) * 4.5;
+            if (berth.d > .01) { dx += berth.ox / berth.d * k; dy += berth.oy / berth.d * k; }
+            else dx += fish.x >= def.x ? k : -k;
+          }
+        }
       }
       /* ---- soft walls: turn away early so the arc feels voluntary (not while slipping into a spot,
        * and never while the dragon is holding a column) ---- */
@@ -2644,15 +2711,35 @@ export class Pond {
         const minD = 12.5 * (a.size + b.size);
         if (d >= minD) continue;
         if (d < .01) { ox = Math.cos(a.angle + 1.3); oy = Math.sin(a.angle + 1.3); d = 1; }
-        const aPinned = a.hide?.phase === 'inside' || !!a.leap || a.dragon?.coil?.phase === 'rest' || !!a.moodState?.pinned, bPinned = b.hide?.phase === 'inside' || !!b.leap || b.dragon?.coil?.phase === 'rest' || !!b.moodState?.pinned;
+        // A dragon that is approaching or holding a pillar is scripted: pin the whole coil so
+        // no fish can shove the head off its helix (which used to stall the wrap and fold the body).
+        const aCoil = !!a.dragon?.coil, bCoil = !!b.dragon?.coil;
+        const aPinned = aCoil || a.hide?.phase === 'inside' || !!a.leap || !!a.moodState?.pinned;
+        const bPinned = bCoil || b.hide?.phase === 'inside' || !!b.leap || !!b.moodState?.pinned;
         if (aPinned && bPinned) continue;
-        const push = (minD - d) * (aPinned || bPinned ? 1 : .5);
+        let push = (minD - d) * (aPinned || bPinned ? 1 : .5);
+        // Let the free fish slide out over a few frames instead of being teleported by a deep overlap.
+        if (aCoil || bCoil) push = Math.min(push, 4);
         if (!aPinned) { a.x -= ox / d * push; a.y -= oy / d * push; }
         if (!bPinned) { b.x += ox / d * push; b.y += oy / d * push; }
       }
     }
     for (const fish of this.fish) {
       if (fish.hide?.phase === 'inside' || fish.leap || fish.moodState?.pinned) continue;
+      // Hard guarantee of the pillar berth: a fish that its steering could not turn away in time
+      // slides out of the coiled dragon's capsule at a gentle pace instead of crossing the wrap.
+      if (!fish.dragon) {
+        const coil = this.fish.find(f => f !== fish && f.dragon?.coil)?.dragon?.coil;
+        const def = coil ? this.pillars[coil.pillar] : null;
+        if (def) {
+          const berth = this.pillarBerth(def, fish.size, fish.x, fish.y);
+          if (berth.d < berth.clear) {
+            const step = Math.min(berth.clear - berth.d, 3);
+            if (berth.d > .01) { fish.x += berth.ox / berth.d * step; fish.y += berth.oy / berth.d * step; }
+            else fish.x += (fish.x >= def.x ? 1 : -1) * step;
+          }
+        }
+      }
       fish.x = clamp(fish.x, SWIM.xMin, SWIM.xMax); fish.y = clamp(fish.y, floorY(fish), SWIM.yMax);
     }
 

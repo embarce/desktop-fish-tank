@@ -671,6 +671,49 @@ describe('guardian dragon 阿曜: long body, pillars and coiling', () => {
     expect(night.fish[0]!.dragon!.coil).not.toBeNull();
     expect(night.fish[0]!.dragon!.coil?.phase).toBe('wrap');
   });
+  it('mixed with a school: fish give the coiling dragon room, never stall the wrap, and its head stays an upright profile', () => {
+    const pond = new Pond({ mode: 'school', species: ['clown', 'tangblue', 'tangyellow', 'puffer', 'angel', 'dragon'] }, true); pond.reset();
+    const dragon = pond.fish.find(f => f.dragon)!; const body = dragon.dragon!; const pillar = PILLARS[0]!;
+    for (let i = 0; i < 120; i++) pond.step(dt, 'calm', DAY, false);
+    expect(pond.tap(pillar.x, pillar.bottom - 2)).toMatchObject({ kind: 'pillar', pillar: pillar.id, action: 'summoned' });
+    let attachFrames = 0, maxStall = 0, stall = 0, wrapped = false, restSeen = false, prevTurned = 0;
+    for (let i = 0; i < 60 * 34 && body.coil; i++) {
+      pond.step(dt, 'calm', DAY, false);
+      const coil = body.coil; if (!coil) break;
+      const berthClear = pillar.halfWidth + 5.2 + 18;
+      if (coil.turned > 0) {
+        attachFrames++;
+        // No resident (not tucked into a scenery spot) may enter the coiled dragon's pillar berth.
+        for (const f of pond.fish) {
+          if (f.dragon || f.hide || f.leap) continue;
+          const py = Math.max(pillar.top - 12, Math.min(pillar.bottom + 4, f.y));
+          expect(Math.hypot(f.x - pillar.x, f.y - py)).toBeGreaterThanOrEqual(berthClear + (f.size - 1) * 8 - .01);
+        }
+        pond.dragonSpine(); // materialise this frame's pose
+        const pose = body.pose!;
+        // Upright side profile: pitch stays gentle relative to left/right facing, never rolling
+        // through vertical the way the raw 3D helix tangent used to.
+        const rel = pose.facing ? -pose.angle : pose.angle - Math.PI;
+        expect(Math.abs(rel)).toBeLessThan(1.4);
+        if (coil.phase === 'rest') {
+          restSeen = true;
+          // It settles on the viewer-facing side with the head clearly in front of the column.
+          expect(Math.cos(coil.theta)).toBeGreaterThan(.34);
+          expect(pose.headZ).toBeGreaterThan(.3);
+          expect(pose.facing).toBe(true);
+        }
+      }
+      if (coil.phase === 'wrap' && coil.turned > 0 && coil.turned <= prevTurned) { stall++; maxStall = Math.max(maxStall, stall); }
+      else stall = 0;
+      if (coil.turned >= 2.2 * 2 * Math.PI) wrapped = true;
+      prevTurned = coil.turned;
+    }
+    expect(attachFrames).toBeGreaterThan(300);
+    expect(maxStall).toBeLessThan(20);       // fish no longer shove or block the helix
+    expect(wrapped).toBe(true);
+    expect(restSeen).toBe(true);
+    expect(body.wraps).toBeGreaterThanOrEqual(1);
+  });
   it('wraps and lets go by its daytime rhythm at night, with no permanent roost', () => {
     const pond = new Pond({ mode: 'single', species: ['dragon'] }, true); pond.reset();
     const body = pond.fish[0]!.dragon!;

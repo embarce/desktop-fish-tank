@@ -17,7 +17,7 @@
 - 图标：`src/app/lib/dom.ts` 的 `ICON()` 是 16×16 单色像素位图（行合并为 SVG path + `shape-rendering="crispEdges"`），每像素 1 CSS px，不旋转，选中态用色块与内描边表达。
 - 滚动：`#app` 高度 100%，设置页 `.set-body` 为内部滚动容器（标题栏固定）；鱼缸提示条位于像素日期下方（top 112px，桌宠模式按 `--tank-scale` 缩放），不遮挡时钟。
 - 居民预览卡画布以整数 2× 最近邻显示且不缩放，保证与鱼缸内精灵像素一致；像素美术包（19 槽）与界面图标互不混用。
-- 品牌标识：`src/app/theme/logo.ts` 是唯一母版——16×16 潮鱼徽标用内联 SVG（按色合并成 path、`crispEdges`），在鱼缸 HUD 以 32px（2×）、设置标题栏以 48px（3×）显示并替代原「潮」字方块；32×32 舷窗应用图标由 `scripts/gen-logo.mjs` 以最近邻导出 favicon、Tauri 桌面 PNG、`.icns`（iconutil，16px 槽用徽标）、`.ico` 与 android/ios 生成目录，`scripts/check-logo.mjs` 逐像素校验导出物未过期。
+- 品牌标识：`src/app/theme/logo.ts` 是唯一母版——16×16「潮汐灯」徽标（深海方砖、海洋蓝玻璃边、暖金灯笼与礁石青潮线）用内联 SVG（按色合并成 path、`crispEdges`），在鱼缸 HUD 以 32px（2×）、设置标题栏以 40px 显示；32×32 舷窗应用图标（海洋蓝舷窗环、珍珠铆钉、同一盏灯笼、珊瑚枝与潮汐波纹）由 `scripts/gen-logo.mjs` 以最近邻导出 favicon、Tauri 桌面 PNG、`.icns`（iconutil，16px 槽用徽标）、`.ico`、android/ios 生成目录与 `docs/art/logo.png` 品牌板；`scripts/check-logo.mjs` 逐像素校验导出物未过期。
 
 ## 数据流
 
